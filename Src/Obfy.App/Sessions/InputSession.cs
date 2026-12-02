@@ -387,8 +387,9 @@ public sealed class InputSession
         try
         {
             var plan = _analyzer.Analyze(path);
+            var sessionSourcePath = string.IsNullOrWhiteSpace(plan.SourcePath) ? path : plan.SourcePath;
             foreach (var entry in plan.Entries)
-                incoming.Add(Entry.FromSessionEntry(entry));
+                incoming.Add(Entry.FromSessionEntry(entry, sessionSourcePath));
 
             if (!plan.Entries.Any(static e => e.IsIncluded))
             {
@@ -763,7 +764,7 @@ public sealed class InputSession
         {
             var primary = assemblies[0];
             var directory = folder ?? DirectoryOf(primary);
-            var path = Path.Combine(directory, ObfuscatedName(primary));
+            var path = Path.Combine(directory, MergedName(primary.Path));
             List<PlannedOutput> outputs = includeOutputs ? [new PlannedOutput(primary.Path, path)] : [];
             return new OutputPlan(
                 OutputMode.Merge, directory, path, $"Merges {inputs.Count} assemblies into {path}.", outputs);
@@ -771,7 +772,7 @@ public sealed class InputSession
 
         if (assemblies.Count >= 2 || inputs.Any(e => e.Origin == FileOrigin.Solution))
         {
-            var directory = folder ?? Path.Combine(DirectoryOf(assemblies.FirstOrDefault() ?? inputs[0]), "obfy-out");
+            var directory = folder ?? DefaultClosedSetFolder(inputs, assemblies);
             var outputs = includeOutputs ? ClosedSetOutputs(inputs, assemblies, directory) : [];
             return new OutputPlan(
                 OutputMode.ClosedSet, directory, null, $"Writes the protected assemblies to {directory}.", outputs);
@@ -853,6 +854,15 @@ public sealed class InputSession
         return [.. assemblies.Select((a, i) => new PlannedOutput(a.Path, Path.Combine(directory, relative[i])))];
     }
 
+    private static string DefaultClosedSetFolder(List<Entry> inputs, List<Entry> assemblies)
+    {
+        var sessionSource = inputs.FirstOrDefault(static e => !string.IsNullOrEmpty(e.SessionSourcePath))?.SessionSourcePath;
+        var anchorDirectory = sessionSource is not null
+            ? DirectoryOf(sessionSource)
+            : DirectoryOf(assemblies.FirstOrDefault() ?? inputs[0]);
+        return Path.Combine(anchorDirectory, "obfy-out");
+    }
+
     private static string DefaultSourceFolder(Entry first) => Path.Combine(DirectoryOf(first), "obfy-src");
 
     /// <summary>
@@ -896,10 +906,16 @@ public sealed class InputSession
         }
     }
 
-    private static string DirectoryOf(Entry entry) => Path.GetDirectoryName(entry.Path) ?? ".";
+    private static string DirectoryOf(Entry entry) => DirectoryOf(entry.Path);
 
-    private static string ObfuscatedName(Entry entry) =>
-        $"{Path.GetFileNameWithoutExtension(entry.Name)}.obfuscated{Path.GetExtension(entry.Name)}";
+    private static string DirectoryOf(string path) => Path.GetDirectoryName(path) ?? ".";
+
+    private static string ObfuscatedName(Entry entry) => SuffixedName(entry.Name, "obfuscated");
+
+    private static string MergedName(string path) => SuffixedName(path, "merged");
+
+    private static string SuffixedName(string path, string suffix) =>
+        $"{Path.GetFileNameWithoutExtension(path)}.{suffix}{Path.GetExtension(path)}";
 
     // ---- Reveal and open ---------------------------------------------------------------------------------------
 
@@ -1219,19 +1235,30 @@ public sealed class InputSession
         public string? OutputPath { get; set; }
         public string? Error { get; set; }
         public ProjectSettingsHints? Hints { get; init; }
+        public string? SessionSourcePath { get; init; }
 
         public static Entry FromPath(string path) => Create(path, FileOrigin.Added, FileStatus.Pending, null, null);
 
-        public static Entry FromSessionEntry(ProjectProtectionEntry entry) => Create(
+        public static Entry FromSessionEntry(ProjectProtectionEntry entry, string? sessionSourcePath = null) => Create(
             entry.OutputPath ?? entry.ProjectPath,
             FileOrigin.Solution,
             entry.IsIncluded ? FileStatus.Pending : FileStatus.Skipped,
             entry.IsIncluded ? null : entry.SkipMessage ?? entry.SkipReason.ToString(),
-            entry.Hints);
+            entry.Hints,
+            sessionSourcePath);
 
-        private static Entry Create(string path, FileOrigin origin, FileStatus status, string? skipReason, ProjectSettingsHints? hints)
+        private static Entry Create(
+            string path,
+            FileOrigin origin,
+            FileStatus status,
+            string? skipReason,
+            ProjectSettingsHints? hints,
+            string? sessionSourcePath = null)
         {
             var full = System.IO.Path.GetFullPath(path);
+            var fullSessionSource = string.IsNullOrWhiteSpace(sessionSourcePath)
+                ? null
+                : System.IO.Path.GetFullPath(sessionSourcePath);
             var info = new FileInfo(full);
             var ext = info.Extension;
             return new Entry
@@ -1247,7 +1274,8 @@ public sealed class InputSession
                 Status = status,
                 SkipReason = skipReason,
                 OriginalSkipReason = skipReason,
-                Hints = hints
+                Hints = hints,
+                SessionSourcePath = fullSessionSource
             };
         }
 

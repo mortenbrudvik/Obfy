@@ -66,7 +66,7 @@ public sealed class InputSessionOutputNamingTests : IDisposable
     }
 
     [Fact]
-    public void Merge_WithAChosenFolder_IsAnObfuscatedNameInThatFolder()
+    public void Merge_WithAChosenFolder_IsAMergedNameInThatFolder()
     {
         AddFile("first.dll");
         AddFile("second.dll");
@@ -75,7 +75,18 @@ public sealed class InputSessionOutputNamingTests : IDisposable
 
         var plan = _input.PlanOutput(merge: true);
 
-        plan.MergePath.ShouldBe(Path.Combine(folder, "first.obfuscated.dll"));
+        plan.MergePath.ShouldBe(Path.Combine(folder, "first.merged.dll"));
+    }
+
+    [Fact]
+    public void Merge_WithoutAChosenFolder_IsAMergedNameNextToPrimaryInput()
+    {
+        AddFile("first.dll");
+        AddFile("second.dll");
+
+        var plan = _input.PlanOutput(merge: true);
+
+        plan.MergePath.ShouldBe(Path.Combine(_inputDir, "first.merged.dll"));
     }
 
     [Fact]

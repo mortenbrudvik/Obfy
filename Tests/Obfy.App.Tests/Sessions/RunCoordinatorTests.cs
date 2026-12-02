@@ -541,7 +541,7 @@ public sealed class RunCoordinatorTests : IDisposable
         capture.Included.Select(f => Path.GetFileName(f.Path)).ShouldBe(["a.dll", "b.dll"]);
         capture.Skipped.Select(r => r.Name).ShouldBe(["App.Tests.csproj"]);
         capture.Plan.Mode.ShouldBe(OutputMode.Merge);
-        capture.Plan.MergePath!.ShouldContain("a.obfuscated.dll");
+        capture.Plan.MergePath!.ShouldContain("a.merged.dll");
         capture.OutputFolderChosen.ShouldBeFalse();
         capture.SymbolMapPath.ShouldBeNull();
 
@@ -559,7 +559,7 @@ public sealed class RunCoordinatorTests : IDisposable
     public async Task Run_MergeEnabled_CallsMergeAndObfuscate()
     {
         _protection.UpdateSetting("assemblyMerge.enabled", true);
-        var mergedPath = Path.Combine(_tempDirectory, "first.obfuscated.dll");
+        var mergedPath = Path.Combine(_tempDirectory, "first.merged.dll");
         _engine.Merge = (_, _, _, _) => Task.FromResult(Ok(new ObfuscationStatistics { TypesRenamed = 1 }, output: mergedPath));
         AddFile("first.dll");
         AddFile("second.dll");
@@ -569,7 +569,7 @@ public sealed class RunCoordinatorTests : IDisposable
         snapshot.Mode.ShouldBe(RunMode.Merge);
         var call = _engine.MergeCalls.ShouldHaveSingleItem();
         call.Inputs.Count.ShouldBe(2);
-        call.Output.ShouldContain("obfuscated", Case.Insensitive);
+        call.Output.ShouldBe(mergedPath);
         _engine.ObfuscateCalls.ShouldBeEmpty();
         _engine.ClosedSetCalls.ShouldBeEmpty();
         Rows.ShouldAllBe(r => r.Status == FileStatus.Success);
@@ -810,7 +810,7 @@ public sealed class RunCoordinatorTests : IDisposable
         var mergeHint = _run.GetSnapshot().OutputHint;
         await RunAsync();
         var merge = _engine.MergeCalls.ShouldHaveSingleItem();
-        merge.Output.ShouldBe(Path.Combine(folder, "a.obfuscated.dll"));
+        merge.Output.ShouldBe(Path.Combine(folder, "a.merged.dll"));
         mergeHint.ShouldContain(merge.Output);
     }
 
@@ -947,14 +947,14 @@ public sealed class RunCoordinatorTests : IDisposable
         AddFile("second.dll");
         _input.SetOutputFolder(_tempDirectory);
 
-        // first.obfuscated.dll is a new file beside the two: nothing listed is replaced.
+        // first.merged.dll is a new file beside the two: nothing listed is replaced.
         _run.GetSnapshot().CanStart.ShouldBeTrue();
         await RunAsync();
-        _engine.MergeCalls.ShouldHaveSingleItem().Output.ShouldBe(Path.Combine(_tempDirectory, "first.obfuscated.dll"));
+        _engine.MergeCalls.ShouldHaveSingleItem().Output.ShouldBe(Path.Combine(_tempDirectory, "first.merged.dll"));
 
         // Once that file is listed too, the merge would replace it, and clearing the folder would not help.
-        AddFile("first.obfuscated.dll");
-        var reason = $"The output folder is the folder of first.obfuscated.dll; {ReplaceYourOriginal} Pick another folder.";
+        AddFile("first.merged.dll");
+        var reason = $"The output folder is the folder of first.merged.dll; {ReplaceYourOriginal} Pick another folder.";
         _run.GetSnapshot().BlockedReason.ShouldBe(reason);
         var error = Should.Throw<ObfyApiException>(() => _run.Start());
         error.Code.ShouldBe("run.blocked");
@@ -968,10 +968,10 @@ public sealed class RunCoordinatorTests : IDisposable
         _protection.UpdateSetting("assemblyMerge.enabled", true);
         AddFile("first.dll");
         AddFile("second.dll");
-        AddFile("first.obfuscated.dll");
+        AddFile("first.merged.dll");
 
         ShouldBeBlockedWith(
-            "The run would write first.obfuscated.dll over your input of the same name. Pick an output folder to write elsewhere.");
+            "The run would write first.merged.dll over your input of the same name. Pick an output folder to write elsewhere.");
     }
 
     [Fact]

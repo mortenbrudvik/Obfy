@@ -757,7 +757,7 @@ public sealed class InputSessionTests : IDisposable
 
         var merged = session.PlanOutput(merge: true);
         merged.Mode.ShouldBe(OutputMode.Merge);
-        merged.MergePath.ShouldBe(Path.Combine(_tempDirectory, "dirA", "first.obfuscated.dll"));
+        merged.MergePath.ShouldBe(Path.Combine(_tempDirectory, "dirA", "first.merged.dll"));
 
         // Exclude the first: only the second is left, and every name follows it.
         session.SetIncluded(session.GetSnapshot().Files.Single(f => f.Name == "first.dll").Id, false);
@@ -1027,7 +1027,7 @@ public sealed class InputSessionTests : IDisposable
 
         two.SetOutputFolder(Path.Combine(_tempDirectory, "chosen"));
         two.PlanOutput(false).Directory.ShouldBe(Path.Combine(_tempDirectory, "chosen"));
-        two.PlanOutput(true).MergePath.ShouldBe(Path.Combine(_tempDirectory, "chosen", "a.obfuscated.dll"));
+        two.PlanOutput(true).MergePath.ShouldBe(Path.Combine(_tempDirectory, "chosen", "a.merged.dll"));
 
         Create().PlanOutput(false).Mode.ShouldBe(OutputMode.None);
     }
@@ -1124,8 +1124,8 @@ public sealed class InputSessionTests : IDisposable
 
         var merge = session.PlanOutput(true);
         merge.Mode.ShouldBe(OutputMode.Merge);
-        merge.MergePath.ShouldBe(Path.Combine(folder, "a.obfuscated.dll"));
-        merge.Hint.ShouldBe($"Merges 2 assemblies into {Path.Combine(folder, "a.obfuscated.dll")}.");
+        merge.MergePath.ShouldBe(Path.Combine(folder, "a.merged.dll"));
+        merge.Hint.ShouldBe($"Merges 2 assemblies into {Path.Combine(folder, "a.merged.dll")}.");
     }
 
     [Fact]
@@ -1138,6 +1138,79 @@ public sealed class InputSessionTests : IDisposable
         var mixed = Create();
         mixed.AddPaths([CreateTestFile("a.dll"), CreateTestFile("b.cs")]);
         mixed.PlanOutput(true).Mode.ShouldBe(OutputMode.Each);
+    }
+
+    [Fact]
+    public void PlanOutput_SolutionClosedSetWithoutFolder_PlacesObfyOutNextToSolution_WhileLooseSetUsesFirstAssembly()
+    {
+        var root = Path.Combine(_tempDirectory, "sln-root");
+        var appProj = Path.Combine(root, "App", "App.csproj");
+        Directory.CreateDirectory(Path.GetDirectoryName(appProj)!);
+        File.WriteAllText(appProj, """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net10.0</TargetFramework>
+              </PropertyGroup>
+            </Project>
+            """);
+        var appDll = Path.Combine(root, "App", "bin", "Release", "net10.0", "App.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(appDll)!);
+        File.WriteAllBytes(appDll, []);
+
+        var sln = Path.Combine(root, "MyApp.sln");
+        var appGuid = Guid.NewGuid().ToString("D").ToUpperInvariant();
+        File.WriteAllText(sln, string.Join(Environment.NewLine,
+        [
+            "Microsoft Visual Studio Solution File, Format Version 12.00",
+            "Project(\"{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}\") = \"App\", \"App\\App.csproj\", \"{" + appGuid + "}\"",
+            "EndProject"
+        ]));
+
+        var fromSln = Create(analyzer: new SolutionAnalyzer());
+        fromSln.AddPaths([sln]);
+        var slnPlan = fromSln.PlanOutput(merge: false);
+        slnPlan.Mode.ShouldBe(OutputMode.ClosedSet);
+        slnPlan.Directory.ShouldBe(Path.Combine(root, "obfy-out"));
+        slnPlan.Directory.ShouldNotBe(Path.Combine(Path.GetDirectoryName(appDll)!, "obfy-out"));
+        slnPlan.Outputs.ShouldHaveSingleItem().OutputPath.ShouldBe(Path.Combine(root, "obfy-out", "App.dll"));
+
+        var fromCsproj = Create(analyzer: new SolutionAnalyzer());
+        fromCsproj.AddPaths([appProj]);
+        var csprojPlan = fromCsproj.PlanOutput(merge: false);
+        csprojPlan.Mode.ShouldBe(OutputMode.ClosedSet);
+        csprojPlan.Directory.ShouldBe(Path.Combine(root, "App", "obfy-out"));
+
+        var blankSourceSession = Create(analyzer: new BlankSourceAnalyzer(appDll));
+        blankSourceSession.AddPaths([sln]);
+        var fallbackPlan = blankSourceSession.PlanOutput(merge: false);
+        fallbackPlan.Mode.ShouldBe(OutputMode.ClosedSet);
+        fallbackPlan.Directory.ShouldBe(Path.Combine(root, "obfy-out"));
+
+        var firstLoose = CreateTestFile("first.dll", "looseA");
+        var secondLoose = CreateTestFile("second.dll", "looseB");
+        var loose = Create();
+        loose.AddPaths([firstLoose, secondLoose]);
+        var loosePlan = loose.PlanOutput(merge: false);
+        loosePlan.Mode.ShouldBe(OutputMode.ClosedSet);
+        loosePlan.Directory.ShouldBe(Path.Combine(_tempDirectory, "looseA", "obfy-out"));
+
+        fromSln.AddPaths([firstLoose, secondLoose]);
+        fromSln.PlanOutput(merge: false).Directory.ShouldBe(Path.Combine(root, "obfy-out"));
+        var slnEntryId = fromSln.GetSnapshot().Files.Single(f => f.Origin == FileOrigin.Solution).Id;
+        fromSln.SetIncluded(slnEntryId, false);
+        var excludedPlan = fromSln.PlanOutput(merge: false);
+        excludedPlan.Mode.ShouldBe(OutputMode.ClosedSet);
+        excludedPlan.Directory.ShouldBe(Path.Combine(_tempDirectory, "looseA", "obfy-out"));
+    }
+
+    private sealed class BlankSourceAnalyzer(string outputPath) : ISolutionAnalyzer
+    {
+        public Obfy.Core.Models.Solution.ProtectionSession Analyze(string path) => new()
+        {
+            SourcePath = string.Empty,
+            Entries = [ProjectProtectionEntry.Included(Path.Combine(Path.GetDirectoryName(path)!, "App", "App.csproj"), "App", outputPath)]
+        };
     }
 
     [Fact]

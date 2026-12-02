@@ -241,31 +241,31 @@ public sealed class OutputCollisionTests : IDisposable
     [Fact]
     public void Merge_FolderIsTheInputFolder_OnlyCollidesWhenTheMergedNameIsListed()
     {
-        // The merged file is a.obfuscated.dll: writing it beside a.dll and b.dll replaces neither.
+        // The merged file is a.merged.dll: writing it beside a.dll and b.dll replaces neither.
         var session = With(Make("a.dll"), Make("b.dll"));
         session.SetOutputFolder(_temp);
         Collision(session, merge: true).ShouldBeNull();
 
         // Listed as well, it is the one thing the merge would replace.
-        session.AddPaths([Make("a.obfuscated.dll")]);
+        session.AddPaths([Make("a.merged.dll")]);
         var collision = Collision(session, merge: true).ShouldNotBeNull();
 
-        collision.InputPath.ShouldBe(Path.Combine(_temp, "a.obfuscated.dll"));
+        collision.InputPath.ShouldBe(Path.Combine(_temp, "a.merged.dll"));
         collision.OutputPath.ShouldBe(session.PlanOutput(merge: true).MergePath);
         // Clearing the folder writes beside the first input, which is the same folder: no way out but another folder.
-        collision.Message.ShouldBe(SameFolderMessage("a.obfuscated.dll", "Pick another folder."));
+        collision.Message.ShouldBe(SameFolderMessage("a.merged.dll", "Pick another folder."));
     }
 
     [Fact]
     public void Merge_TheMergedNameIsListedInAnotherFolder_ClearingTheFolderIsAWayOut()
     {
-        var session = With(Make(Path.Combine("a", "a.dll")), Make(Path.Combine("b", "a.obfuscated.dll")));
+        var session = With(Make(Path.Combine("a", "a.dll")), Make(Path.Combine("b", "a.merged.dll")));
         session.SetOutputFolder(Path.Combine(_temp, "b"));
 
         var collision = Collision(session, merge: true).ShouldNotBeNull();
 
         collision.Message.ShouldBe(SameFolderMessage(
-            "a.obfuscated.dll", $"Pick another folder, or clear it to write a.obfuscated.dll to {Path.Combine(_temp, "a")}."));
+            "a.merged.dll", $"Pick another folder, or clear it to write a.merged.dll to {Path.Combine(_temp, "a")}."));
     }
 
     [Fact]
@@ -274,11 +274,11 @@ public sealed class OutputCollisionTests : IDisposable
         var session = With(Make("a.dll"), Make("b.dll"));
         Collision(session, merge: true).ShouldBeNull();
 
-        session.AddPaths([Make("a.obfuscated.dll")]);
+        session.AddPaths([Make("a.merged.dll")]);
         var collision = Collision(session, merge: true).ShouldNotBeNull();
 
         collision.Message.ShouldBe(
-            "The run would write a.obfuscated.dll over your input of the same name. Pick an output folder to write elsewhere.");
+            "The run would write a.merged.dll over your input of the same name. Pick an output folder to write elsewhere.");
     }
 
     // ---- C# sources ----
@@ -490,10 +490,10 @@ public sealed class OutputCollisionTests : IDisposable
     [Fact]
     public void SymbolMap_PathIsTheMergedAssembly_Collides()
     {
-        var session = WithSymbolMap(Path.Combine(_temp, "a.obfuscated.dll"), Make("a.dll"), Make("b.dll"));
+        var session = WithSymbolMap(Path.Combine(_temp, "a.merged.dll"), Make("a.dll"), Make("b.dll"));
 
-        Collision(session, merge: true).ShouldNotBeNull().Message.ShouldBe(MapOverOutput("a.obfuscated.dll"));
-        // Not a merge run: a.obfuscated.dll is not something the run writes.
+        Collision(session, merge: true).ShouldNotBeNull().Message.ShouldBe(MapOverOutput("a.merged.dll"));
+        // Not a merge run: a.merged.dll is not something the run writes.
         Collision(session, merge: false).ShouldBeNull();
     }
 

@@ -209,8 +209,8 @@ th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
         <thead><tr><th>Repo</th><th>State</th></tr></thead>
         <tbody>
           <tr><td>Obfy</td><td>Merged into main as PR #33 (15988d0), PR #34 (d294551), and PR #35 (5251e42), plus docs, CI console-test, and XAML closed-set warning fixes up to f2bf4ad, pushed to origin/main.</td></tr>
-          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), and Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25) completed: 66/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 5 open), 117/127 done overall (92%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
-          <tr><td>Homepage</td><td>Merged into main and live at brudvik.com (936a8b0). Branch and worktree removed.</td></tr>
+          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25), and v2.0.0 release / homepage follow-ups (f4a06ef &amp; homepage-brudvik-com f8d9613 closing B-01, B-30, B-22, B-24) completed: 68/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 3 open), 121/127 done overall (95%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
+          <tr><td>Homepage</td><td>Merged into main (936a8b0; branch and worktree removed) and updated on main in f8d9613 (closing B-01, B-30, B-22, and B-24; unit tests including sitemap.test.js and 428/428 Playwright E2E tests passing).</td></tr>
         </tbody>
       </table>
     </div>
@@ -341,14 +341,14 @@ var DONE = [
   { id: "D-114", title: "Kept atomic CLI in-place overwrite when -o targets an input's folder (for MSBuild post-build, preserving the original file intact on failure), documented in docs/CLI.md with expanded tests", tag: "B-28 · main (Wave 6)" },
   { id: "D-115", title: "Unified Desktop and CLI empty-output defaults: merges write {name}.merged{ext} (Desktop keeps {name}.merged{ext} with an explicit folder to avoid overwriting inputs) and solution/project closed sets write obfy-out/ next to the .sln/.slnx/project file (updated docs/CLI.md and README.md)", tag: "B-17 · main (Wave 6)" },
   { id: "D-116", title: "Documented intentional non-reproducibility across runs (fresh randomness per run in control flow, symbol naming/salted hashing, encryption keys/IVs, and native packer keys; no --seed flag; use --incremental for unchanged inputs) across docs/CLI.md, docs/Configuration.md, docs/Techniques.md, and docs/Advanced.md", tag: "B-59 · main (Wave 6)" },
-  { id: "D-117", title: "Added historical notes for pre-2.0.0 WPF-UI wording in CHANGELOG.md (above [1.3.0]), docs/superpowers/README.md, and the 2026-09-13 UI specs/plans", tag: "B-25 · main (Wave 6)" }
+  { id: "D-117", title: "Added historical notes for pre-2.0.0 WPF-UI wording in CHANGELOG.md (above [1.3.0]), docs/superpowers/README.md, and the 2026-09-13 UI specs/plans", tag: "B-25 · main (Wave 6)" },
+  { id: "D-118", title: "v2.0.0 tagged and published on GitHub Releases (ObfySetup-2.0.0.exe) and NuGet.org (Obfy 2.0.0), README.md/PRIVACY.md updated, and the 3 temporary 1.3.0 release notes plus E2E tests removed in homepage-brudvik-com (f8d9613, 428/428 E2E)", tag: "B-01 · main + homepage (f8d9613)" },
+  { id: "D-119", title: "PRIVACY.md, CLAUDE.md, packer Trace.WriteLine scrubbing done in Obfy, and /obfy/privacy synced in homepage-brudvik-com (f8d9613: redacted logs, watermark.id, expanded *.obfycache, MSIX package paths, mobile code-wrap fix, Effective 2 December 2026)", tag: "B-30 · main + homepage (f8d9613)" },
+  { id: "D-120", title: "Stabilized brittle replay/canvas timing assertions in homepage-brudvik-com/tests/e2e/ignis-demo.spec.js (f8d9613, full 428/428 E2E run passed)", tag: "B-22 · homepage (f8d9613)" },
+  { id: "D-121", title: "Added nested .toc-sub links for all 22 h3 subsections and aria-current=\"location\" scroll highlight in homepage-brudvik-com/public/obfy/guide/index.html (f8d9613)", tag: "B-24 · homepage (f8d9613)" }
 ];
 
 var ITEMS = [
-  { id: "B-01", pri: "p1", area: "Release", kind: "Release", title: "Partial (External): Remove the 3 temporary release notes in homepage-brudvik-com (v2.0.0 published; README.md & PRIVACY.md updated)",
-    why: "v2.0.0 is now tagged and published on GitHub Releases (ObfySetup-2.0.0.exe, v2.0.0) and NuGet.org (Obfy 2.0.0, run 46971159473), and README.md + PRIVACY.md are updated. Remaining external work: the 3 temporary release notes (public/obfy/index.html, guide/index.html, privacy/index.html) and their 3 E2E tests in the external homepage-brudvik-com repo still remain.",
-    next: "Remove the 3 temporary release notes (public/obfy/index.html, guide/index.html, privacy/index.html) and their 3 E2E tests in homepage-brudvik-com and redeploy.",
-    refs: ["version.json", "CHANGELOG.md", "README.md", "PRIVACY.md", "public/obfy/index.html", "public/obfy/guide/index.html", "public/obfy/privacy/index.html"] },
   { id: "B-02", pri: "p1", area: "Release", kind: "Release", title: "Point the Store privacy URL at the web page",
     why: "The Store listing uses the GitHub PRIVACY.md as its privacy policy. The new page at brudvik.com/obfy/privacy says the same things and is easier to find. The Store page also shows no version, so it is not confirmed that 2.0.0 is what ships.",
     next: "The page is live. Set the policy URL in Partner Center and check which version the listing carries.",
@@ -357,18 +357,10 @@ var ITEMS = [
     why: "Wave 2 added an automated output-assembly network-reference scan test in Tests/Obfy.Tests/ReviewFixesWave2CoreTests.cs. Still not verifiable from repo code alone: Windows moving AppData into the Store package folder, the WebView2 bootstrapper’s download, the Microsoft Store’s own data collection, and Windows crash reporting.",
     next: "Verify each external Microsoft Store, WebView2 bootstrapper, and Windows crash reporting statement against Microsoft’s documentation or a test install.",
     refs: ["PRIVACY.md", "Tests/Obfy.Tests/ReviewFixesWave2CoreTests.cs", "public/obfy/privacy/index.html"] },
-  { id: "B-22", pri: "p3", area: "Homepage", kind: "Verify", title: "Look at the ignis-demo e2e flake",
-    why: "Different ignis-demo tests failed and then passed on retry in several full runs, including the one before the deploy. Run alone, the spec passed 22 of 22. It is unrelated to the Obfy pages.",
-    next: "Check the timing in the ignis-demo spec.",
-    refs: ["tests/e2e/ignis-demo.spec.js"] },
   { id: "B-23", pri: "p3", area: "Homepage", kind: "Idea", title: "Add a Protection screenshot to the product page",
     why: "The page shows the Start, Files and Results screens. The Protection screen, where levels and techniques are chosen, has none.",
     next: "Capture it the way the others were (the Release shell driven over CDP) and add it to the page.",
     refs: ["public/obfy/index.html"] },
-  { id: "B-24", pri: "p3", area: "Homepage", kind: "Idea", title: "Show subsections in the guide’s contents",
-    why: "The rail lists the 11 sections only. The 22 subsections are reachable by anchor but not from the rail, and nothing marks the section you are reading.",
-    next: "Add nested entries and a scroll highlight if the guide grows.",
-    refs: ["public/obfy/guide/index.html"] },
   { id: "B-26", pri: "p3", area: "Housekeeping", kind: "Chore", title: "Delete the leftover sample output",
     why: "The screenshot run created C:\\Projects\\MyApp\\out\\MyApp.dll. The automated delete was blocked because C:\\Projects is a protected path.",
     next: "Delete C:\\Projects\\MyApp by hand if you do not use it.",
@@ -377,10 +369,6 @@ var ITEMS = [
     why: "scripts/build-sitemap.mjs needs WAVEUI_DIR, a checkout of the WaveUI repo, and there is none here. The Obfy sitemap entries were edited by hand, and the lastmod unit test caught the one date that was missed (the home page).",
     next: "Clone the WaveUI repo, set WAVEUI_DIR, and run the script after page changes instead of editing dates by hand.",
     refs: ["scripts/build-sitemap.mjs", "tests/unit/sitemap.test.js"] },
-  { id: "B-30", pri: "p2", area: "Privacy", kind: "Fix", title: "Update /obfy/privacy in external homepage repo (PRIVACY.md, CLAUDE.md & packer Trace.WriteLine scrubbed)",
-    why: "Wave 2 updated PRIVACY.md and CLAUDE.md in the Obfy repo and scrubbed packer Trace.WriteLine paths in NativePacker.cs and ManagedLauncherPacker.cs. Updating and redeploying /obfy/privacy in the external homepage repo to match remains.",
-    next: "Update /obfy/privacy in the external homepage repo and redeploy brudvik.com/obfy/privacy.",
-    refs: ["PRIVACY.md", "CLAUDE.md", "Src/Obfy.Core/Utilities/NativePacker.cs", "Src/Obfy.Core/Utilities/ManagedLauncherPacker.cs", "public/obfy/privacy/index.html (homepage repo)"] },
   { id: "B-31", pri: "p2", area: "Release", kind: "Chore", title: "Gate the NuGet publish behind a GitHub Environment",
     why: "The publish job in publish.yml has no environment, so a release, or a manual run from main or a tag, publishes to nuget.org with no human approval. An approval gate needs repository settings, which a code change cannot create. Left open by the code review.",
     next: "Create a GitHub Environment (for example nuget-publish) with required reviewers and deployment limited to main and tags. Add environment: nuget-publish to the publish job, and bind the nuget.org trusted-publishing policy to that environment.",
@@ -416,7 +404,7 @@ function renderProgress() {
   bar.setAttribute("aria-valuenow", String(done));
   bar.setAttribute("aria-valuetext", done + " of " + total + " items done");
   document.getElementById("pfill").style.width = pct + "%";
-  document.getElementById("asof").textContent = "Updated 2026-12-02: Waves 1–6 & VS extension removal (4a71c10) complete (66/72 board fixed, 1 removed, 5 open) · " + open + " open · " + done + " done";
+  document.getElementById("asof").textContent = "Updated 2026-12-02: Waves 1–6, v2.0.0 release & homepage updates (f8d9613) complete (68/72 board fixed, 1 removed, 3 open) · " + open + " open · " + done + " done";
   document.getElementById("nopen").textContent = open;
   document.getElementById("ndone").textContent = done;
 

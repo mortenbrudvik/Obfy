@@ -209,7 +209,7 @@ th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
         <thead><tr><th>Repo</th><th>State</th></tr></thead>
         <tbody>
           <tr><td>Obfy</td><td>Merged into main as PR #33 (15988d0), PR #34 (d294551), and PR #35 (5251e42), plus docs, CI console-test, and XAML closed-set warning fixes up to f2bf4ad, pushed to origin/main.</td></tr>
-          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25), v2.0.0 release / homepage / Store follow-ups (f4a06ef, homepage-brudvik-com f8d9613, and Partner Center 2.0.0 publish closing B-01, B-30, B-22, B-24, B-02), and the NuGet publish gate (PR #51, 2e13643, plus the nuget-publish GitHub Environment and the nuget.org trusted-publishing policy, closing B-31) completed: 70/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 1 open), 123/127 done overall (97%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
+          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25), v2.0.0 release / homepage / Store follow-ups (f4a06ef, homepage-brudvik-com f8d9613, and Partner Center 2.0.0 publish closing B-01, B-30, B-22, B-24, B-02), the NuGet publish gate (PR #51, 2e13643, plus the nuget-publish GitHub Environment and the nuget.org trusted-publishing policy, closing B-31), and local housekeeping (deleting leftover C:\Projects\MyApp, closing B-26) completed: 70/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 1 open), 124/127 done overall (98%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
           <tr><td>Homepage</td><td>Merged into main (936a8b0; branch and worktree removed) and updated on main in f8d9613 (closing B-01, B-30, B-22, and B-24; unit tests including sitemap.test.js and 428/428 Playwright E2E tests passing).</td></tr>
         </tbody>
       </table>
@@ -347,7 +347,8 @@ var DONE = [
   { id: "D-120", title: "Stabilized brittle replay/canvas timing assertions in homepage-brudvik-com/tests/e2e/ignis-demo.spec.js (f8d9613, full 428/428 E2E run passed)", tag: "B-22 · homepage (f8d9613)" },
   { id: "D-121", title: "Added nested .toc-sub links for all 22 h3 subsections and aria-current=\"location\" scroll highlight in homepage-brudvik-com/public/obfy/guide/index.html (f8d9613)", tag: "B-24 · homepage (f8d9613)" },
   { id: "D-122", title: "Uploaded and published Obfy 2.0.0 in Microsoft Partner Center with the Store privacy policy URL pointed at https://brudvik.com/obfy/privacy.", tag: "B-02 · Partner Center" },
-  { id: "D-123", title: "Gated the NuGet publish job in .github/workflows/publish.yml behind the nuget-publish GitHub Environment (one required reviewer, admin bypass off, deployments limited to main and v* tags), pinned by PublishWorkflow_RunsInTheNuGetPublishEnvironment, and bound the nuget.org trusted-publishing policy to that environment", tag: "B-31 · main (2e13643, PR #51) + GitHub settings + nuget.org" }
+  { id: "D-123", title: "Gated the NuGet publish job in .github/workflows/publish.yml behind the nuget-publish GitHub Environment (one required reviewer, admin bypass off, deployments limited to main and v* tags), pinned by PublishWorkflow_RunsInTheNuGetPublishEnvironment, and bound the nuget.org trusted-publishing policy to that environment", tag: "B-31 · main (2e13643, PR #51) + GitHub settings + nuget.org" },
+  { id: "D-124", title: "Deleted leftover screenshot sample folder C:\\Projects\\MyApp (containing only out\\MyApp.dll from 21 Nov 2026).", tag: "B-26 · Local housekeeping" }
 ];
 
 var ITEMS = [
@@ -359,10 +360,6 @@ var ITEMS = [
     why: "The page shows the Start, Files and Results screens. The Protection screen, where levels and techniques are chosen, has none.",
     next: "Capture it the way the others were (the Release shell driven over CDP) and add it to the page.",
     refs: ["public/obfy/index.html"] },
-  { id: "B-26", pri: "p3", area: "Housekeeping", kind: "Chore", title: "Delete the leftover sample output",
-    why: "The screenshot run created C:\\Projects\\MyApp\\out\\MyApp.dll. The automated delete was blocked because C:\\Projects is a protected path.",
-    next: "Delete C:\\Projects\\MyApp by hand if you do not use it.",
-    refs: ["C:\\Projects\\MyApp\\out\\MyApp.dll"] },
   { id: "B-27", pri: "p3", area: "Homepage", kind: "Chore", title: "Make the sitemap script runnable on this machine",
     why: "scripts/build-sitemap.mjs needs WAVEUI_DIR, a checkout of the WaveUI repo, and there is none here. The Obfy sitemap entries were edited by hand, and the lastmod unit test caught the one date that was missed (the home page).",
     next: "Clone the WaveUI repo, set WAVEUI_DIR, and run the script after page changes instead of editing dates by hand.",
@@ -398,7 +395,7 @@ function renderProgress() {
   bar.setAttribute("aria-valuenow", String(done));
   bar.setAttribute("aria-valuetext", done + " of " + total + " items done");
   document.getElementById("pfill").style.width = pct + "%";
-  document.getElementById("asof").textContent = "Updated 2026-12-03: Waves 1–6, v2.0.0 release, homepage (f8d9613), Store 2.0.0 publish & NuGet publish gate (2e13643) complete (70/72 board fixed, 1 removed, 1 open) · " + open + " open · " + done + " done";
+  document.getElementById("asof").textContent = "Updated 2026-12-03: Waves 1–6, v2.0.0 release, homepage (f8d9613), Store 2.0.0 publish, NuGet publish gate (2e13643) & B-26 housekeeping complete (70/72 board fixed, 1 removed, 1 open) · " + open + " open · " + done + " done";
   document.getElementById("nopen").textContent = open;
   document.getElementById("ndone").textContent = done;
 

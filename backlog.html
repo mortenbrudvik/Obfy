@@ -209,7 +209,7 @@ th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
         <thead><tr><th>Repo</th><th>State</th></tr></thead>
         <tbody>
           <tr><td>Obfy</td><td>Merged into main as PR #33 (15988d0), PR #34 (d294551), and PR #35 (5251e42), plus docs, CI console-test, and XAML closed-set warning fixes up to f2bf4ad, pushed to origin/main.</td></tr>
-          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25), and v2.0.0 release / homepage follow-ups (f4a06ef &amp; homepage-brudvik-com f8d9613 closing B-01, B-30, B-22, B-24) completed: 68/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 3 open), 121/127 done overall (95%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
+          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25), and v2.0.0 release / homepage / Store follow-ups (f4a06ef, homepage-brudvik-com f8d9613, and Partner Center 2.0.0 publish closing B-01, B-30, B-22, B-24, B-02) completed: 69/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 2 open), 122/127 done overall (96%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
           <tr><td>Homepage</td><td>Merged into main (936a8b0; branch and worktree removed) and updated on main in f8d9613 (closing B-01, B-30, B-22, and B-24; unit tests including sitemap.test.js and 428/428 Playwright E2E tests passing).</td></tr>
         </tbody>
       </table>
@@ -346,7 +346,7 @@ var DONE = [
   { id: "D-119", title: "PRIVACY.md, CLAUDE.md, packer Trace.WriteLine scrubbing done in Obfy, and /obfy/privacy synced in homepage-brudvik-com (f8d9613: redacted logs, watermark.id, expanded *.obfycache, MSIX package paths, mobile code-wrap fix, Effective 2 December 2026)", tag: "B-30 · main + homepage (f8d9613)" },
   { id: "D-120", title: "Stabilized brittle replay/canvas timing assertions in homepage-brudvik-com/tests/e2e/ignis-demo.spec.js (f8d9613, full 428/428 E2E run passed)", tag: "B-22 · homepage (f8d9613)" },
   { id: "D-121", title: "Added nested .toc-sub links for all 22 h3 subsections and aria-current=\"location\" scroll highlight in homepage-brudvik-com/public/obfy/guide/index.html (f8d9613)", tag: "B-24 · homepage (f8d9613)" },
-  { id: "D-122", title: "Set the Microsoft Store privacy policy URL to brudvik.com/obfy/privacy (was the GitHub PRIVACY.md link) and submitted Obfy 2.0.0 for certification in Partner Center (Submission 2, package Obfy-2.0.0.0-x64.msix Validated); the submission carries 2.0.0 as the shipping version", tag: "B-02 · Partner Center" }
+  { id: "D-122", title: "Uploaded and published Obfy 2.0.0 in Microsoft Partner Center with the Store privacy policy URL pointed at https://brudvik.com/obfy/privacy.", tag: "B-02 · Partner Center" }
 ];
 
 var ITEMS = [
@@ -401,7 +401,7 @@ function renderProgress() {
   bar.setAttribute("aria-valuenow", String(done));
   bar.setAttribute("aria-valuetext", done + " of " + total + " items done");
   document.getElementById("pfill").style.width = pct + "%";
-  document.getElementById("asof").textContent = "Updated 2026-12-02: Waves 1–6, v2.0.0 release & homepage updates (f8d9613) complete (68/72 board fixed, 1 removed, 3 open) · " + open + " open · " + done + " done";
+  document.getElementById("asof").textContent = "Updated 2026-12-02: Waves 1–6, v2.0.0 release, homepage (f8d9613) & Store 2.0.0 publish complete (69/72 board fixed, 1 removed, 2 open) · " + open + " open · " + done + " done";
   document.getElementById("nopen").textContent = open;
   document.getElementById("ndone").textContent = done;
 

@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using Autofac;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -46,6 +47,7 @@ internal static class ScenarioHarness
         var dest = Path.Combine(Path.GetTempPath(), "obfy-scen-" + Guid.NewGuid().ToString("N"));
         CopyDirectory(sourceDirectory, dest);
         CopyRepoGlobalJsonIfMissing(dest);
+        CopyRepoDirectoryPackagesPropsIfMissing(dest);
         return dest;
     }
 
@@ -56,6 +58,38 @@ internal static class ScenarioHarness
         if (File.Exists(repoGlobalJson) && !File.Exists(destGlobalJson))
             File.Copy(repoGlobalJson, destGlobalJson);
     }
+
+    private static void CopyRepoDirectoryPackagesPropsIfMissing(string destinationDirectory)
+    {
+        var destProps = Path.Combine(destinationDirectory, "Directory.Packages.props");
+        if (File.Exists(destProps) || !HasVersionlessPackageReference(destinationDirectory))
+            return;
+
+        var repoProps = Path.Combine(FindRepoRoot(), "Directory.Packages.props");
+        if (File.Exists(repoProps))
+            File.Copy(repoProps, destProps);
+    }
+
+    private static bool HasVersionlessPackageReference(string directory)
+    {
+        foreach (var csproj in Directory.EnumerateFiles(directory, "*.csproj", SearchOption.AllDirectories))
+        {
+            var document = XDocument.Load(csproj);
+            if (document.Descendants().Any(IsVersionlessPackageReference))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsVersionlessPackageReference(XElement element) =>
+        element.Name.LocalName.Equals("PackageReference", StringComparison.OrdinalIgnoreCase) &&
+        HasAttribute(element, "Include") &&
+        !HasAttribute(element, "Version") &&
+        !element.Elements().Any(child => child.Name.LocalName.Equals("Version", StringComparison.OrdinalIgnoreCase));
+
+    private static bool HasAttribute(XElement element, string name) =>
+        element.Attributes().Any(attribute => attribute.Name.LocalName.Equals(name, StringComparison.OrdinalIgnoreCase));
 
     internal const int DefaultBuildTimeoutMs = 180_000;
     internal const int DefaultPublishTimeoutMs = 300_000;

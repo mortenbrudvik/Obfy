@@ -126,6 +126,45 @@ public class ScenarioHarnessEnvironmentTests
         }
     }
 
+    [Fact]
+    public void CopyToTemp_CopiesDirectoryPackagesProps_ForCpmFixture()
+    {
+        var repoRoot = ScenarioHarness.FindRepoRoot();
+        var fixture = Path.Combine(repoRoot, "Tests", "Obfy.ScenarioTests", "Fixtures", "BlazorWasmApp");
+
+        var copy = ScenarioHarness.CopyToTemp(fixture);
+        try
+        {
+            var copiedProps = Path.Combine(copy, "Directory.Packages.props");
+            File.Exists(copiedProps).ShouldBeTrue(copiedProps);
+            var content = File.ReadAllText(copiedProps);
+            content.ShouldBe(File.ReadAllText(Path.Combine(repoRoot, "Directory.Packages.props")));
+            content.ShouldContain("Microsoft.AspNetCore.Components.WebAssembly");
+        }
+        finally
+        {
+            ScenarioHarness.TryDelete(copy);
+        }
+    }
+
+    [Fact]
+    public void CopyToTemp_DoesNotCopyDirectoryPackagesProps_WhenNoVersionlessPackageReference()
+    {
+        var repoRoot = ScenarioHarness.FindRepoRoot();
+        var fixture = Path.Combine(repoRoot, "Tests", "Obfy.ScenarioTests", "Fixtures", "HelloConsole");
+
+        var copy = ScenarioHarness.CopyToTemp(fixture);
+        try
+        {
+            var copiedProps = Path.Combine(copy, "Directory.Packages.props");
+            File.Exists(copiedProps).ShouldBeFalse(copiedProps);
+        }
+        finally
+        {
+            ScenarioHarness.TryDelete(copy);
+        }
+    }
+
     private static Dictionary<string, string?> CreateSampleEnvironment()
     {
         var env = new Dictionary<string, string?>(StringComparer.Ordinal)

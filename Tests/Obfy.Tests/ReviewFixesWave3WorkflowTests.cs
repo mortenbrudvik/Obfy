@@ -6,7 +6,8 @@ using Shouldly;
 namespace Obfy.Tests;
 
 /// <summary>
-/// Contract tests for Wave 3A supply-chain, CI/CD, and workflow hardening (<c>B-61</c>, <c>B-29</c>, <c>B-13</c>).
+/// Contract tests for Wave 3A supply-chain, CI/CD, and workflow hardening (<c>B-61</c>, <c>B-29</c>, <c>B-13</c>),
+/// and the NuGet publish job running in the approval-gated <c>nuget-publish</c> environment (<c>B-31</c>).
 /// </summary>
 public class ReviewFixesWave3WorkflowTests
 {
@@ -89,6 +90,20 @@ public class ReviewFixesWave3WorkflowTests
 
         var publish = ReadWorkflow("publish.yml");
         ExtractJobBlock(publish, "publish").ShouldContain("timeout-minutes: 45");
+    }
+
+    [Fact]
+    public void PublishWorkflow_RunsInTheNuGetPublishEnvironment()
+    {
+        var publishJob = ExtractJobBlock(ReadWorkflow("publish.yml"), "publish");
+
+        var environment = Regex.Match(publishJob, @"^    environment: nuget-publish[ \t]*\r?$", RegexOptions.Multiline);
+        environment.Success.ShouldBeTrue(
+            "The publish job must run in the nuget-publish GitHub Environment, so each push to nuget.org needs a reviewer's approval");
+
+        var steps = Regex.Match(publishJob, @"^    steps:[ \t]*\r?$", RegexOptions.Multiline);
+        steps.Success.ShouldBeTrue("The publish job must have a steps: key");
+        environment.Index.ShouldBeLessThan(steps.Index, "environment: must be a job key, before steps:");
     }
 
     [Fact]

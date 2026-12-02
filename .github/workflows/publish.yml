@@ -12,8 +12,11 @@ on:
 
 jobs:
   publish:
-    # workflow_dispatch can be started from any branch; only releases (tag refs), main and tags may publish.
+    # workflow_dispatch can be started from any branch; the if: below lets only releases (tag refs), main and tags run.
+    # The job then runs in the nuget-publish GitHub Environment, which narrows tags to v* and needs a reviewer to
+    # approve the run before its first step. The environment's rules live in the repository settings, not in this file.
     if: github.event_name == 'release' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/')
+    environment: nuget-publish
     runs-on: windows-latest
     timeout-minutes: 45
     permissions:

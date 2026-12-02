@@ -11,7 +11,7 @@ Build, package, and distribute Obfy for release.
 5. Run the release tests (the `publish.yml` filter, which leaves out UI and platform tests)
 6. Build installer
 7. Build MSIX
-8. Check that the `Obfy` .NET tool packs (the `publish.yml` workflow pushes it to nuget.org after the GitHub Release is published)
+8. Check that the `Obfy` .NET tool packs (the `publish.yml` workflow pushes it to nuget.org after the GitHub Release is published and a reviewer approves the run in the `nuget-publish` environment)
 9. Copy installer to OneDrive
 10. Create git tag
 11. Push tag to remote
@@ -64,7 +64,7 @@ dotnet test Obfy.sln -c Release --filter "Category!=UI&Category!=Platform"
 
 8. Check that the .NET tool packs. Do not push it from this machine: the `Obfy` package reaches nuget.org only through `.github/workflows/publish.yml`, which pushes with nuget.org Trusted Publishing (OIDC). The repository has no API key secret.
 
-   To release, publish the GitHub Release from the tag that step 10 pushes, or start the "Publish to NuGet" workflow by hand from `main` or a tag and type the version. The push happens there, after step 10, not here. The tag (or the version you type in) must carry the same `major.minor.patch` as `version.json`, with an optional prerelease suffix. The workflow builds and packs with `-p:Version=` set to that tag or input without a leading `v`, which is how a prerelease suffix gets in; for a stable release it is the version in `version.json`. In order, the workflow:
+   To release, publish the GitHub Release from the tag that step 10 pushes, or start the "Publish to NuGet" workflow by hand from `main` or a tag and type the version. The run then waits for approval in the `nuget-publish` environment (Actions → the run → Review deployments, tick `nuget-publish`, then Approve and deploy) before any step runs. The push happens there, after step 10, not here. The tag (or the version you type in) must carry the same `major.minor.patch` as `version.json`, with an optional prerelease suffix. The workflow builds and packs with `-p:Version=` set to that tag or input without a leading `v`, which is how a prerelease suffix gets in; for a stable release it is the version in `version.json`. In order, the workflow:
    - runs `build/Resolve-PackageVersion.ps1` right after checkout and fails before it builds anything when the tag does not match `version.json`
    - rebuilds the native host, builds `Obfy.sln` in Release and runs the step 5 tests (a failing test stops it before the push)
    - packs `Src/Obfy.Console/Obfy.Console.csproj`
@@ -72,7 +72,7 @@ dotnet test Obfy.sln -c Release --filter "Category!=UI&Category!=Platform"
    - asks nuget.org for that version and fails if it is already on NuGet
    - pushes the `.nupkg`
 
-   The Trusted Publishing policy is: owner `mortenbrudvik`, repo `Obfy`, workflow `publish.yml`, environment empty. The environment is empty, so any run of the workflow from `main` or a tag can push. A manual run is a real publish (there is no dry-run input), and from any other branch the job is skipped.
+   The job runs in the GitHub Environment `nuget-publish` (repository settings): one required reviewer, and only `main` and tags matching `v*` may deploy to it. The Trusted Publishing policy on nuget.org (your username → Trusted Publishing) must be: owner `mortenbrudvik`, repo `Obfy`, workflow `publish.yml`, environment `nuget-publish`. nuget.org checks the environment only when the policy names one, and the policy pins the owner, the repository and the workflow file name, not the branch, so with the environment empty a copy of `publish.yml` edited on another branch to drop the `if:` and the `environment:` could be started by anyone with write access and would still be allowed to push. With the environment named, a token from a job that did not run in `nuget-publish` is refused. A manual run is a real publish (there is no dry-run input), from any other branch the job is skipped, and a tag that does not start with `v` is refused by the environment.
 
    Locally, the pack is only a check that the package builds and installs. It is not the release step. The package version is the one in `version.json`; pass `-p:Version=<version>-<suffix>` only for a prerelease. The pack embeds the `Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe` that is checked in, while the workflow rebuilds it first. With the nupkg in `./artifacts` you can check that its file name carries the `version.json` version and that `dotnet tool install --global Obfy --add-source ./artifacts` installs it (a prerelease also needs `--version <version>`), then run `obfy --version`.
 ```bash

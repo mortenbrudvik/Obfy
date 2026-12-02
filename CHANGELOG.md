@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The NuGet publish job (`.github/workflows/publish.yml`) now runs in the `nuget-publish` GitHub Environment: a reviewer must approve each publish before the job starts, and only `main` and `v*` tags can deploy to it (`B-31`)
+
 ## [2.0.0] - 2026-12-02
 
 ### Breaking

@@ -19,6 +19,8 @@ namespace Obfy.Console;
 
 public class Program
 {
+    internal const int ExitCodeCancelled = 130;
+
     private sealed record RootOptions(
         Argument<FileInfo[]> InputArgument,
         Option<DirectoryInfo?> OutputOption,
@@ -254,8 +256,14 @@ public class Program
             var force = parseResult.GetValue(configForceOption);
             try
             {
-                await GenerateConfigAsync(output!, level!, force).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                await GenerateConfigAsync(output!, level!, force, cancellationToken).ConfigureAwait(false);
                 return 0;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                WriteCancelled();
+                return ExitCodeCancelled;
             }
             catch (Exception ex) when (ex is ArgumentException or IOException or UnauthorizedAccessException or NotSupportedException)
             {
@@ -283,6 +291,12 @@ public class Program
         {
             var output = parseResult.GetValue(wizardOutputOption);
             var quick = parseResult.GetValue(quickModeOption);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                WriteCancelled();
+                return ExitCodeCancelled;
+            }
+
             if (!IsWizardInteractive())
             {
                 WriteCliError(
@@ -293,8 +307,16 @@ public class Program
 
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var wizard = new ConfigurationWizard();
-                return await wizard.RunAsync(output!, quick).ConfigureAwait(false);
+                var exitCode = await wizard.RunAsync(output!, quick).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                return exitCode;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                WriteCancelled();
+                return ExitCodeCancelled;
             }
             catch (Exception ex) when (ex is InvalidOperationException or IOException)
             {
@@ -341,8 +363,36 @@ public class Program
             e.SetObserved();
         };
 
-        var rootCommand = CreateRootCommand();
-        return await rootCommand.Parse(args).InvokeAsync().ConfigureAwait(false);
+        using var cts = new CancellationTokenSource();
+        var cancelRequested = 0;
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            // First Ctrl+C cancels cleanly through OperationCanceledException; a second lets the OS terminate immediately.
+            if (Interlocked.Exchange(ref cancelRequested, 1) == 0)
+            {
+                e.Cancel = true;
+                try
+                {
+                    cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Main finished and disposed cts while the CancelKeyPress callback was running.
+                }
+            }
+        };
+
+        System.Console.CancelKeyPress += cancelHandler;
+        try
+        {
+            var rootCommand = CreateRootCommand();
+            var configuration = new InvocationConfiguration { ProcessTerminationTimeout = null };
+            return await rootCommand.Parse(args).InvokeAsync(configuration, cts.Token).ConfigureAwait(false);
+        }
+        finally
+        {
+            System.Console.CancelKeyPress -= cancelHandler;
+        }
     }
 
     internal static bool IsSolutionOrProject(string path)
@@ -448,20 +498,22 @@ public class Program
         var virtualize = parseResult.GetValue(options.VirtualizeOption);
         var incremental = parseResult.GetValue(options.IncrementalOption);
 
-        if (!noLogo)
-        {
-            PrintBanner();
-        }
-
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!noLogo)
+            {
+                PrintBanner();
+            }
+
             var settings = await BuildSettingsAsync(
                 config, level ?? "standard", stringEncrypt, controlFlow, rename,
                 antiDebug, stripMetadata, encryptResources, preservePublic,
                 antiTamper, antiDecompiler, noStringEncrypt, noRename,
                 antiDump, referenceProxy, encryptConstants, noControlFlow, encryptMethods, proxyExternal,
                 watermarkId, virtualize, incremental,
-                onWarning: message => WriteWarning(config?.FullName, message)).ConfigureAwait(false);
+                onWarning: message => WriteWarning(config?.FullName, message),
+                cancellationToken: cancellationToken).ConfigureAwait(false);
 
             // --merge turns merging on; assemblyMerge.enabled in a -c file does the same. --internalize only
             // overrides assemblyMerge.internalize when it was typed: its default must not overwrite the config.
@@ -483,6 +535,11 @@ public class Program
             return await RunObfuscationAsync(
                 input ?? [], output, settings, map, report, config, dryRun, verbose, merge, preservePublic, cancellationToken)
                 .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            WriteCancelled();
+            return ExitCodeCancelled;
         }
         catch (Exception ex) when (ex is FileNotFoundException or ArgumentException or InvalidOperationException or JsonException or XmlException or IOException or UnauthorizedAccessException)
         {
@@ -522,7 +579,8 @@ public class Program
         string? watermarkId = null,
         bool virtualize = false,
         bool incremental = false,
-        Action<string>? onWarning = null)
+        Action<string>? onWarning = null,
+        CancellationToken cancellationToken = default)
     {
         ObfySettings settings;
 
@@ -531,7 +589,7 @@ public class Program
             if (!configFile.Exists)
                 throw new FileNotFoundException($"Config file not found: {configFile.FullName}");
 
-            var json = await File.ReadAllTextAsync(configFile.FullName).ConfigureAwait(false);
+            var json = await File.ReadAllTextAsync(configFile.FullName, cancellationToken).ConfigureAwait(false);
             settings = JsonSerializer.Deserialize<ObfySettings>(json, ConfigReadOptions)
                 ?? throw new InvalidOperationException("Config file deserialized to null.");
             FillNullSections(settings);
@@ -770,6 +828,7 @@ public class Program
         // Write symbol map if requested
         if (mapFile != null && allSymbols.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await service.WriteSymbolMapAsync(allSymbols, mapFile.FullName).ConfigureAwait(false);
             AnsiConsole.MarkupLine($"[green]Symbol map written to {Markup.Escape(mapFile.FullName)}[/]");
         }
@@ -777,6 +836,7 @@ public class Program
         // Generate report if requested
         if (reportFile != null && successfulResults.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var format = Path.GetExtension(reportFile.FullName).ToLowerInvariant() == ".json"
                 ? ReportFormat.Json
                 : ReportFormat.Html;
@@ -785,7 +845,7 @@ public class Program
             var report = reportService.BuildCombinedReport(
                 successfulResults.Select(pair => pair.Result).ToList(),
                 usedSettings);
-            await reportService.GenerateReportAsync(report, reportFile.FullName, format).ConfigureAwait(false);
+            await reportService.GenerateReportAsync(report, reportFile.FullName, format, cancellationToken).ConfigureAwait(false);
             AnsiConsole.MarkupLine($"[green]Report written to {Markup.Escape(reportFile.FullName)}[/]");
         }
 
@@ -854,6 +914,7 @@ public class Program
         var entries = new List<ProjectProtectionEntry>();
         foreach (var path in sessionPaths)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var analyzed = analyzer.Analyze(path.FullName);
             entries.AddRange(analyzed.Entries);
         }
@@ -928,7 +989,10 @@ public class Program
             AnsiConsole.MarkupLine("[cyan]Merging included assemblies into one before obfuscating.[/]");
 
         if (dryRun)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             return 0;
+        }
 
         var outputDir = output?.FullName;
         if (string.IsNullOrEmpty(outputDir))
@@ -956,7 +1020,7 @@ public class Program
             DisplaySuccess($"Merged ({closedSetInputs.Count} assemblies)", mergeResult);
             if (RefuseCollidingPaths(RunPathGuard.FindForResults(mapFile, reportFile, [mergeResult])))
                 return 1;
-            await WriteMapAndReportAsync(mapFile, reportFile, mergeResult.SymbolMap, [mergeResult], settings, service, reportService)
+            await WriteMapAndReportAsync(mapFile, reportFile, mergeResult.SymbolMap, [mergeResult], settings, service, reportService, cancellationToken)
                 .ConfigureAwait(false);
             AnsiConsole.WriteLine();
             AnsiConsole.MarkupLine("[green]Obfuscation complete![/]");
@@ -968,7 +1032,7 @@ public class Program
             .ConfigureAwait(false);
 
         return await WriteClosedSetOutcomeAsync(
-            result, session.SourcePath, mapFile, reportFile, settings, service, reportService).ConfigureAwait(false);
+            result, session.SourcePath, mapFile, reportFile, settings, service, reportService, cancellationToken).ConfigureAwait(false);
     }
 
     private static async Task<int> RunLooseClosedSetAsync(
@@ -1036,6 +1100,7 @@ public class Program
             Entries = entries
         };
 
+        cancellationToken.ThrowIfCancellationRequested();
         PrintSessionPlan(session, [], missing, preservePublic);
 
         if (missing.Count > 0)
@@ -1060,7 +1125,10 @@ public class Program
         }
 
         if (dryRun)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
             return 0;
+        }
 
         var outputDir = output?.FullName;
         if (string.IsNullOrEmpty(outputDir))
@@ -1074,7 +1142,7 @@ public class Program
             .ConfigureAwait(false);
 
         return await WriteClosedSetOutcomeAsync(
-            result, present[0].FullName, mapFile, reportFile, settings, service, reportService).ConfigureAwait(false);
+            result, present[0].FullName, mapFile, reportFile, settings, service, reportService, cancellationToken).ConfigureAwait(false);
     }
 
     /// <param name="problemFile">What a failure that names no file is filed against: the solution or project file, or the first input of a loose set.</param>
@@ -1085,7 +1153,8 @@ public class Program
         FileInfo? reportFile,
         ObfySettings settings,
         IObfuscationService service,
-        IReportService reportService)
+        IReportService reportService,
+        CancellationToken cancellationToken)
     {
         foreach (var failure in result.LoadFailures)
         {
@@ -1120,7 +1189,7 @@ public class Program
             return 1;
 
         await WriteMapAndReportAsync(
-            mapFile, reportFile, result.SymbolMap, result.ModuleResults, settings, service, reportService)
+            mapFile, reportFile, result.SymbolMap, result.ModuleResults, settings, service, reportService, cancellationToken)
             .ConfigureAwait(false);
 
         AnsiConsole.WriteLine();
@@ -1150,21 +1219,24 @@ public class Program
         IReadOnlyList<ObfuscationResult> reportSources,
         ObfySettings settings,
         IObfuscationService service,
-        IReportService reportService)
+        IReportService reportService,
+        CancellationToken cancellationToken = default)
     {
         if (mapFile != null && symbolMap.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             await service.WriteSymbolMapAsync(symbolMap, mapFile.FullName).ConfigureAwait(false);
             AnsiConsole.MarkupLine($"[green]Symbol map written to {Markup.Escape(mapFile.FullName)}[/]");
         }
 
         if (reportFile != null && reportSources.Count > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var format = Path.GetExtension(reportFile.FullName).ToLowerInvariant() == ".json"
                 ? ReportFormat.Json
                 : ReportFormat.Html;
             var report = reportService.BuildCombinedReport(reportSources, settings);
-            await reportService.GenerateReportAsync(report, reportFile.FullName, format).ConfigureAwait(false);
+            await reportService.GenerateReportAsync(report, reportFile.FullName, format, cancellationToken).ConfigureAwait(false);
             AnsiConsole.MarkupLine($"[green]Report written to {Markup.Escape(reportFile.FullName)}[/]");
         }
     }
@@ -1330,6 +1402,7 @@ public class Program
 
         if (dryRun)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             AnsiConsole.MarkupLine($"[yellow]Dry run:[/] Would merge and obfuscate {inputs.Length} assemblies");
             return false;
         }
@@ -1397,6 +1470,7 @@ public class Program
                     var sourceTask = ctx.AddTask("[cyan]source files[/]");
                     if (dryRun)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         AnsiConsole.MarkupLine(
                             $"[yellow]Dry run:[/] Would obfuscate {presentSources.Length} source files as one compilation");
                     }
@@ -1430,6 +1504,7 @@ public class Program
 
                     if (!input.Exists)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         AnsiConsole.MarkupLine($"[red]File not found: {Markup.Escape(input.FullName)}[/]");
                         WriteProblem(input.FullName, "error", "File not found");
                         task.Increment(100);
@@ -1443,6 +1518,7 @@ public class Program
 
                     if (dryRun)
                     {
+                        cancellationToken.ThrowIfCancellationRequested();
                         AnsiConsole.MarkupLine($"[yellow]Dry run:[/] Would obfuscate {Markup.Escape(input.Name)}");
                         task.Increment(100);
                         continue;
@@ -1541,13 +1617,17 @@ public class Program
         WriteProblem(file ?? "", "warning", message);
     }
 
+    private static void WriteCancelled() => AnsiConsole.MarkupLine("[yellow]Cancelled[/]");
+
     private static void WriteProblem(string file, string severity, string message)
     {
         System.Console.WriteLine(ProblemMatcherLine.Format(file, severity, message));
     }
 
-    private static async Task GenerateConfigAsync(FileInfo output, string level, bool force)
+    private static async Task GenerateConfigAsync(
+        FileInfo output, string level, bool force, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var parsedLevel = ParseLevel(level);
         var settings = ObfySettings.ForLevel(parsedLevel);
 
@@ -1556,7 +1636,8 @@ public class Program
             throw new IOException($"{output.FullName} already exists. Use --force to overwrite it.");
 
         output.Directory?.Create();
-        await File.WriteAllTextAsync(output.FullName, ConfigFileFormat.Serialize(settings)).ConfigureAwait(false);
+        await File.WriteAllTextAsync(output.FullName, ConfigFileFormat.Serialize(settings), cancellationToken)
+            .ConfigureAwait(false);
 
         AnsiConsole.MarkupLine($"[green]Configuration file created: {Markup.Escape(output.FullName)}[/]");
     }

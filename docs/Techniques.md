@@ -26,6 +26,8 @@ Obfy applies techniques in a specific order (priority):
 
 **Encryption is obfuscation, not confidentiality.** String, constant, resource, method-IL, virtualization, and packing “encryption” embed the key or interpreter in the output. Packing hides the managed PE on disk; the decryption key is in the overlay. Anyone who runs or inspects the binary can recover IL. Do not ship real secrets (API keys, tokens, credentials) inside an assembly and rely on Obfy to keep them secret.
 
+**Output is non-reproducible across runs.** Control flow flattening and opaque predicates, symbol name generation (including per-run salted hashing in `Hash` mode), encryption keys and IVs, and native packer keys use fresh randomness on every run. Two runs on the same input with the same configuration therefore emit different binaries, and no deterministic `--seed` option is offered. Use `--incremental` (`incremental.enabled`) when you want to skip rebuilding unchanged single-assembly or merged inputs.
+
 ## Assembly Obfuscation (dnlib)
 
 ### String Encryption

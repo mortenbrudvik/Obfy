@@ -32,7 +32,7 @@ obfy <input>... [options]
 
 | Option | Alias | Description | Default |
 |--------|-------|-------------|---------|
-| `--output <dir>` | `-o` | Output directory for obfuscated files | CLI rules, with no `-o`: one file is written next to the input as `{name}.obfuscated{ext}`; `--merge` writes `{name}.merged{ext}` next to the first input; a solution or project writes `obfy-out/` next to the solution or project file; two or more loose assemblies write `obfy-out/` next to the first assembly. With `-o`, each file keeps its input name in that folder. The desktop app has its own rules (a merge there is named `*.obfuscated.*`, and a closed set goes next to the first included assembly) |
+| `--output <dir>` | `-o` | Output directory for obfuscated files. Targeting an input's own folder with `-o` overwrites in-place atomically by design (required for MSBuild post-build) and preserves the original file intact if obfuscation fails | With no `-o`: one file is written next to the input as `{name}.obfuscated{ext}`; `--merge` writes `{name}.merged{ext}` next to the first input; a solution or project writes `obfy-out/` next to the `.sln`/`.slnx`/project file; two or more loose assemblies write `obfy-out/` next to the first assembly. With `-o`, each file (including a merge) keeps its input name in that folder. The desktop app uses the same empty-folder defaults (`{name}.merged{ext}` for merges and `obfy-out/` next to the `.sln`/`.slnx`/project file for a solution or project), except that a merge with an explicit output folder still writes `{name}.merged{ext}` to avoid overwriting an input if the input's own folder is chosen |
 | `--config <file>` | `-c` | Path to JSON configuration file. Technique flags in the file are used as-is; `--level` is ignored when `-c` is set (a warning is printed), and `level` inside the file is not re-applied as a preset (`obfy config generate -l …` writes fully resolved flags). Key names are read case-insensitively (`StringEncryption` works as `stringEncryption`). A key that is not a setting (a typo such as `stringEncrption`, or `controlFlow.intensty`) is ignored with a warning, and the run continues | None |
 | `--level <level>` | `-l` | Obfuscation level: `minimal`, `standard`, `aggressive`, `custom`. Applied only when `-c` is omitted. A number that is not a level (for example `9`) is an error | `standard` |
 | `--string-encrypt` | | Enable string encryption | Off |
@@ -237,7 +237,7 @@ The map and the report are written after the run, so a path that names a file th
 - for `--report`, the same file as `--map`;
 - a path with an alternate data stream (a colon after the drive on Windows, such as `App.dll::$DATA`, the default stream of `App.dll` itself): such a path is never a sensible place for a map or a report, so it is refused whatever file it names.
 
-Paths are compared as files: a different letter case on Windows, a `..` segment, and a symbolic link or junction in the file's name or in a folder above it do not hide a match. `--dry-run` refuses the same way. A `--map` or `--report` path inside the output folder under another name (`-o out --map out/map.json`) is fine. An output folder that is the input's folder (`obfy $(TargetPath) -o $(TargetDir)`) is a separate, documented in-place run and is not refused. Not covered: hard links; a drive letter that aliases another path (`subst`, a mapped drive); and the sibling DLLs a run reads without being told, such as the dependencies that `dependencyEmbedding` packs or that renaming resolves next to an input: their names are only known after the input is loaded, so a `--map` or `--report` path naming one of them is not refused (a closed set or a solution's own assemblies are covered, because they are listed).
+Paths are compared as files: a different letter case on Windows, a `..` segment, and a symbolic link or junction in the file's name or in a folder above it do not hide a match. `--dry-run` refuses the same way. A `--map` or `--report` path inside the output folder under another name (`-o out --map out/map.json`) is fine. An output folder that targets an input's own folder (`obfy $(TargetPath) -o $(TargetDir)`) overwrites in-place atomically by design (required for MSBuild post-build) and is not refused; if obfuscation fails, the original file is preserved intact. Not covered: hard links; a drive letter that aliases another path (`subst`, a mapped drive); and the sibling DLLs a run reads without being told, such as the dependencies that `dependencyEmbedding` packs or that renaming resolves next to an input: their names are only known after the input is loaded, so a `--map` or `--report` path naming one of them is not refused (a closed set or a solution's own assemblies are covered, because they are listed).
 
 ### Generate Reports
 
@@ -282,7 +282,7 @@ obfy MyApp.dll -v -o output/
 - A load failure stops the whole set: the CLI prints the path and cause of each assembly that failed, writes no modules (`No modules were written`), and exits 1.
 - A closed-set failure that names no file (an assembly that is already protected, an output path collision, a signing key that cannot be loaded, invalid settings), "No built outputs found", two solution files, and `--merge` with fewer than two assemblies each print one problem-matcher line (`path(1,1): error: message`) besides the red text, filed against the solution or project file, or against the first input when there is none. A failure that has a line of its own per file (a load failure, a missing file) does not get a second one.
 
-`obfy App.dll Lib.dll` without a solution/project is still a closed set (same rename consistency as a solution drop). `--merge` still merges. Without `-o`, the CLI writes `obfy-out/` next to the first assembly. For a solution or project it is `obfy-out/` next to the solution or project file. (The desktop app puts a closed set's `obfy-out` next to the first included assembly, which for a solution is usually inside its `bin` folder.)
+`obfy App.dll Lib.dll` without a solution/project is still a closed set (same rename consistency as a solution drop). `--merge` still merges. Without an output folder, both the CLI and the desktop app write `obfy-out/` next to the `.sln`/`.slnx`/project file for a solution or project (or next to the first assembly for loose assemblies), and write `{name}.merged{ext}` next to the first input for a merge. With an explicit output folder, the CLI keeps the first input's name for a merge, whereas the desktop app still writes `{name}.merged{ext}` to avoid overwriting an input if the input's own folder is chosen.
 
 ## Exit Codes
 
@@ -291,8 +291,15 @@ obfy MyApp.dll -v -o output/
 | 0 | Success (including dry-run when there is at least one included assembly and no missing extras) |
 | 1 | Error (file not found, obfuscation failed, two solution files, load failures, invalid XML, a `--map` or `--report` path that would replace an input or an output, etc.) |
 | 2 | Solution/project session had no included assemblies (all skipped) |
+| 130 | Cancelled by user (Ctrl+C); prints "Cancelled" |
 
-Ctrl+C cancels the run in every input mode (a single assembly, `--merge`, a closed set, C# source): the CLI stops instead of finishing the run and writing its output.
+Ctrl+C cancels the run in every input mode (a single assembly, `--merge`, a closed set, C# source): the CLI stops instead of finishing the run and writing its output, prints `Cancelled`, and exits with code `130`.
+
+## Determinism
+
+Obfuscation output is intentionally non-reproducible across runs: two runs on the same input with the same settings produce different bytes. Control flow flattening and opaque predicates, symbol name generation (including per-run salted hashing in `Hash` mode), encryption keys and IVs, and native packer keys use fresh randomness on every run.
+
+No `--seed` flag or deterministic seed setting is offered. To skip rebuilding unchanged single-assembly or merged outputs on subsequent runs, use `--incremental` (see [Configuration — incremental](Configuration.md#incremental)).
 
 ## Environment
 

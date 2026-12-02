@@ -1,5 +1,7 @@
 # Obfy Desktop Help Dialog
 
+> **Historical note:** This document predates the 2.0.0 WebView2/React UI redesign and is kept as a historical record.
+
 | Field | Value |
 |---|---|
 | **Author** | TBD |

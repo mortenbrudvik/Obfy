@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-02
+
+### Breaking
+- `packing.enabled` now emits a native win-x64 host that replaces the obfuscated PE. Set `packing.rid` to `portable` for the previous managed `{name}.launcher.exe`.
+
 ### Added
 - Automatic XAML and BAML referenced type preservation when `preserveXaml` is enabled (`XamlTypeCollector` scans project `.xaml` files via `SolutionAnalyzer`/`SolutionHintApplier`/`ClosedSetProcessor`, and `XamlAssemblyInspector` inspects `IComponentConnector`/`IStyleConnector` plus BAML `TypeInfo`/`TypeSerializerInfo` records in `*.g.resources` via `SymbolRenamingObfuscator`) (`B-19`)
 - NuGet `packages.lock.json` locked-mode restore across all 18 solution projects and `packages.win-x64.lock.json` across the 9 `win-x64` self-contained publish-closure projects via `Directory.Build.props`, `.github/workflows/ci.yml`, `publish.yml`, and `platform.yml` (`NuGetLockFileTests`) (`B-61`)
@@ -20,8 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cross-platform RSA-2048 `.snk` signing, output assembly network-reference scan, VM + symbol renaming merge, self-reflection renaming, and Roslyn `nameof(...)` tests in `Tests/Obfy.Tests` (`ReviewFixesWave2CoreTests`, `VmWithRenamingTests`, `ObfySchemaContractTests`, `CentralPackageVersionTests`)
 - `app.openGuide` bridge endpoint opens the online guide (https://brudvik.com/obfy/guide) in the default browser. The page sends a section id (`getting-started`, `files-and-output`, `levels-and-settings`, `techniques`, `what-can-break`, `results`, `stack-traces`, `shortcuts`, `command-line`, `ide-and-build`, `troubleshooting`); the host builds the `https` URL from the `GuideLinks` allowlist, and an unknown or missing id opens the guide's start. `IShellLauncher.OpenUrl` accepts `https` only. The page never supplies a URL
 - The Guide screen has an "Open the full guide online" button, and a technique's "Read more" link is now "Read more online" and opens its section of the online guide in the browser
+- General IL virtualization of eligible instance and static methods (`--virtualize` / `virtualization.enabled`): objects, non-generic calls, fields, `newobj`, `ldstr`, i4/i8/r4/r8; skips EH, generic methods/types/calls, byref, custom structs/`Nullable<T>`, switch, constructors, `typeof` (`ldtoken`), interpolators that allocate `DefaultInterpolatedStringHandler`, and `using` / enumerator-struct foreach (array foreach can be encoded); per-build opcode permutation + XOR; gated off NativeAOT / IL2CPP / Blazor WASM; off in every preset; deterrent, not confidentiality
 
 ### Changed
+- CLI `Ctrl+C` cancellation now prints `"Cancelled"` and exits with code `130` (`docs/CLI.md`) (`B-74`)
+- Desktop app empty-output rules aligned with CLI: merges write `{name}.merged{ext}` next to the first input (and keep `{name}.merged{ext}` when an explicit output folder is chosen so inputs cannot be overwritten), and solution/project closed sets place `obfy-out/` next to the `.sln`/`.slnx`/project file (`docs/CLI.md`, `README.md`) (`B-17`)
+- Documented atomic CLI in-place overwrite (`-o` targeting an input's own folder for MSBuild post-build, preserving the original file intact if obfuscation fails) in `docs/CLI.md` with expanded regression tests (`B-28`)
+- Documented intentional non-reproducibility across runs (fresh randomness per run for control flow, symbol naming/salted hashing, encryption keys/IVs, and native packer keys; no `--seed` flag; use `--incremental` to skip rebuilding unchanged inputs) across `docs/CLI.md`, `docs/Configuration.md`, `docs/Techniques.md`, and `docs/Advanced.md` (`B-59`)
+- Confirmed `watermark.id` logging at Information/Warning levels during re-watermarking stays as documented in `PRIVACY.md` (`B-20`)
+- Added historical notes for pre-`2.0.0` WPF-UI documentation in `CHANGELOG.md`, `docs/superpowers/README.md`, and the 2026-09-13 UI specs/plans (`B-25`)
 - `AntiTamper` is automatically disabled with a report warning when `runtimeProfile` is `NativeAot`, `UnityIl2Cpp`, or `BlazorWasm` (`RuntimeProfileGating`, `schemas/obfy.schema.json`, `NativeAotTests`, and docs), mirrored in the desktop UI `ProfileGates` (`ProtectionSession`)
 - Expanded `docs/Advanced.md` performance guidance across all 16 obfuscation techniques and added empirical native-packed lifecycle E2E tests (`Tests/Obfy.Tests/ReviewFixesWave4PackedTests.cs`) covering `GetEntryAssembly() == null`, `Main` exception handling (`ExitCode == 1` with `stderr` stack trace vs. secondary-thread `AppDomain.UnhandledException`), and joined vs. unjoined foreground threads
 - Tightened `schemas/obfy.schema.json` with `additionalProperties: false` on root and section objects, `$comment` properties, nullable `signing.keyFile` and `signing.passwordEnvironmentVariable` fields, and case-insensitive enum values for `controlFlow.mode`, `symbolRenaming.mode`, `runtimeProfile`, and `encryptionAlgorithm`
@@ -42,6 +54,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A source-code run honors the `inclusions` and `exclusions` settings and the default exclusion attributes such as `[Serializable]`, as an assembly run does
 - `version.json` is the only place the product version is written. Every project under `Src` takes its assembly, file, informational and NuGet package version from it through `Directory.Build.props`, except `Obfy.PackedBootstrap` and `Obfy.VmRuntime`. `build-installer.ps1` reads it and passes `/DMyAppVersion` to Inno Setup, and `ObfySetup.iss` has no default and stops with `#error` when it is not given one. `build-msix.ps1` stamps the package identity from it. The hand-typed `<Version>` lines in the CLI, Core and UI projects are gone. `package/AppxManifest.xml` keeps a snapshot of the version that a test pins to `version.json`, so bumping one without the other fails the tests. `-p:Version=...` on the command line still wins
 - A release tag, or the version typed into a manual run of `publish.yml`, must carry the same `major.minor.patch` as `version.json`. The workflow checks this right after checkout and fails with a message that says what to do when it does not; a prerelease suffix such as `2.1.0-beta.1` is still allowed on the tag. `version.json` must be exactly the three integer keys `major`, `minor` and `patch`, each 0 to 65535 without leading zeros; any other content fails the build with a message that names the file
+- Native packing / native EXE is documented as Yes (win-x64 FDD CLR-host stub; `portable` keeps the managed launcher; not Pre-JIT; not self-contained; not ARM64)
+- `--virtualize` help: `Enable IL virtualization of eligible methods (no EH/generics/byref/custom structs/ctors; gated off NativeAOT / IL2CPP / Blazor WASM)`
+- Desktop toggle label `Virtualize methods` (was `Virtualize simple methods`)
+- Competitive analysis: code virtualization **Partial** with the eligibility limits footnote (Babel-class managed VM; does not cover Reactor or Babel Ultimate EH/generics/byref); closed-set / Store / Linux CLI job; MSBuild and Azure DevOps marked Partial; BitMono no longer listed as having a `dotnet tool` Obfy lacks; GitHub stats as of 15 Sep 2026
+- CI runs `Obfy.Console.Tests` on Ubuntu so the cross-platform CLI claim is exercised every PR
+- Coverage include list adds `Obfy.VmRuntime`; incremental-cache tests no longer pin assembly version `1.3.0.0`
+- GitHub Release NuGet publish uses Trusted Publishing (OIDC) instead of a long-lived API key
+- Microsoft Store identity is in `package/store-identity.json`; `.\build\build-msix.ps1 -Store` packs an unsigned Store MSIX; privacy policy is `PRIVACY.md`
+- README shows the Obfy logo and the official Microsoft Store badge instead of a small shields.io pill
+- Documentation: install paths (Store, GitHub Setup.exe, VS VSIX and Rider zip from source), CLI `-o` / closed-set / `-c` vs `-l`, virtualization ISA, privacy settings location, test counts, roadmap 1.3.0 status
 
 ### Removed
 - The Visual Studio 2022 extension (`Src/Obfy.VisualStudio`, a VSIX with the Obfuscate, Enable Post-Build Obfuscation, Obfy Settings and Cancel Obfuscation commands, a Tools > Options > Obfy page and a post-build step) was removed, with its test project `Tests/Obfy.VisualStudio.Tests` and the packages only it used (`Community.VisualStudio.Toolkit.17`, `Microsoft.VisualStudio.SDK`, `Microsoft.VisualStudio.SDK.Analyzers`, `Microsoft.VSSDK.BuildTools`, the `MessagePack` pin and `System.Text.Json`). It was only ever built from source, never published to the Marketplace or attached to a release. The command-line tool and the desktop app are the supported ways to run Obfy. Visual Studio solution and project files (`.sln`, `.slnx`, `.csproj`, `.vbproj`, `.fsproj`) are still accepted as input. `postBuildEnabled` in `obfy.json` is still accepted, but nothing reads it
@@ -134,16 +156,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Obfuscate explains why it is disabled. The status text is the status bar name
 - NativeAOT, Unity IL2CPP, and Blazor WebAssembly disable the protections those profiles cannot use and keep the stored values. Signing has a key-file browse button, and a missing key or an empty watermark id stays marked invalid
 - An app built with the .NET SDK and protected with the Aggressive preset (or with AntiDebug, AntiDump or MethodEncryption on its own) no longer crashes at startup with `TypeLoadException: Could not load type 'System.DllNotFoundException'` (or `System.Runtime.InteropServices.Marshal`) before any user code runs. The injected code named those two types through the `System.Runtime` reference, whose facade does not carry them; they now point at `System.Runtime.InteropServices`, checked on net8.0, net9.0 and net10.0. Inputs built against mscorlib, netstandard or System.Private.CoreLib are unchanged
-
-## [2.0.0] - 2026-11-20
-
-### Breaking
-- `packing.enabled` now emits a native win-x64 host that replaces the obfuscated PE. Set `packing.rid` to `portable` for the previous managed `{name}.launcher.exe`.
-
-### Added
-- General IL virtualization of eligible instance and static methods (`--virtualize` / `virtualization.enabled`): objects, non-generic calls, fields, `newobj`, `ldstr`, i4/i8/r4/r8; skips EH, generic methods/types/calls, byref, custom structs/`Nullable<T>`, switch, constructors, `typeof` (`ldtoken`), interpolators that allocate `DefaultInterpolatedStringHandler`, and `using` / enumerator-struct foreach (array foreach can be encoded); per-build opcode permutation + XOR; gated off NativeAOT / IL2CPP / Blazor WASM; off in every preset; deterrent, not confidentiality
-
-### Fixed
 - NuGet package versions are declared once in `Directory.Packages.props`
 - The Windows CI job runs the FlaUI smoke tests against the Release build
 - Pull requests run the NativeAOT platform test, and the platform job fails when a platform test is skipped
@@ -208,17 +220,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Virtualization fails the run if a selected method cannot be re-encoded (CallVm ids stay aligned with stubs)
 - Reference proxy again trampolines string/constant decryptor calls from user IL; only `Obfy.Runtime.Vm` stays direct
 
-### Changed
-- Native packing / native EXE is documented as Yes (win-x64 FDD CLR-host stub; `portable` keeps the managed launcher; not Pre-JIT; not self-contained; not ARM64)
-- `--virtualize` help: `Enable IL virtualization of eligible methods (no EH/generics/byref/custom structs/ctors; gated off NativeAOT / IL2CPP / Blazor WASM)`
-- Desktop toggle label `Virtualize methods` (was `Virtualize simple methods`)
-- Competitive analysis: code virtualization **Partial** with the eligibility limits footnote (Babel-class managed VM; does not cover Reactor or Babel Ultimate EH/generics/byref); closed-set / Store / Linux CLI job; MSBuild and Azure DevOps marked Partial; BitMono no longer listed as having a `dotnet tool` Obfy lacks; GitHub stats as of 15 Sep 2026
-- CI runs `Obfy.Console.Tests` on Ubuntu so the cross-platform CLI claim is exercised every PR
-- Coverage include list adds `Obfy.VmRuntime`; incremental-cache tests no longer pin assembly version `1.3.0.0`
-- GitHub Release NuGet publish uses Trusted Publishing (OIDC) instead of a long-lived API key
-- Microsoft Store identity is in `package/store-identity.json`; `.\build\build-msix.ps1 -Store` packs an unsigned Store MSIX; privacy policy is `PRIVACY.md`
-- README shows the Obfy logo and the official Microsoft Store badge instead of a small shields.io pill
-- Documentation: install paths (Store, GitHub Setup.exe, VS VSIX and Rider zip from source), CLI `-o` / closed-set / `-c` vs `-l`, virtualization ISA, privacy settings location, test counts, roadmap 1.3.0 status
+> **Historical note:** Desktop UI entries in versions 1.1.0–1.3.0 describe the earlier WPF-UI window that predates the 2.0.0 WebView2/React shell.
 
 ## [1.3.0] - 2026-09-13
 

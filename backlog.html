@@ -209,7 +209,7 @@ th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
         <thead><tr><th>Repo</th><th>State</th></tr></thead>
         <tbody>
           <tr><td>Obfy</td><td>Merged into main as PR #33 (15988d0), PR #34 (d294551), and PR #35 (5251e42), plus docs, CI console-test, and XAML closed-set warning fixes up to f2bf4ad, pushed to origin/main.</td></tr>
-          <tr><td>Obfy, 22 Nov review &amp; Wave 1–5 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), and Wave 5 (f15cc4d B-19, a11075a B-55, and B-61 NuGet lockfiles) completed: 61/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 10 open), 111/127 done overall (87%; Wave 5 closed B-19, B-55, and B-61). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 adds XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
+          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), and Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25) completed: 66/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 5 open), 117/127 done overall (92%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
           <tr><td>Homepage</td><td>Merged into main and live at brudvik.com (936a8b0). Branch and worktree removed.</td></tr>
         </tbody>
       </table>
@@ -335,13 +335,19 @@ var DONE = [
   { id: "D-108", title: "Empirically verified native-packed lifecycle with 5 E2E tests (ReviewFixesWave4PackedTests.cs): GetEntryAssembly() == null (AntiTamper contract), Main exceptions exit 1 with inner trace on stderr while secondary threads fire AppDomain.UnhandledException, and joined vs unjoined foreground-thread component-hosting behavior documented and tested", tag: "B-34 · main (Wave 4)" },
   { id: "D-109", title: "Automatically preserve XAML & BAML referenced types when preserveXaml is enabled: XamlTypeCollector scans project .xaml files (SolutionAnalyzer/SolutionHintApplier/ClosedSetProcessor) and XamlAssemblyInspector inspects IComponentConnector/IStyleConnector plus BAML TypeInfo/TypeSerializerInfo in *.g.resources (SymbolRenamingObfuscator), covered by XamlTypeCollectorTests, XamlPreservationTests, WpfAppTests, and WpfSolutionTests", tag: "B-19 · main (Wave 5)" },
   { id: "D-110", title: "Hardened CoreWebView2 origin isolation and host-object lifecycle (HostObjectOriginGuard revoking HostObject across InitialUrl/NavigationStarting/SourceChanged/ContentLoading error & blank pages, AreHostObjectsAllowed=false when null, subframe ShouldAllowSubframeNavigation on FrameNavigationStarting & FrameCreated, and WebViewHandler threat-model docs), covered by WebViewHandlerTests alongside ShellWindow.xaml.cs reveal guards", tag: "B-55 · main (Wave 5)" },
-  { id: "D-111", title: "Enabled NuGet packages.lock.json locked-mode restore in Directory.Build.props (RestorePackagesWithLockFile, CI/ContinuousIntegrationBuild RestoreLockedMode, win-x64 NuGetLockFilePath; excluding Fixtures/examples), committed 18 packages.lock.json + 9 packages.win-x64.lock.json files, enforced --locked-mode / RestoreLockedMode=true across ci.yml, publish.yml & platform.yml, and added NuGetLockFileTests.cs", tag: "B-61 · main (Wave 5)" }
+  { id: "D-111", title: "Enabled NuGet packages.lock.json locked-mode restore in Directory.Build.props (RestorePackagesWithLockFile, CI/ContinuousIntegrationBuild RestoreLockedMode, win-x64 NuGetLockFilePath; excluding Fixtures/examples), committed 18 packages.lock.json + 9 packages.win-x64.lock.json files, enforced --locked-mode / RestoreLockedMode=true across ci.yml, publish.yml & platform.yml, and added NuGetLockFileTests.cs", tag: "B-61 · main (Wave 5)" },
+  { id: "D-112", title: "CLI Ctrl+C cancellation now prints \"Cancelled\" and exits with code 130 (documented in docs/CLI.md)", tag: "B-74 · main (Wave 6)" },
+  { id: "D-113", title: "Confirmed watermark.id logging at Information/Warning levels during re-watermarking stays as documented in PRIVACY.md", tag: "B-20 · main (Wave 6)" },
+  { id: "D-114", title: "Kept atomic CLI in-place overwrite when -o targets an input's folder (for MSBuild post-build, preserving the original file intact on failure), documented in docs/CLI.md with expanded tests", tag: "B-28 · main (Wave 6)" },
+  { id: "D-115", title: "Unified Desktop and CLI empty-output defaults: merges write {name}.merged{ext} (Desktop keeps {name}.merged{ext} with an explicit folder to avoid overwriting inputs) and solution/project closed sets write obfy-out/ next to the .sln/.slnx/project file (updated docs/CLI.md and README.md)", tag: "B-17 · main (Wave 6)" },
+  { id: "D-116", title: "Documented intentional non-reproducibility across runs (fresh randomness per run in control flow, symbol naming/salted hashing, encryption keys/IVs, and native packer keys; no --seed flag; use --incremental for unchanged inputs) across docs/CLI.md, docs/Configuration.md, docs/Techniques.md, and docs/Advanced.md", tag: "B-59 · main (Wave 6)" },
+  { id: "D-117", title: "Added historical notes for pre-2.0.0 WPF-UI wording in CHANGELOG.md (above [1.3.0]), docs/superpowers/README.md, and the 2026-09-13 UI specs/plans", tag: "B-25 · main (Wave 6)" }
 ];
 
 var ITEMS = [
   { id: "B-01", pri: "p1", area: "Release", kind: "Release", title: "Publish 2.0.0, then remove the release notes",
     why: "NuGet and GitHub releases are at 1.3.0 while the code says 2.0.0. The product page, the guide and the privacy page are live and each carries a release note about this, with a test marked for removal. The README still links the 1.3.0 installer.",
-    next: "Tag and publish 2.0.0. The tag must now match version.json (v2.0.0, 2.0.0 or a prerelease such as 2.0.0-rc.1), or the publish workflow stops before building. Then delete the three notes and their tests, and update the README installer link and its “1.3.0 product” line. CHANGELOG.md has a dated [2.0.0] section and an Unreleased section but no v2.0.0 tag yet; decide at release whether the Unreleased entries fold into 2.0.0 or ship under their own heading.",
+    next: "Tag and publish 2.0.0. The tag must now match version.json (v2.0.0, 2.0.0 or a prerelease such as 2.0.0-rc.1), or the publish workflow stops before building. Then delete the three notes and their tests, and update the README installer link and its “1.3.0 product” line. [Unreleased] has now been folded into [2.0.0] in CHANGELOG.md (dated 2026-12-02); update the [2.0.0] date if tagging on a different day.",
     refs: ["version.json", "CHANGELOG.md", "README.md", "public/obfy/index.html", "public/obfy/guide/index.html", "public/obfy/privacy/index.html"] },
   { id: "B-02", pri: "p1", area: "Release", kind: "Release", title: "Point the Store privacy URL at the web page",
     why: "The Store listing uses the GitHub PRIVACY.md as its privacy policy. The new page at brudvik.com/obfy/privacy says the same things and is easier to find. The Store page also shows no version, so it is not confirmed that 2.0.0 is what ships.",
@@ -351,14 +357,6 @@ var ITEMS = [
     why: "Wave 2 added an automated output-assembly network-reference scan test in Tests/Obfy.Tests/ReviewFixesWave2CoreTests.cs. Still not verifiable from repo code alone: Windows moving AppData into the Store package folder, the WebView2 bootstrapper’s download, the Microsoft Store’s own data collection, and Windows crash reporting.",
     next: "Verify each external Microsoft Store, WebView2 bootstrapper, and Windows crash reporting statement against Microsoft’s documentation or a test install.",
     refs: ["PRIVACY.md", "Tests/Obfy.Tests/ReviewFixesWave2CoreTests.cs", "public/obfy/privacy/index.html"] },
-  { id: "B-17", pri: "p3", area: "App", kind: "Decide", title: "Use one output rule in the desktop app and the CLI",
-    why: "--merge without -o writes {name}.merged{ext} in the CLI and *.obfuscated.* in the app. For a solution the CLI writes obfy-out next to the solution file, while the app writes it next to the first included assembly, usually inside bin. The docs now say which tool each rule is about.",
-    next: "Pick one rule for each case and change the other tool to match.",
-    refs: ["Src/Obfy.Console/Program.cs", "Src/Obfy.App/Sessions/InputSession.cs", "docs/CLI.md"] },
-  { id: "B-20", pri: "p3", area: "Privacy", kind: "Decide", title: "Decide whether the watermark id may be logged",
-    why: "The watermark obfuscator logs the watermark id in some warnings. The privacy page does not claim the id is never logged.",
-    next: "Stop logging the id, or keep logging it and say so on the page.",
-    refs: ["Src/Obfy.Core/Obfuscators/Assembly/WatermarkObfuscator.cs"] },
   { id: "B-22", pri: "p3", area: "Homepage", kind: "Verify", title: "Look at the ignis-demo e2e flake",
     why: "Different ignis-demo tests failed and then passed on retry in several full runs, including the one before the deploy. Run alone, the spec passed 22 of 22. It is unrelated to the Obfy pages.",
     next: "Check the timing in the ignis-demo spec.",
@@ -371,10 +369,6 @@ var ITEMS = [
     why: "The rail lists the 11 sections only. The 22 subsections are reachable by anchor but not from the rail, and nothing marks the section you are reading.",
     next: "Add nested entries and a scroll highlight if the guide grows.",
     refs: ["public/obfy/guide/index.html"] },
-  { id: "B-25", pri: "p3", area: "Docs", kind: "Decide", title: "Leave or footnote the old WPF wording in history",
-    why: "A past CHANGELOG entry under 2.0.0 and the plans and specs in docs/superpowers still describe the WPF window. They were left as history on purpose.",
-    next: "Leave them, or add a note that they predate the web UI.",
-    refs: ["CHANGELOG.md", "docs/superpowers"] },
   { id: "B-26", pri: "p3", area: "Housekeeping", kind: "Chore", title: "Delete the leftover sample output",
     why: "The screenshot run created C:\\Projects\\MyApp\\out\\MyApp.dll. The automated delete was blocked because C:\\Projects is a protected path.",
     next: "Delete C:\\Projects\\MyApp by hand if you do not use it.",
@@ -383,10 +377,6 @@ var ITEMS = [
     why: "scripts/build-sitemap.mjs needs WAVEUI_DIR, a checkout of the WaveUI repo, and there is none here. The Obfy sitemap entries were edited by hand, and the lastmod unit test caught the one date that was missed (the home page).",
     next: "Clone the WaveUI repo, set WAVEUI_DIR, and run the script after page changes instead of editing dates by hand.",
     refs: ["scripts/build-sitemap.mjs", "tests/unit/sitemap.test.js"] },
-  { id: "B-28", pri: "p3", area: "Core", kind: "Decide", title: "Decide whether the CLI should warn before writing over an input",
-    why: "The desktop app refuses a run that would replace an input. The CLI still writes over the original when -o is the input's folder. That is the documented MSBuild post-build step, and the write is atomic, so a failed run no longer truncates the original. A successful run still replaces it, by design. The CLI now does refuse a --map or --report path that would replace an input or an output.",
-    next: "Decide whether -o into an input's own folder, outside the post-build case, should warn or need a flag. Add tests either way.",
-    refs: ["Src/Obfy.Console/Program.cs", "Src/Obfy.App/Sessions/OutputCollisions.cs"] },
   { id: "B-30", pri: "p2", area: "Privacy", kind: "Fix", title: "Update /obfy/privacy in external homepage repo (PRIVACY.md, CLAUDE.md & packer Trace.WriteLine scrubbed)",
     why: "Wave 2 updated PRIVACY.md and CLAUDE.md in the Obfy repo and scrubbed packer Trace.WriteLine paths in NativePacker.cs and ManagedLauncherPacker.cs. Updating and redeploying /obfy/privacy in the external homepage repo to match remains.",
     next: "Update /obfy/privacy in the external homepage repo and redeploy brudvik.com/obfy/privacy.",
@@ -394,15 +384,7 @@ var ITEMS = [
   { id: "B-31", pri: "p2", area: "Release", kind: "Chore", title: "Gate the NuGet publish behind a GitHub Environment",
     why: "The publish job in publish.yml has no environment, so a release, or a manual run from main or a tag, publishes to nuget.org with no human approval. An approval gate needs repository settings, which a code change cannot create. Left open by the code review.",
     next: "Create a GitHub Environment (for example nuget-publish) with required reviewers and deployment limited to main and tags. Add environment: nuget-publish to the publish job, and bind the nuget.org trusted-publishing policy to that environment.",
-    refs: [".github/workflows/publish.yml"] },
-  { id: "B-59", pri: "p3", area: "Core", kind: "Decide", title: "Decide whether output should be reproducible",
-    why: "Control flow uses an unseeded Random, and name generation uses Random.Shared with a random salt. Two runs on the same input differ, and no setting offers a seed.",
-    next: "Add a seed setting, or say in the docs that output is not reproducible.",
-    refs: ["Src/Obfy.Core/Obfuscators/Assembly/ControlFlowObfuscator.cs", "Src/Obfy.Core/Utilities/NameGenerator.cs"] },
-  { id: "B-74", pri: "p3", area: "Core", kind: "Decide", title: "Decide what a cancelled CLI run prints and returns",
-    why: "Ctrl+C now stops every kind of run, but a cancelled run prints nothing and exits with code 1, the same as a failure. Nothing in the CLI catches the cancellation.",
-    next: "Print Cancelled and choose an exit code (130 is the convention), then update the exit-code table in docs/CLI.md. Or leave it and say so there.",
-    refs: ["Src/Obfy.Console/Program.cs", "docs/CLI.md"] }
+    refs: [".github/workflows/publish.yml"] }
 ];
 
 var state = { area: "All", q: "" };
@@ -434,7 +416,7 @@ function renderProgress() {
   bar.setAttribute("aria-valuenow", String(done));
   bar.setAttribute("aria-valuetext", done + " of " + total + " items done");
   document.getElementById("pfill").style.width = pct + "%";
-  document.getElementById("asof").textContent = "Updated 2026-11-24: Waves 1–5 & VS extension removal (4a71c10) complete (61/72 board fixed, 1 removed, 10 open) · " + open + " open · " + done + " done";
+  document.getElementById("asof").textContent = "Updated 2026-12-02: Waves 1–6 & VS extension removal (4a71c10) complete (66/72 board fixed, 1 removed, 5 open) · " + open + " open · " + done + " done";
   document.getElementById("nopen").textContent = open;
   document.getElementById("ndone").textContent = done;
 

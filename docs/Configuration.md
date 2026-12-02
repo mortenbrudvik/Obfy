@@ -35,6 +35,8 @@ In the CLI a `-c` file is authoritative: `level` in the file is not re-applied a
 
 The desktop app handles a loaded file the same way in effect. When you open a configuration (Ctrl+L, or drop the `.json` file on the window) and the file's level-controlled settings are exactly what its `level` preset sets, the level card stays selected. When they are not (for example `"level": "standard"` with `controlFlow` also on), the app shows and runs the configuration as Custom, so a run uses the switches in the file and not the preset. The file on disk is not rewritten. The level-controlled settings are the protection switches, control flow mode and intensity, the constant encryption algorithm, the options that remove debug information and attributes, external call proxying, and virtualization, packing and the incremental cache (a preset turns those three off). Choosing the level card again applies the preset.
 
+**Non-reproducible output:** Configuration files make the *settings* repeatable, not the output bytes. Control flow, symbol name generation (including per-run salted hashing in `Hash` mode), encryption keys/IVs, and native packer keys use fresh randomness on every run, and no `seed` option is provided. Use [`incremental`](#incremental) (`--incremental`) to skip rebuilding unchanged single-assembly or merged inputs.
+
 ## Complete Schema
 
 The following block is a grammar of keys and enum values, not a valid `obfy.json` (do not copy the `"minimal | standard | …"` unions). Example files further down are valid JSON.

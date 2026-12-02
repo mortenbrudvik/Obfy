@@ -1,5 +1,7 @@
 # Solution session and closed-set protection
 
+> **Historical note:** This document predates the 2.0.0 WebView2/React UI redesign and is kept as a historical record.
+
 **Date:** 2026-09-13  
 **Status:** Draft for review  
 **Surfaces in v1:** CLI + WPF desktop app  

@@ -268,7 +268,7 @@ DI frameworks often use reflection. Preserve (keeping the 7 default serializatio
 
 ### 6. Use Configuration Files
 
-For repeatable builds, use config files:
+Use config files for repeatable protection *settings* across local and CI/CD runs:
 
 ```bash
 # Generate base config
@@ -278,6 +278,8 @@ obfy config generate -o obfy.json
 # Use in CI/CD
 obfy MyApp.dll -c obfy.json -o output/
 ```
+
+Note that repeatable configuration does not produce byte-for-byte reproducible binaries: control flow, symbol name generation (including per-run salted hashing), encryption keys and IVs, and native packer keys use fresh randomness on every run, and no `--seed` flag is offered. To skip rebuilding unchanged single-assembly or merged outputs, pass `--incremental` (or enable `incremental.enabled`).
 
 ### 7. Obfuscate Release Builds Only
 

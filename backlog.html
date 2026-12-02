@@ -345,10 +345,10 @@ var DONE = [
 ];
 
 var ITEMS = [
-  { id: "B-01", pri: "p1", area: "Release", kind: "Release", title: "Publish 2.0.0, then remove the release notes",
-    why: "NuGet and GitHub releases are at 1.3.0 while the code says 2.0.0. The product page, the guide and the privacy page are live and each carries a release note about this, with a test marked for removal. The README still links the 1.3.0 installer.",
-    next: "Tag and publish 2.0.0. The tag must now match version.json (v2.0.0, 2.0.0 or a prerelease such as 2.0.0-rc.1), or the publish workflow stops before building. Then delete the three notes and their tests, and update the README installer link and its “1.3.0 product” line. [Unreleased] has now been folded into [2.0.0] in CHANGELOG.md (dated 2026-12-02); update the [2.0.0] date if tagging on a different day.",
-    refs: ["version.json", "CHANGELOG.md", "README.md", "public/obfy/index.html", "public/obfy/guide/index.html", "public/obfy/privacy/index.html"] },
+  { id: "B-01", pri: "p1", area: "Release", kind: "Release", title: "Partial (External): Remove the 3 temporary release notes in homepage-brudvik-com (v2.0.0 published; README.md & PRIVACY.md updated)",
+    why: "v2.0.0 is now tagged and published on GitHub Releases (ObfySetup-2.0.0.exe, v2.0.0) and NuGet.org (Obfy 2.0.0, run 46971159473), and README.md + PRIVACY.md are updated. Remaining external work: the 3 temporary release notes (public/obfy/index.html, guide/index.html, privacy/index.html) and their 3 E2E tests in the external homepage-brudvik-com repo still remain.",
+    next: "Remove the 3 temporary release notes (public/obfy/index.html, guide/index.html, privacy/index.html) and their 3 E2E tests in homepage-brudvik-com and redeploy.",
+    refs: ["version.json", "CHANGELOG.md", "README.md", "PRIVACY.md", "public/obfy/index.html", "public/obfy/guide/index.html", "public/obfy/privacy/index.html"] },
   { id: "B-02", pri: "p1", area: "Release", kind: "Release", title: "Point the Store privacy URL at the web page",
     why: "The Store listing uses the GitHub PRIVACY.md as its privacy policy. The new page at brudvik.com/obfy/privacy says the same things and is easier to find. The Store page also shows no version, so it is not confirmed that 2.0.0 is what ships.",
     next: "The page is live. Set the policy URL in Partner Center and check which version the listing carries.",

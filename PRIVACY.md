@@ -44,7 +44,7 @@ The desktop app's window is drawn by Microsoft Edge WebView2, a separate Microso
 
 If the WebView2 Runtime is missing, Obfy says so, gives Microsoft's download address in the message, and closes. It downloads nothing itself.
 
-This window is new in version 2.0.0. Version 1.3.0, which NuGet and GitHub Releases carry until 2.0.0 is released there, has a native Windows window without WebView2, and makes no network requests either.
+This window was introduced in version 2.0.0. Earlier 1.3.0 releases had a native Windows window without WebView2 and made no network requests either.
 
 ## Settings, clipboard, and links
 

@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-02T19:00:00Z",
+  "updated": "2026-12-02T21:18:00Z",
   "note": "22 Nov – 2 Dec 2026 review board: Waves 1–6 complete (66 fixed, 5 open, 1 removed, 0 in progress of 72 total; all 7 Critical fixed; B-70 removed with the Visual Studio extension on 2026-11-24; Wave 6 resolved B-74, B-20, B-28, B-17, and B-59).",
   "items": [
     {"id": "B-86", "section": "Critical", "title": "Fixed ResourceEncryptionObfuscator typed loader IL stack imbalance (nsNull Nop).", "location": "ResourceEncryptionObfuscator.cs", "status": "fixed"},
@@ -33,7 +33,7 @@
     {"id": "B-107", "section": "Important", "title": "Fixed CLI FillNullSections, duplicate JSON keys (JsonDocument), and Wizard summary order / PreservePublicApiChoice / overwrite loop.", "location": "Program.cs, ConfigurationWizard.cs", "status": "fixed"},
     {"id": "B-108", "section": "Important", "title": "Fixed FilesPage empty-state notices; disabled ProtectionPage & Ctrl+O/Ctrl+L during active run.", "location": "FilesPage.tsx, ProtectionPage.tsx, useShortcuts.ts", "status": "fixed"},
     {"id": "B-109", "section": "Important", "title": "Fixed VS CliArgumentBuilder.Quote dash-prefixed paths, ObfySettingsJson duplicate keys/malformed JSON, SettingsDialogViewModel Custom preservation, and OpenSettingsCommand/TogglePostBuildCommand error handling.", "location": "CliArgumentBuilder.cs, ObfySettingsJson.cs, SettingsDialogViewModel.cs, OpenSettingsCommand.cs", "status": "fixed"},
-    {"id": "B-01", "section": "Release", "title": "Publish 2.0.0, then remove the temporary release notes and update README installer link.", "location": "version.json, CHANGELOG.md, README.md", "status": "open"},
+    {"id": "B-01", "section": "Release", "title": "Partial (External): v2.0.0 tagged and published on GitHub Releases (ObfySetup-2.0.0.exe, v2.0.0) and NuGet.org (Obfy 2.0.0, run 46971159473), and README.md + PRIVACY.md updated; remaining: remove the 3 temporary release notes (public/obfy/index.html, guide/index.html, privacy/index.html) and their 3 E2E tests in homepage-brudvik-com and redeploy.", "location": "version.json, CHANGELOG.md, README.md, PRIVACY.md, public/obfy/index.html, public/obfy/guide/index.html, public/obfy/privacy/index.html", "status": "open"},
     {"id": "B-02", "section": "Release", "title": "Point the Microsoft Store privacy URL at brudvik.com/obfy/privacy and verify shipped version.", "location": "package/store-identity.json, PRIVACY.md", "status": "open"},
     {"id": "B-29", "section": "Release", "title": "Upgraded actions/setup-node to verified Node 24 v6.5.0 SHA (249970729cb0ef3589644e2896645e5dc5ba9c38) across all 4 workflows (locked by Workflows_DoNotUseDeprecatedNode20ActionShas); ilammy/msvc-dev-cmd awaits upstream Node 24.", "location": ".github/workflows/ci.yml, package.yml, platform.yml, publish.yml, ReviewFixesWave3WorkflowTests.cs", "status": "fixed"},
     {"id": "B-31", "section": "Release", "title": "Gate NuGet publish behind a GitHub Environment with required reviewers.", "location": ".github/workflows/publish.yml", "status": "open"},

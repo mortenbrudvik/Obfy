@@ -40,7 +40,7 @@ These techniques raise the cost of casual reverse engineering. They are **not** 
 
 Free download for Windows. The Store package installs the desktop app and adds the `obfy` command to your PATH.
 
-Direct download (no Store): [ObfySetup-1.3.0.exe](https://github.com/mortenbrudvik/Obfy/releases/latest) from GitHub Releases.
+Direct download (no Store): [ObfySetup-2.0.0.exe](https://github.com/mortenbrudvik/Obfy/releases/latest) from GitHub Releases.
 
 You can also build a sideload/Store MSIX locally:
 

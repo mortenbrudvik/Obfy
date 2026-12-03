@@ -1,5 +1,4 @@
 using System.ComponentModel.DataAnnotations;
-using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Obfy.Core.Models;
@@ -123,22 +122,35 @@ public class ObfySettings
         return settings;
     }
 
-    private static readonly JsonSerializerOptions _cloneJsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true
-    };
-
     /// <summary>
     /// Deep-copies this instance so callers can hand settings to the service without having
     /// <see cref="ApplyLevel"/> mutate their object.
     /// </summary>
-    public ObfySettings Clone()
+    public ObfySettings Clone() => new()
     {
-        var json = JsonSerializer.Serialize(this, _cloneJsonOptions);
-        return JsonSerializer.Deserialize<ObfySettings>(json, _cloneJsonOptions)
-            ?? throw new InvalidOperationException("Failed to clone obfuscation settings.");
-    }
+        Level = Level,
+        StringEncryption = StringEncryption?.Clone()!,
+        ControlFlow = ControlFlow?.Clone()!,
+        SymbolRenaming = SymbolRenaming?.Clone()!,
+        Protection = Protection?.Clone()!,
+        Metadata = Metadata?.Clone()!,
+        ResourceEncryption = ResourceEncryption?.Clone()!,
+        ConstantEncryption = ConstantEncryption?.Clone()!,
+        AssemblyMerge = AssemblyMerge?.Clone()!,
+        DependencyEmbedding = DependencyEmbedding?.Clone()!,
+        Watermark = Watermark?.Clone()!,
+        Incremental = Incremental?.Clone()!,
+        Virtualization = Virtualization?.Clone()!,
+        Packing = Packing?.Clone()!,
+        Exclusions = Exclusions?.Clone()!,
+        Inclusions = Inclusions?.Clone()!,
+        PostBuildEnabled = PostBuildEnabled,
+        RuntimeProfile = RuntimeProfile,
+        Signing = Signing?.Clone()!
+    };
+
+    internal static List<string> CloneList(List<string>? source) =>
+        source is null ? null! : new List<string>(source);
 
     /// <summary>
     /// Applies the preset's protection flags for Minimal/Standard/Aggressive. Custom is a no-op.
@@ -150,7 +162,7 @@ public class ObfySettings
         if (Level == ObfuscationLevel.Custom)
             return;
 
-        ValidateNonNullSections();
+        ValidateNonNullSections(GetPresetSections());
 
         switch (Level)
         {
@@ -258,28 +270,13 @@ public class ObfySettings
     public void Validate()
     {
         Validator.ValidateObject(this, new ValidationContext(this), validateAllProperties: true);
-        foreach (var (instance, name) in GetSections())
-        {
-            if (instance is null)
-                throw new ValidationException($"Settings section '{name}' cannot be null.");
-            Validator.ValidateObject(instance, new ValidationContext(instance), validateAllProperties: true);
-        }
-        if (Packing.Enabled && !Packing.IsNativeWin64 && !Packing.IsPortable)
+        ValidateNonNullSections();
+        foreach (var (instance, _) in GetSections())
+            Validator.ValidateObject(instance!, new ValidationContext(instance!), validateAllProperties: true);
+        if (!Packing.IsNativeWin64 && !Packing.IsPortable)
             throw new ValidationException("packing.rid must be win-x64 or portable.");
 
-        Inclusions.Namespaces ??= new();
-        Inclusions.Types ??= new();
-        Inclusions.Methods ??= new();
-        Exclusions.Namespaces ??= new();
-        Exclusions.Types ??= new();
-        Exclusions.Methods ??= new();
-        Exclusions.Attributes ??= new();
-        ResourceEncryption.IncludePatterns ??= new();
-        ResourceEncryption.ExcludePatterns ??= new();
-        AssemblyMerge.SearchDirectories ??= new();
-        AssemblyMerge.ExcludePatterns ??= new();
-        DependencyEmbedding.IncludePatterns ??= new();
-        DependencyEmbedding.ExcludePatterns ??= new();
+        NormalizeNullLists();
 
         if (Signing.Enabled)
         {
@@ -304,13 +301,42 @@ public class ObfySettings
         }
     }
 
-    private void ValidateNonNullSections()
+    /// <summary>
+    /// Rejects null nested sections and normalizes null list properties to empty lists so cache key
+    /// computation matches <see cref="Validate"/> without throwing <see cref="NullReferenceException"/>.
+    /// </summary>
+    internal void ValidateAndNormalizeForKey()
     {
-        foreach (var (instance, name) in GetPresetSections())
+        ValidateNonNullSections();
+        NormalizeNullLists();
+    }
+
+    internal void ValidateNonNullSections() => ValidateNonNullSections(GetSections());
+
+    private static void ValidateNonNullSections(IEnumerable<(object? Instance, string Name)> sections)
+    {
+        foreach (var (instance, name) in sections)
         {
             if (instance is null)
                 throw new ValidationException($"Settings section '{name}' cannot be null.");
         }
+    }
+
+    internal void NormalizeNullLists()
+    {
+        Inclusions.Namespaces ??= new();
+        Inclusions.Types ??= new();
+        Inclusions.Methods ??= new();
+        Exclusions.Namespaces ??= new();
+        Exclusions.Types ??= new();
+        Exclusions.Methods ??= new();
+        Exclusions.Attributes ??= new();
+        ResourceEncryption.IncludePatterns ??= new();
+        ResourceEncryption.ExcludePatterns ??= new();
+        AssemblyMerge.SearchDirectories ??= new();
+        AssemblyMerge.ExcludePatterns ??= new();
+        DependencyEmbedding.IncludePatterns ??= new();
+        DependencyEmbedding.ExcludePatterns ??= new();
     }
 
     private (object? Instance, string Name)[] GetPresetSections() =>
@@ -371,6 +397,15 @@ public class StringEncryptionSettings
     /// </summary>
     [Range(1, 100)]
     public int MinStringLength { get; set; } = 3;
+
+    public StringEncryptionSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Algorithm = Algorithm,
+        EncryptConstantStrings = EncryptConstantStrings,
+        EncryptResourceStrings = EncryptResourceStrings,
+        MinStringLength = MinStringLength
+    };
 }
 
 /// <summary>
@@ -411,6 +446,13 @@ public class ControlFlowSettings
     /// </summary>
     [Range(0, 100)]
     public int Intensity { get; set; } = 50;
+
+    public ControlFlowSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Mode = Mode,
+        Intensity = Intensity
+    };
 }
 
 /// <summary>
@@ -500,6 +542,21 @@ public class SymbolRenamingSettings
     /// panel can turn it on.
     /// </summary>
     public bool PreserveXaml { get; set; } = false;
+
+    public SymbolRenamingSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Mode = Mode,
+        RenameTypes = RenameTypes,
+        RenameMethods = RenameMethods,
+        RenameProperties = RenameProperties,
+        RenameFields = RenameFields,
+        RenameParameters = RenameParameters,
+        RenameEvents = RenameEvents,
+        RenameNamespaces = RenameNamespaces,
+        PreservePublicApi = PreservePublicApi,
+        PreserveXaml = PreserveXaml
+    };
 }
 
 /// <summary>
@@ -579,6 +636,17 @@ public class ProtectionSettings
     /// Whether to XOR-encrypt method IL in the PE and decrypt it at module load (Windows).
     /// </summary>
     public bool MethodEncryption { get; set; } = false;
+
+    public ProtectionSettings Clone() => new()
+    {
+        AntiDebug = AntiDebug,
+        AntiTamper = AntiTamper?.Clone()!,
+        AntiDecompiler = AntiDecompiler?.Clone()!,
+        AntiDump = AntiDump,
+        ReferenceProxy = ReferenceProxy,
+        ProxyExternalCalls = ProxyExternalCalls,
+        MethodEncryption = MethodEncryption
+    };
 }
 
 /// <summary>
@@ -601,6 +669,13 @@ public class AntiTamperSettings
     /// Whether to check integrity at the module initializer (.cctor).
     /// </summary>
     public bool CheckModuleInitializer { get; set; } = true;
+
+    public AntiTamperSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        CheckEntryPoint = CheckEntryPoint,
+        CheckModuleInitializer = CheckModuleInitializer
+    };
 }
 
 /// <summary>
@@ -641,6 +716,16 @@ public class AntiDecompilerSettings
     /// </summary>
     [Range(1, 20)]
     public int JunkMethodsPerType { get; set; } = 3;
+
+    public AntiDecompilerSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        InjectJunkTypes = InjectJunkTypes,
+        AddSuppressIldasmAttribute = AddSuppressIldasmAttribute,
+        AddDecoyAttributes = AddDecoyAttributes,
+        JunkTypeCount = JunkTypeCount,
+        JunkMethodsPerType = JunkMethodsPerType
+    };
 }
 
 /// <summary>
@@ -662,6 +747,13 @@ public class MetadataSettings
     /// Whether to strip XML documentation.
     /// </summary>
     public bool StripDocumentation { get; set; } = true;
+
+    public MetadataSettings Clone() => new()
+    {
+        RemoveDebugInfo = RemoveDebugInfo,
+        RemoveAttributes = RemoveAttributes,
+        StripDocumentation = StripDocumentation
+    };
 }
 
 /// <summary>
@@ -697,6 +789,14 @@ public class ExclusionRules
         "XmlElementAttribute",
         "XmlAttributeAttribute"
     };
+
+    public ExclusionRules Clone() => new()
+    {
+        Namespaces = ObfySettings.CloneList(Namespaces),
+        Types = ObfySettings.CloneList(Types),
+        Methods = ObfySettings.CloneList(Methods),
+        Attributes = ObfySettings.CloneList(Attributes)
+    };
 }
 
 /// <summary>
@@ -715,6 +815,13 @@ public class InclusionRules
     [JsonIgnore]
     public bool HasAny =>
         (Namespaces?.Count ?? 0) > 0 || (Types?.Count ?? 0) > 0 || (Methods?.Count ?? 0) > 0;
+
+    public InclusionRules Clone() => new()
+    {
+        Namespaces = ObfySettings.CloneList(Namespaces),
+        Types = ObfySettings.CloneList(Types),
+        Methods = ObfySettings.CloneList(Methods)
+    };
 }
 
 /// <summary>
@@ -754,6 +861,13 @@ public class SigningSettings
     /// unused for .snk. Empty PFX passwords are not supported.
     /// </summary>
     public string? PasswordEnvironmentVariable { get; set; }
+
+    public SigningSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        KeyFile = KeyFile,
+        PasswordEnvironmentVariable = PasswordEnvironmentVariable
+    };
 }
 
 /// <summary>
@@ -767,6 +881,13 @@ public class DependencyEmbeddingSettings
     public List<string> IncludePatterns { get; set; } = new() { "*.dll" };
 
     public List<string> ExcludePatterns { get; set; } = new() { "*.resources.dll" };
+
+    public DependencyEmbeddingSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        IncludePatterns = ObfySettings.CloneList(IncludePatterns),
+        ExcludePatterns = ObfySettings.CloneList(ExcludePatterns)
+    };
 }
 
 /// <summary>
@@ -783,16 +904,19 @@ public class WatermarkSettings : IValidatableObject
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
-        if (!string.IsNullOrEmpty(Id))
-            Id = Id.Trim();
-
-        if (Enabled && string.IsNullOrWhiteSpace(Id))
+        if (Enabled && string.IsNullOrWhiteSpace(Id?.Trim()))
         {
             yield return new ValidationResult(
                 "Watermark is enabled but no id was specified.",
                 new[] { nameof(Id) });
         }
     }
+
+    public WatermarkSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Id = Id
+    };
 }
 
 /// <summary>
@@ -801,6 +925,11 @@ public class WatermarkSettings : IValidatableObject
 public class IncrementalSettings
 {
     public bool Enabled { get; set; }
+
+    public IncrementalSettings Clone() => new()
+    {
+        Enabled = Enabled
+    };
 }
 
 /// <summary>
@@ -816,6 +945,12 @@ public class VirtualizationSettings
 
     [Range(1, 256)]
     public int MaxMethods { get; set; } = 32;
+
+    public VirtualizationSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        MaxMethods = MaxMethods
+    };
 }
 
 /// <summary>
@@ -835,7 +970,7 @@ public class PackingSettings
     /// <summary>
     /// Target RID: <c>win-x64</c> (default native host) or <c>portable</c> (managed
     /// <c>{name}.launcher.exe</c>). Empty/null is win-x64; anything else that is not
-    /// <c>portable</c> fails validation when packing is enabled.
+    /// <c>portable</c> fails validation.
     /// </summary>
     public string Rid { get; set; } = "win-x64";
 
@@ -847,6 +982,12 @@ public class PackingSettings
     [JsonIgnore]
     public bool IsPortable =>
         Rid != null && Rid.Equals("portable", StringComparison.OrdinalIgnoreCase);
+
+    public PackingSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Rid = Rid
+    };
 }
 
 /// <summary>
@@ -878,6 +1019,14 @@ public class ResourceEncryptionSettings
     /// resource encryption also hard-skips that prefix even if this list is overwritten.
     /// </summary>
     public List<string> ExcludePatterns { get; set; } = new() { "*.resources", "Obfy.Embedded.*" };
+
+    public ResourceEncryptionSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Algorithm = Algorithm,
+        IncludePatterns = ObfySettings.CloneList(IncludePatterns),
+        ExcludePatterns = ObfySettings.CloneList(ExcludePatterns)
+    };
 }
 
 /// <summary>
@@ -938,6 +1087,20 @@ public class ConstantEncryptionSettings
     /// Skip common double values (0.0, 1.0, -1.0).
     /// </summary>
     public bool SkipCommonDoubles { get; set; } = true;
+
+    public ConstantEncryptionSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Algorithm = Algorithm,
+        EncryptIntegers = EncryptIntegers,
+        EncryptLongs = EncryptLongs,
+        EncryptFloats = EncryptFloats,
+        EncryptDoubles = EncryptDoubles,
+        IntegerThreshold = IntegerThreshold,
+        LongThreshold = LongThreshold,
+        SkipCommonFloats = SkipCommonFloats,
+        SkipCommonDoubles = SkipCommonDoubles
+    };
 }
 
 /// <summary>
@@ -971,4 +1134,13 @@ public class AssemblyMergeSettings
     /// Supports wildcards: System.*, Microsoft.*
     /// </summary>
     public List<string> ExcludePatterns { get; set; } = new();
+
+    public AssemblyMergeSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        Internalize = Internalize,
+        PreserveDebugInfo = PreserveDebugInfo,
+        SearchDirectories = ObfySettings.CloneList(SearchDirectories),
+        ExcludePatterns = ObfySettings.CloneList(ExcludePatterns)
+    };
 }

@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging;
@@ -11,6 +12,9 @@ namespace Obfy.Core.Services;
 /// </summary>
 public class SourceProcessor : ISourceProcessor
 {
+    private static readonly Lazy<ImmutableArray<MetadataReference>> RuntimeReferences =
+        new(CreateRuntimeReferences);
+
     private readonly ILogger<SourceProcessor> _logger;
 
     public SourceProcessor(ILogger<SourceProcessor> logger)
@@ -89,7 +93,7 @@ public class SourceProcessor : ISourceProcessor
         var compilation = CSharpCompilation.Create(
             "ObfuscatedAssembly",
             syntaxTrees,
-            CreateRuntimeReferences(),
+            RuntimeReferences.Value,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
 
         var context = PipelineContext.ForSourceCode(compilation, settings);
@@ -226,7 +230,7 @@ public class SourceProcessor : ISourceProcessor
         return Path.GetFileName(treePath);
     }
 
-    private static IReadOnlyList<MetadataReference> CreateRuntimeReferences()
+    private static ImmutableArray<MetadataReference> CreateRuntimeReferences()
     {
         var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
         if (!string.IsNullOrEmpty(tpa))
@@ -234,7 +238,7 @@ public class SourceProcessor : ISourceProcessor
             return tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
                 .Where(File.Exists)
                 .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
-                .ToList();
+                .ToImmutableArray();
         }
 
         return

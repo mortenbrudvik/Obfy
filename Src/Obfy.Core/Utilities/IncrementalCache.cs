@@ -1,7 +1,10 @@
+using System.Buffers;
+using System.ComponentModel.DataAnnotations;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using dnlib.DotNet;
 using Obfy.Core.Models;
 
 namespace Obfy.Core.Utilities;
@@ -60,21 +63,25 @@ public static class IncrementalCache
         (typeof(IncrementalCache).Assembly.GetName().Version?.ToString() ?? "0")
         + "+" + typeof(IncrementalCache).Module.ModuleVersionId.ToString("N");
 
+    private const int StreamBufferSize = 64 * 1024;
+
     public static string ComputeKey(string inputPath, ObfySettings settings) =>
         ComputeKey(inputPath, settings, BuildIdentity);
 
-    internal static string ComputeKey(string inputPath, ObfySettings settings, string buildIdentity)
+    internal static string ComputeKey(string inputPath, ObfySettings settings, string buildIdentity) =>
+        ComputeKeyCore(inputPath, PrepareForKey(settings), buildIdentity);
+
+    private static string ComputeKeyCore(string inputPath, ObfySettings preparedSettings, string buildIdentity)
     {
-        var input = File.ReadAllBytes(inputPath);
-        var json = JsonSerializer.Serialize(settings, JsonOptions);
+        var json = JsonSerializer.Serialize(preparedSettings, JsonOptions);
         var stamp = Encoding.UTF8.GetBytes("obfy-cache|" + buildIdentity + "|");
         var jsonBytes = Encoding.UTF8.GetBytes(json);
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hasher.AppendData(stamp);
-        hasher.AppendData(input);
+        AppendFile(hasher, inputPath);
         hasher.AppendData(jsonBytes);
-        AppendSigningKey(hasher, settings);
-        AppendEmbeddedDependencies(hasher, inputPath, input, settings);
+        AppendSigningKey(hasher, preparedSettings);
+        AppendEmbeddedDependencies(hasher, inputPath, preparedSettings);
         return Convert.ToHexString(hasher.GetHashAndReset());
     }
 
@@ -86,26 +93,68 @@ public static class IncrementalCache
         ObfySettings settings,
         string buildIdentity)
     {
-        var json = JsonSerializer.Serialize(settings, JsonOptions);
+        var prepared = PrepareForKey(settings);
+        var json = JsonSerializer.Serialize(prepared, JsonOptions);
         var stamp = Encoding.UTF8.GetBytes("obfy-merge-cache|" + buildIdentity + "|");
         var jsonBytes = Encoding.UTF8.GetBytes(json);
         using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hasher.AppendData(stamp);
 
-        var loadedInputs = new List<(string Path, byte[] Bytes)>(inputPaths.Count);
         for (var i = 0; i < inputPaths.Count; i++)
         {
             var path = inputPaths[i];
-            var bytes = File.ReadAllBytes(path);
-            loadedInputs.Add((path, bytes));
-            hasher.AppendData(Encoding.UTF8.GetBytes($"|in|{i}|{Path.GetFileName(path)}|{bytes.Length}|"));
-            hasher.AppendData(bytes);
+            using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                StreamBufferSize);
+            hasher.AppendData(Encoding.UTF8.GetBytes($"|in|{i}|{Path.GetFileName(path)}|{stream.Length}|"));
+            AppendStream(hasher, stream);
         }
 
         hasher.AppendData(jsonBytes);
-        AppendSigningKey(hasher, settings);
-        AppendMergeEmbeddedDependencies(hasher, loadedInputs, settings);
+        AppendSigningKey(hasher, prepared);
+        AppendMergeEmbeddedDependencies(hasher, inputPaths, prepared);
         return Convert.ToHexString(hasher.GetHashAndReset());
+    }
+
+    private static ObfySettings PrepareForKey(ObfySettings settings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var prepared = settings.Clone();
+        prepared.ValidateAndNormalizeForKey();
+        if (prepared.Level != ObfuscationLevel.Custom)
+            prepared.ApplyLevel();
+        RuntimeProfileGating.Apply(prepared, []);
+        prepared.PostBuildEnabled = false;
+        return prepared;
+    }
+
+    private static void AppendFile(IncrementalHash hasher, string path, bool clearBuffer = false)
+    {
+        using var stream = new FileStream(
+            path,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            StreamBufferSize);
+        AppendStream(hasher, stream, clearBuffer);
+    }
+
+    private static void AppendStream(IncrementalHash hasher, Stream stream, bool clearBuffer = false)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(StreamBufferSize);
+        try
+        {
+            int read;
+            while ((read = stream.Read(buffer, 0, StreamBufferSize)) > 0)
+                hasher.AppendData(buffer.AsSpan(0, read));
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer, clearArray: clearBuffer);
+        }
     }
 
     internal static List<string> BuildMergeDependencySearchDirectories(
@@ -139,7 +188,7 @@ public static class IncrementalCache
 
     private static void AppendMergeEmbeddedDependencies(
         IncrementalHash hasher,
-        List<(string Path, byte[] Bytes)> inputs,
+        IReadOnlyList<string> inputPaths,
         ObfySettings settings)
     {
         if (!settings.DependencyEmbedding.Enabled ||
@@ -148,23 +197,23 @@ public static class IncrementalCache
 
         var mergedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var excludePatterns = settings.AssemblyMerge.ExcludePatterns ?? new List<string>();
-        foreach (var (path, _) in inputs)
+        foreach (var path in inputPaths)
         {
             var fileName = Path.GetFileName(path);
             if (!excludePatterns.Any(p => WildcardMatcher.IsMatch(fileName, p)))
                 mergedNames.Add(Path.GetFileNameWithoutExtension(path));
         }
 
-        var searchDirs = BuildMergeDependencySearchDirectories(inputs.Select(static x => x.Path), settings.AssemblyMerge);
+        var searchDirs = BuildMergeDependencySearchDirectories(inputPaths, settings.AssemblyMerge);
         if (searchDirs.Count == 0)
             return;
 
         var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (_, bytes) in inputs)
+        foreach (var path in inputPaths)
         {
             try
             {
-                foreach (var name in ReadAssemblyRefNames(bytes))
+                foreach (var name in ReadAssemblyRefNames(path))
                     referenced.Add(name);
             }
             catch (Exception ex) when (ex is BadImageFormatException or IOException or InvalidDataException)
@@ -197,7 +246,7 @@ public static class IncrementalCache
                 continue;
 
             hasher.AppendData(Encoding.UTF8.GetBytes("|dep|" + fileName + "|"));
-            hasher.AppendData(File.ReadAllBytes(path));
+            AppendFile(hasher, path);
         }
     }
 
@@ -213,10 +262,10 @@ public static class IncrementalCache
             return;
         }
 
-        hasher.AppendData(File.ReadAllBytes(settings.Signing.KeyFile));
+        AppendFile(hasher, settings.Signing.KeyFile, clearBuffer: true);
     }
 
-    private static void AppendEmbeddedDependencies(IncrementalHash hasher, string inputPath, byte[] input, ObfySettings settings)
+    private static void AppendEmbeddedDependencies(IncrementalHash hasher, string inputPath, ObfySettings settings)
     {
         if (!settings.DependencyEmbedding.Enabled ||
             RuntimeProfileGating.BlocksAssemblyResolve(settings.RuntimeProfile))
@@ -225,7 +274,7 @@ public static class IncrementalCache
         List<string> referenced;
         try
         {
-            referenced = ReadAssemblyRefNames(input);
+            referenced = ReadAssemblyRefNames(inputPath);
         }
         catch (Exception ex) when (ex is BadImageFormatException or IOException or InvalidDataException)
         {
@@ -254,7 +303,7 @@ public static class IncrementalCache
                 continue;
 
             hasher.AppendData(Encoding.UTF8.GetBytes("|dep|" + fileName + "|"));
-            hasher.AppendData(File.ReadAllBytes(path));
+            AppendFile(hasher, path);
         }
     }
 
@@ -283,15 +332,22 @@ public static class IncrementalCache
             : null;
     }
 
-    private static List<string> ReadAssemblyRefNames(byte[] input)
+    private static List<string> ReadAssemblyRefNames(string path)
     {
-        using var module = ModuleDefMD.Load(input);
+        using var stream = new FileStream(
+            path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, StreamBufferSize);
+        using var peReader = new PEReader(stream);
         var names = new List<string>();
-        foreach (var asmRef in module.GetAssemblyRefs())
+        if (!peReader.HasMetadata)
+            return names;
+
+        var metadata = peReader.GetMetadataReader();
+        foreach (var handle in metadata.AssemblyReferences)
         {
-            var name = asmRef.Name;
-            if (!UTF8String.IsNullOrEmpty(name))
-                names.Add(name.String);
+            var asmRef = metadata.GetAssemblyReference(handle);
+            var name = metadata.GetString(asmRef.Name);
+            if (!string.IsNullOrEmpty(name))
+                names.Add(name);
         }
 
         return names;
@@ -314,9 +370,10 @@ public static class IncrementalCache
     {
         try
         {
-            return TryHit(outputPath, settings, ComputeKey(inputPath, settings));
+            var prepared = PrepareForKey(settings);
+            return TryHit(outputPath, prepared, ComputeKeyCore(inputPath, prepared, BuildIdentity));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ValidationException)
         {
             return false;
         }
@@ -430,9 +487,10 @@ public static class IncrementalCache
     {
         try
         {
-            return TryWrite(outputPath, ComputeKey(inputPath, settings), CachedRun.Empty, settings.Packing);
+            var prepared = PrepareForKey(settings);
+            return TryWrite(outputPath, ComputeKeyCore(inputPath, prepared, BuildIdentity), CachedRun.Empty, prepared.Packing);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ValidationException)
         {
             return false;
         }

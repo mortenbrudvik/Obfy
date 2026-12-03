@@ -1,10 +1,15 @@
+using System.ComponentModel.DataAnnotations;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Autofac;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
+using Microsoft.Extensions.Logging.Abstractions;
 using Obfy.Core.Models;
+using Obfy.Core.Services;
 using Obfy.Core.Utilities;
+using Obfy.Tests.CoreServices;
 using Shouldly;
 
 namespace Obfy.Tests;
@@ -349,6 +354,181 @@ public class IncrementalCacheTests : IDisposable
 
         IncrementalCache.TryReadHit(output, settings, key).ShouldNotBeNull();
     }
+
+    [Fact]
+    public void ComputeKey_StreamsMultiChunkInput_DetectsMutationPast64KiBBuffer()
+    {
+        var input = Path.Combine(_dir, "large.dll");
+        var data = new byte[150 * 1024];
+        new Random(42).NextBytes(data);
+        File.WriteAllBytes(input, data);
+        var settings = new ObfySettings { Level = ObfuscationLevel.Custom };
+
+        var before = IncrementalCache.ComputeKey(input, settings);
+
+        data[100_000] ^= 0xFF;
+        File.WriteAllBytes(input, data);
+
+        IncrementalCache.ComputeKey(input, settings).ShouldNotBe(before);
+    }
+
+    [Fact]
+    public void ComputeKey_AndTryHit_IgnorePostBuildEnabled()
+    {
+        var (input, output, settings) = Seed();
+        settings.PostBuildEnabled = false;
+        var keyFalse = IncrementalCache.ComputeKey(input, settings);
+        IncrementalCache.TryWrite(input, output, settings).ShouldBeTrue();
+
+        settings.PostBuildEnabled = true;
+        IncrementalCache.ComputeKey(input, settings).ShouldBe(keyFalse);
+        IncrementalCache.TryHit(input, output, settings).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task TryHit_MatchesObfuscationService_WhenRuntimeProfileGatingApplies()
+    {
+        var input = CoreServicesTestSupport.CompileLibrary(
+            _dir,
+            "CacheParityLib",
+            "public static class Lib { public static string Secret() => \"cache-parity-secret\"; }");
+        var output = Path.Combine(_dir, "CacheParityLib.obf.dll");
+
+        // RuntimeProfile.NativeAot gates off MethodEncryption and Packing inside ObfuscationService.
+        // Public IncrementalCache.TryHit must apply the same gating so keys and sidecar checks match.
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            RuntimeProfile = RuntimeProfile.NativeAot,
+            StringEncryption = { Enabled = true },
+            Protection = { MethodEncryption = true },
+            Packing = { Enabled = true },
+            Incremental = { Enabled = true }
+        };
+
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var service = container.Resolve<IObfuscationService>();
+
+        var first = await service.ObfuscateAsync(input, output, settings);
+        first.Success.ShouldBeTrue(first.ErrorMessage);
+        first.FromCache.ShouldBeFalse();
+
+        IncrementalCache.TryHit(input, output, settings).ShouldBeTrue();
+
+        var second = await service.ObfuscateAsync(input, output, settings);
+        second.Success.ShouldBeTrue(second.ErrorMessage);
+        second.FromCache.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void TryHit_MatchesPreparedPreset_WhenLevelIsNotCustomAndFlagsConflict()
+    {
+        var (input, output, _) = Seed();
+        var applied = ObfySettings.ForLevel(ObfuscationLevel.Standard);
+        IncrementalCache.TryWrite(input, output, applied).ShouldBeTrue();
+
+        var conflictingPreset = new ObfySettings
+        {
+            Level = ObfuscationLevel.Standard,
+            StringEncryption = { Enabled = false },
+            ControlFlow = { Enabled = true },
+            Packing = { Enabled = true }
+        };
+
+        IncrementalCache.TryHit(input, output, conflictingPreset).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(ObfuscationLevel.Custom, "protection")]
+    [InlineData(ObfuscationLevel.Custom, "antiTamper")]
+    [InlineData(ObfuscationLevel.Custom, "antiDecompiler")]
+    [InlineData(ObfuscationLevel.Custom, "exclusions")]
+    [InlineData(ObfuscationLevel.Custom, "inclusions")]
+    [InlineData(ObfuscationLevel.Custom, "signing")]
+    [InlineData(ObfuscationLevel.Custom, "dependencyEmbedding")]
+    [InlineData(ObfuscationLevel.Standard, "protection")]
+    [InlineData(ObfuscationLevel.Standard, "signing")]
+    public void NullSection_ComputeKeyThrowsValidationException_AndTryHitAndTryWriteReturnFalse(
+        ObfuscationLevel level, string nullTarget)
+    {
+        var (input, output, _) = Seed();
+        IncrementalCache.Write(input, output, new ObfySettings { Level = level });
+
+        var invalid = nullTarget switch
+        {
+            "protection" => new ObfySettings { Level = level, Protection = null! },
+            "antiTamper" => new ObfySettings { Level = level, Protection = { AntiTamper = null! } },
+            "antiDecompiler" => new ObfySettings { Level = level, Protection = { AntiDecompiler = null! } },
+            "exclusions" => new ObfySettings { Level = level, Exclusions = null! },
+            "inclusions" => new ObfySettings { Level = level, Inclusions = null! },
+            "signing" => new ObfySettings { Level = level, Signing = null! },
+            "dependencyEmbedding" => new ObfySettings { Level = level, DependencyEmbedding = null! },
+            _ => throw new ArgumentOutOfRangeException(nameof(nullTarget))
+        };
+
+        Should.Throw<ValidationException>(() => IncrementalCache.ComputeKey(input, invalid));
+        Should.Throw<ValidationException>(() => IncrementalCache.ComputeMergeKey([input], invalid));
+        Should.NotThrow(() => IncrementalCache.TryHit(input, output, invalid)).ShouldBeFalse();
+
+        var freshOutput = Path.Combine(_dir, $"fresh-{level}-{nullTarget}.dll");
+        File.WriteAllBytes(freshOutput, [5, 6, 7, 8]);
+        Should.NotThrow(() => IncrementalCache.TryWrite(input, freshOutput, invalid)).ShouldBeFalse();
+        File.Exists(IncrementalCache.CachePath(freshOutput)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void ComputeKey_CustomLevelWithNullLists_MatchesEmptyListsAndSettingsPreparer()
+    {
+        var (input, output, _) = Seed();
+        var emptyLists = CreateCustomSettingsWithLists(empty: true);
+        var nullLists = CreateCustomSettingsWithLists(empty: false);
+
+        var expectedKey = IncrementalCache.ComputeKey(input, emptyLists);
+        IncrementalCache.ComputeKey(input, nullLists).ShouldBe(expectedKey);
+
+        IncrementalCache.ComputeMergeKey([input], nullLists)
+            .ShouldBe(IncrementalCache.ComputeMergeKey([input], emptyLists));
+
+        SettingsPreparer.TryPrepare(nullLists, NullLogger.Instance, out var prepared, out _, out var failure)
+            .ShouldBeTrue(failure?.ErrorMessage);
+        IncrementalCache.ComputeKey(input, prepared!).ShouldBe(expectedKey);
+
+        IncrementalCache.TryWrite(input, output, prepared!).ShouldBeTrue();
+        IncrementalCache.TryHit(input, output, nullLists).ShouldBeTrue();
+    }
+
+    private static ObfySettings CreateCustomSettingsWithLists(bool empty) => new()
+    {
+        Level = ObfuscationLevel.Custom,
+        Inclusions =
+        {
+            Namespaces = empty ? [] : null!,
+            Types = empty ? [] : null!,
+            Methods = empty ? [] : null!
+        },
+        Exclusions =
+        {
+            Namespaces = empty ? [] : null!,
+            Types = empty ? [] : null!,
+            Methods = empty ? [] : null!,
+            Attributes = empty ? [] : null!
+        },
+        ResourceEncryption =
+        {
+            IncludePatterns = empty ? [] : null!,
+            ExcludePatterns = empty ? [] : null!
+        },
+        AssemblyMerge =
+        {
+            SearchDirectories = empty ? [] : null!,
+            ExcludePatterns = empty ? [] : null!
+        },
+        DependencyEmbedding =
+        {
+            IncludePatterns = empty ? [] : null!,
+            ExcludePatterns = empty ? [] : null!
+        }
+    };
 
     public void Dispose()
     {

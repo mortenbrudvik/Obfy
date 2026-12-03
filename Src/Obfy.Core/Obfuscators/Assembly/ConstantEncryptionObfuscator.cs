@@ -14,16 +14,6 @@ public class ConstantEncryptionObfuscator : IObfuscator
 {
     private readonly ILogger<ConstantEncryptionObfuscator> _logger;
 
-    /// <summary>
-    /// Represents the type of a numeric constant.
-    /// </summary>
-    internal enum ConstantType { Int32, Int64, Single, Double }
-
-    /// <summary>
-    /// Represents an encrypted constant with its index, encrypted bytes, and type.
-    /// </summary>
-    internal record EncryptedConstant(int Index, byte[] EncryptedBytes, ConstantType Type);
-
     public ConstantEncryptionObfuscator(ILogger<ConstantEncryptionObfuscator> logger)
     {
         _logger = logger;
@@ -56,11 +46,11 @@ public class ConstantEncryptionObfuscator : IObfuscator
             var key = EncryptionHelper.GenerateKey(settings.Algorithm);
 
             // Store encrypted constants
-            var encryptedConstants = new List<EncryptedConstant>();
+            var encryptedConstants = new List<byte[]>();
 
-            // Inject decryptor type with methods for each constant type
-            var decryptorType = InjectDecryptorType(module, key, settings.Algorithm, out var cctorPrefixCount);
-            RuntimeInjection.Register(context, decryptorType);
+            // Build decryptor type with methods for each constant type; defer adding to module
+            // until at least one constant is encrypted so 0-item runs leave no dead decryptor.
+            var decryptorType = CreateDecryptorType(module, key, settings.Algorithm, out var cctorPrefixCount);
             var decryptInt32 = decryptorType.FindMethod("DecryptInt32")
                 ?? throw new InvalidOperationException("Constant decryptor DecryptInt32 missing.");
             var decryptInt64 = decryptorType.FindMethod("DecryptInt64")
@@ -109,12 +99,17 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 }
             }
 
-            // Store encrypted constants in the decryptor type
-            StoreEncryptedConstants(decryptorType, encryptedConstants, cctorPrefixCount);
+            if (encryptedConstants.Count > 0)
+            {
+                RuntimeInjection.AddType(context, decryptorType);
+                StoreEncryptedConstants(module, decryptorType, encryptedConstants, cctorPrefixCount);
+            }
 
             if (skippedForVm is { Count: > 0 })
             {
                 context.ConstantEncryptionFallback = new PendingFallback(
+                    module,
+                    context,
                     decryptorType,
                     key,
                     settings,
@@ -142,7 +137,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         MethodDef method,
         byte[] key,
         ConstantEncryptionSettings settings,
-        List<EncryptedConstant> encryptedConstants,
+        List<byte[]> encryptedConstants,
         MethodDef decryptInt32,
         MethodDef decryptInt64,
         MethodDef decryptSingle,
@@ -159,74 +154,50 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
             var instr = instructions[i];
 
-            // Try Int32 constants
             if (settings.EncryptIntegers)
             {
                 var intValue = ExtractInt32Value(instr);
                 if (intValue.HasValue && !ShouldSkipInt32(intValue.Value, settings))
                 {
-                    var encrypted = EncryptInt32(intValue.Value, key, settings.Algorithm);
-                    var index = encryptedConstants.Count;
-                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Int32));
-
-                    SetLdcI4(instr, index);
-                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptInt32));
-                    i++;
-                    encryptedCount++;
+                    EmitEncryptedConstant(
+                        instructions, ref i, BitConverter.GetBytes(intValue.Value), key, settings.Algorithm,
+                        encryptedConstants, decryptInt32, ref encryptedCount);
                     continue;
                 }
             }
 
-            // Try Int64 constants
             if (settings.EncryptLongs)
             {
                 var longValue = ExtractInt64Value(instr);
                 if (longValue.HasValue && !ShouldSkipInt64(longValue.Value, settings))
                 {
-                    var encrypted = EncryptInt64(longValue.Value, key, settings.Algorithm);
-                    var index = encryptedConstants.Count;
-                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Int64));
-
-                    SetLdcI4(instr, index);
-                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptInt64));
-                    i++;
-                    encryptedCount++;
+                    EmitEncryptedConstant(
+                        instructions, ref i, BitConverter.GetBytes(longValue.Value), key, settings.Algorithm,
+                        encryptedConstants, decryptInt64, ref encryptedCount);
                     continue;
                 }
             }
 
-            // Try Single (float) constants
             if (settings.EncryptFloats)
             {
                 var floatValue = ExtractSingleValue(instr);
                 if (floatValue.HasValue && !ShouldSkipSingle(floatValue.Value, settings))
                 {
-                    var encrypted = EncryptSingle(floatValue.Value, key, settings.Algorithm);
-                    var index = encryptedConstants.Count;
-                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Single));
-
-                    SetLdcI4(instr, index);
-                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptSingle));
-                    i++;
-                    encryptedCount++;
+                    EmitEncryptedConstant(
+                        instructions, ref i, BitConverter.GetBytes(floatValue.Value), key, settings.Algorithm,
+                        encryptedConstants, decryptSingle, ref encryptedCount);
                     continue;
                 }
             }
 
-            // Try Double constants
             if (settings.EncryptDoubles)
             {
                 var doubleValue = ExtractDoubleValue(instr);
                 if (doubleValue.HasValue && !ShouldSkipDouble(doubleValue.Value, settings))
                 {
-                    var encrypted = EncryptDouble(doubleValue.Value, key, settings.Algorithm);
-                    var index = encryptedConstants.Count;
-                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Double));
-
-                    SetLdcI4(instr, index);
-                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptDouble));
-                    i++;
-                    encryptedCount++;
+                    EmitEncryptedConstant(
+                        instructions, ref i, BitConverter.GetBytes(doubleValue.Value), key, settings.Algorithm,
+                        encryptedConstants, decryptDouble, ref encryptedCount);
                     continue;
                 }
             }
@@ -247,12 +218,33 @@ public class ConstantEncryptionObfuscator : IObfuscator
         return encryptedCount;
     }
 
+    private static void EmitEncryptedConstant(
+        IList<Instruction> instructions,
+        ref int instructionIndex,
+        byte[] rawBytes,
+        byte[] key,
+        EncryptionAlgorithm algorithm,
+        List<byte[]> encryptedConstants,
+        MethodDef decryptMethod,
+        ref int encryptedCount)
+    {
+        var index = encryptedConstants.Count;
+        encryptedConstants.Add(EncryptConstantBytes(rawBytes, key, algorithm, index));
+
+        ObfuscatorHelpers.SetLdcI4(instructions[instructionIndex], index);
+        instructions.Insert(instructionIndex + 1, Instruction.Create(OpCodes.Call, decryptMethod));
+        instructionIndex++;
+        encryptedCount++;
+    }
+
     internal sealed class PendingFallback
     {
+        private readonly ModuleDef _module;
+        private readonly PipelineContext _context;
         private readonly TypeDef _decryptorType;
         private readonly byte[] _key;
         private readonly ConstantEncryptionSettings _settings;
-        private readonly List<EncryptedConstant> _encryptedConstants;
+        private readonly List<byte[]> _encryptedConstants;
         private readonly MethodDef _decryptInt32;
         private readonly MethodDef _decryptInt64;
         private readonly MethodDef _decryptSingle;
@@ -261,10 +253,12 @@ public class ConstantEncryptionObfuscator : IObfuscator
         private readonly HashSet<MethodDef> _skippedMethods;
 
         public PendingFallback(
+            ModuleDef module,
+            PipelineContext context,
             TypeDef decryptorType,
             byte[] key,
             ConstantEncryptionSettings settings,
-            List<EncryptedConstant> encryptedConstants,
+            List<byte[]> encryptedConstants,
             MethodDef decryptInt32,
             MethodDef decryptInt64,
             MethodDef decryptSingle,
@@ -272,6 +266,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
             int cctorPrefixCount,
             HashSet<MethodDef> skippedMethods)
         {
+            _module = module;
+            _context = context;
             _decryptorType = decryptorType;
             _key = key;
             _settings = settings;
@@ -305,7 +301,11 @@ public class ConstantEncryptionObfuscator : IObfuscator
             }
 
             if (added > 0)
-                StoreEncryptedConstants(_decryptorType, _encryptedConstants, _cctorPrefixCount);
+            {
+                if (!_module.Types.Contains(_decryptorType))
+                    RuntimeInjection.AddType(_context, _decryptorType);
+                StoreEncryptedConstants(_module, _decryptorType, _encryptedConstants, _cctorPrefixCount);
+            }
 
             return added;
         }
@@ -398,35 +398,32 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
     #region Encryption
 
-    private static byte[] EncryptInt32(int value, byte[] key, EncryptionAlgorithm algorithm)
-    {
-        var bytes = BitConverter.GetBytes(value);
-        return EncryptionHelper.EncryptBytes(bytes, key, algorithm);
-    }
+    private static byte[] EncryptConstantBytes(byte[] bytes, byte[] key, EncryptionAlgorithm algorithm, int index) =>
+        algorithm switch
+        {
+            EncryptionAlgorithm.Xor => EncryptBytesXor(bytes, key, index),
+            EncryptionAlgorithm.Aes256 => EncryptionHelper.EncryptBytes(bytes, key, algorithm),
+            _ => throw new ArgumentException($"Unknown algorithm: {algorithm}")
+        };
 
-    private static byte[] EncryptInt64(long value, byte[] key, EncryptionAlgorithm algorithm)
+    internal static byte[] EncryptBytesXor(byte[] data, byte[] key, int index)
     {
-        var bytes = BitConverter.GetBytes(value);
-        return EncryptionHelper.EncryptBytes(bytes, key, algorithm);
-    }
+        var result = new byte[data.Length];
+        var salt = (byte)unchecked((index * 31) ^ (index >> 8));
+        for (var i = 0; i < data.Length; i++)
+        {
+            var keyByte = key[(int)((uint)(i + index) % (uint)key.Length)];
+            result[i] = (byte)(data[i] ^ keyByte ^ salt);
+        }
 
-    private static byte[] EncryptSingle(float value, byte[] key, EncryptionAlgorithm algorithm)
-    {
-        var bytes = BitConverter.GetBytes(value);
-        return EncryptionHelper.EncryptBytes(bytes, key, algorithm);
-    }
-
-    private static byte[] EncryptDouble(double value, byte[] key, EncryptionAlgorithm algorithm)
-    {
-        var bytes = BitConverter.GetBytes(value);
-        return EncryptionHelper.EncryptBytes(bytes, key, algorithm);
+        return result;
     }
 
     #endregion
 
     #region Decryptor Injection
 
-    private TypeDef InjectDecryptorType(
+    private static TypeDef CreateDecryptorType(
         ModuleDef module,
         byte[] key,
         EncryptionAlgorithm algorithm,
@@ -455,19 +452,19 @@ public class ConstantEncryptionObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(dataField);
 
-        // Algorithm-aware byte[] -> byte[] decryptor that inverts EncryptionHelper.EncryptBytes.
-        // The four numeric decrypt methods below route the stored bytes through this, so the
-        // runtime algorithm always matches the one used at build time (XOR or AES-256).
-        var bytesDecrypt = algorithm == EncryptionAlgorithm.Aes256
+        // Algorithm-aware decryptor: AES uses per-entry random IV; XOR mixes the constant index
+        // into the keystream so identical/short constants never share a static many-time pad.
+        var isAes = algorithm == EncryptionAlgorithm.Aes256;
+        var bytesDecrypt = isAes
             ? DecryptorIl.CreateAesDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static)
-            : DecryptorIl.CreateXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static);
+            : DecryptorIl.CreateIndexedXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static);
         typeDef.Methods.Add(bytesDecrypt);
 
         // Add decrypt methods for each type
-        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptInt32", module.CorLibTypes.Int32, "ToInt32", keyField, dataField, bytesDecrypt));
-        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptInt64", module.CorLibTypes.Int64, "ToInt64", keyField, dataField, bytesDecrypt));
-        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptSingle", module.CorLibTypes.Single, "ToSingle", keyField, dataField, bytesDecrypt));
-        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptDouble", module.CorLibTypes.Double, "ToDouble", keyField, dataField, bytesDecrypt));
+        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptInt32", module.CorLibTypes.Int32, "ToInt32", keyField, dataField, bytesDecrypt, passIndex: !isAes));
+        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptInt64", module.CorLibTypes.Int64, "ToInt64", keyField, dataField, bytesDecrypt, passIndex: !isAes));
+        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptSingle", module.CorLibTypes.Single, "ToSingle", keyField, dataField, bytesDecrypt, passIndex: !isAes));
+        typeDef.Methods.Add(CreateNumericDecryptMethod(module, "DecryptDouble", module.CorLibTypes.Double, "ToDouble", keyField, dataField, bytesDecrypt, passIndex: !isAes));
 
         var cctor = new MethodDefUser(
             ".cctor",
@@ -482,16 +479,12 @@ public class ConstantEncryptionObfuscator : IObfuscator
         cctorBody.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
 
-        module.Types.Add(typeDef);
-
         return typeDef;
     }
 
     /// <summary>
     /// Emits a decrypt method of the form
-    /// <c>static T Decrypt(int index) =&gt; BitConverter.To&lt;T&gt;(bytesDecrypt(_d[index], _k), 0);</c>
-    /// The stored bytes are decrypted through <paramref name="bytesDecrypt"/>, which honors the
-    /// configured algorithm, then reinterpreted as the numeric type via BitConverter.
+    /// <c>static T Decrypt(int index) =&gt; BitConverter.To&lt;T&gt;(D(_d[index], _k[, index]), 0);</c>
     /// </summary>
     private static MethodDef CreateNumericDecryptMethod(
         ModuleDef module,
@@ -500,7 +493,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
         string bitConverterMethod,
         FieldDef keyField,
         FieldDef dataField,
-        MethodDef bytesDecrypt)
+        MethodDef bytesDecrypt,
+        bool passIndex)
     {
         var method = new MethodDefUser(
             methodName,
@@ -517,11 +511,13 @@ public class ConstantEncryptionObfuscator : IObfuscator
             MethodSig.CreateStatic(returnType, new SZArraySig(module.CorLibTypes.Byte), module.CorLibTypes.Int32),
             bitConverterRef);
 
-        // return BitConverter.To<T>(D(_d[index], _k), 0);
+        // return BitConverter.To<T>(D(_d[index], _k[, index]), 0);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, dataField));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
+        if (passIndex)
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, bytesDecrypt));
         body.Instructions.Add(Instruction.CreateLdcI4(0));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, toValue));
@@ -531,7 +527,11 @@ public class ConstantEncryptionObfuscator : IObfuscator
         return method;
     }
 
-    private static void StoreEncryptedConstants(TypeDef decryptorType, List<EncryptedConstant> constants, int cctorPrefixCount)
+    private static void StoreEncryptedConstants(
+        ModuleDef module,
+        TypeDef decryptorType,
+        List<byte[]> constants,
+        int cctorPrefixCount)
     {
         var dataField = decryptorType.FindField("_d");
         var cctor = decryptorType.FindMethod(".cctor");
@@ -539,108 +539,11 @@ public class ConstantEncryptionObfuscator : IObfuscator
         if (cctor?.Body == null || dataField == null)
             throw new InvalidOperationException("Constant decryptor storage is missing; refusing to emit a broken assembly.");
 
-        var module = decryptorType.Module;
         var body = cctor.Body;
-
-        while (body.Instructions.Count > cctorPrefixCount)
-            body.Instructions.RemoveAt(body.Instructions.Count - 1);
-
-        // Initialize data array (byte[][])
-        body.Instructions.Add(Instruction.CreateLdcI4(constants.Count));
-        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, new SZArraySig(module.CorLibTypes.Byte).ToTypeDefOrRef()));
-
-        foreach (var constant in constants)
-        {
-            body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-            body.Instructions.Add(Instruction.CreateLdcI4(constant.Index));
-
-            // Create byte array for this constant
-            body.Instructions.Add(Instruction.CreateLdcI4(constant.EncryptedBytes.Length));
-            body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
-
-            // Fill the byte array
-            for (int i = 0; i < constant.EncryptedBytes.Length; i++)
-            {
-                body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-                body.Instructions.Add(Instruction.CreateLdcI4(i));
-                body.Instructions.Add(Instruction.CreateLdcI4(constant.EncryptedBytes[i]));
-                body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
-            }
-
-            body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
-        }
-
-        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, dataField));
+        DecryptorIl.ResetRvaStorage(decryptorType, body, cctorPrefixCount);
+        DecryptorIl.EmitByteArrayArray(body, module, dataField, constants);
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-
         body.UpdateInstructionOffsets();
-    }
-
-    #endregion
-
-    #region Instruction Modification
-
-    /// <summary>
-    /// Modifies an instruction IN PLACE to become an ldc.i4 instruction.
-    /// This preserves branch target references that point to this instruction.
-    /// </summary>
-    private static void SetLdcI4(Instruction instruction, int value)
-    {
-        switch (value)
-        {
-            case -1:
-                instruction.OpCode = OpCodes.Ldc_I4_M1;
-                instruction.Operand = null;
-                break;
-            case 0:
-                instruction.OpCode = OpCodes.Ldc_I4_0;
-                instruction.Operand = null;
-                break;
-            case 1:
-                instruction.OpCode = OpCodes.Ldc_I4_1;
-                instruction.Operand = null;
-                break;
-            case 2:
-                instruction.OpCode = OpCodes.Ldc_I4_2;
-                instruction.Operand = null;
-                break;
-            case 3:
-                instruction.OpCode = OpCodes.Ldc_I4_3;
-                instruction.Operand = null;
-                break;
-            case 4:
-                instruction.OpCode = OpCodes.Ldc_I4_4;
-                instruction.Operand = null;
-                break;
-            case 5:
-                instruction.OpCode = OpCodes.Ldc_I4_5;
-                instruction.Operand = null;
-                break;
-            case 6:
-                instruction.OpCode = OpCodes.Ldc_I4_6;
-                instruction.Operand = null;
-                break;
-            case 7:
-                instruction.OpCode = OpCodes.Ldc_I4_7;
-                instruction.Operand = null;
-                break;
-            case 8:
-                instruction.OpCode = OpCodes.Ldc_I4_8;
-                instruction.Operand = null;
-                break;
-            default:
-                if (value >= sbyte.MinValue && value <= sbyte.MaxValue)
-                {
-                    instruction.OpCode = OpCodes.Ldc_I4_S;
-                    instruction.Operand = (sbyte)value;
-                }
-                else
-                {
-                    instruction.OpCode = OpCodes.Ldc_I4;
-                    instruction.Operand = value;
-                }
-                break;
-        }
     }
 
     #endregion

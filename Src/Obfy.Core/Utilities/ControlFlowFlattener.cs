@@ -53,6 +53,34 @@ internal static class ControlFlowFlattener
                 return false;
         }
 
+        var instrToBlock = new Dictionary<Instruction, int>();
+        for (var b = 0; b < blocks.Count; b++)
+        {
+            for (var i = blocks[b].Start; i < blocks[b].End; i++)
+                instrToBlock[instructions[i]] = b;
+        }
+
+        // Validate every block exit and branch target before mutating body.Variables or InitLocals.
+        for (var b = 0; b < blocks.Count; b++)
+        {
+            var last = instructions[blocks[b].End - 1];
+            var flow = last.OpCode.FlowControl;
+            if (flow == FlowControl.Branch)
+            {
+                if (last.Operand is not Instruction target || !instrToBlock.ContainsKey(target))
+                    return false;
+            }
+            else if (flow == FlowControl.Cond_Branch)
+            {
+                if (last.Operand is not Instruction condTarget ||
+                    !instrToBlock.ContainsKey(condTarget) ||
+                    b + 1 >= blocks.Count)
+                {
+                    return false;
+                }
+            }
+        }
+
         var states = new int[blocks.Count];
         var used = new HashSet<int>();
         for (var i = 0; i < blocks.Count; i++)
@@ -65,17 +93,7 @@ internal static class ControlFlowFlattener
             states[i] = state;
         }
 
-        var instrToBlock = new Dictionary<Instruction, int>();
-        for (var b = 0; b < blocks.Count; b++)
-        {
-            for (var i = blocks[b].Start; i < blocks[b].End; i++)
-                instrToBlock[instructions[i]] = b;
-        }
-
         var stateVar = new Local(method.Module.CorLibTypes.Int32);
-        body.Variables.Add(stateVar);
-        body.InitLocals = true;
-
         var dispatcher = Instruction.Create(OpCodes.Nop);
         var blockHeads = blocks.Select(_ => Instruction.Create(OpCodes.Nop)).ToList();
 
@@ -115,19 +133,15 @@ internal static class ControlFlowFlattener
             }
             else if (flow == FlowControl.Branch && last.Operand is Instruction target)
             {
-                if (!instrToBlock.TryGetValue(target, out var tb))
-                    return false;
+                var tb = instrToBlock[target];
                 rebuilt.Add(Instruction.CreateLdcI4(states[tb]));
                 rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
                 rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
             }
             else if (flow == FlowControl.Cond_Branch && last.Operand is Instruction condTarget)
             {
-                if (!instrToBlock.TryGetValue(condTarget, out var tb))
-                    return false;
+                var tb = instrToBlock[condTarget];
                 var fallthrough = b + 1;
-                if (fallthrough >= blocks.Count)
-                    return false;
 
                 var trueHead = Instruction.Create(OpCodes.Nop);
                 rebuilt.Add(Instruction.Create(last.OpCode, trueHead));
@@ -139,7 +153,7 @@ internal static class ControlFlowFlattener
                 rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
                 rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
             }
-            else if (flow is not FlowControl.Branch and not FlowControl.Cond_Branch)
+            else
             {
                 if (b + 1 < blocks.Count)
                 {
@@ -152,11 +166,10 @@ internal static class ControlFlowFlattener
                     rebuilt.Add(Instruction.Create(OpCodes.Ret));
                 }
             }
-            else
-            {
-                return false;
-            }
         }
+
+        body.Variables.Add(stateVar);
+        body.InitLocals = true;
 
         instructions.Clear();
         foreach (var instr in rebuilt)

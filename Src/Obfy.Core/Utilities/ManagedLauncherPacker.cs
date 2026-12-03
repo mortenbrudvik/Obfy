@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Reflection.PortableExecutable;
 using dnlib.DotNet;
 using dnlib.DotNet.Writer;
 using Microsoft.CodeAnalysis;
@@ -10,10 +11,11 @@ namespace Obfy.Core.Utilities;
 
 /// <summary>
 /// Portable packing path only (<c>packing.rid: portable</c>). Compiles a framework-dependent
-/// managed console host that embeds the obfuscated assembly as a manifest resource and invokes
-/// its entry point via <see cref="System.Runtime.Loader.AssemblyLoadContext"/>. Run with
-/// <c>dotnet {name}.launcher.exe</c> next to the generated <c>.runtimeconfig.json</c>. The
-/// original obfuscated assembly is left in place. Default packing is the native win-x64 host.
+/// managed host matching the payload's PE subsystem (GUI or console) that embeds the obfuscated
+/// assembly as a manifest resource and invokes its entry point via
+/// <see cref="System.Runtime.Loader.AssemblyLoadContext"/>. Run with
+/// <c>dotnet {name}.launcher.exe</c> next to the generated <c>{name}.launcher.runtimeconfig.json</c>.
+/// The original obfuscated assembly is left in place. Default packing is the native win-x64 host.
 /// </summary>
 public static class ManagedLauncherPacker
 {
@@ -25,12 +27,15 @@ public static class ManagedLauncherPacker
         using System.IO;
         using System.Reflection;
         using System.Runtime.ExceptionServices;
+        using System.Runtime.InteropServices;
         using System.Runtime.Loader;
         using System.Threading;
         using System.Threading.Tasks;
 
         internal static class PackedHost
         {
+            private static int _defaultUnmanagedHooked;
+
             private static int Main(string[] args)
             {
                 try
@@ -60,6 +65,9 @@ public static class ManagedLauncherPacker
                             probe = Path.Combine(AppContext.BaseDirectory, name.CultureName, fileName);
                         return File.Exists(probe) ? context.LoadFromAssemblyPath(probe) : null;
                     };
+                    alc.ResolvingUnmanagedDll += ResolveUnmanagedSibling;
+                    if (Interlocked.Exchange(ref _defaultUnmanagedHooked, 1) == 0)
+                        AssemblyLoadContext.Default.ResolvingUnmanagedDll += ResolveUnmanagedSibling;
 
                     var assembly = alc.LoadFromStream(new MemoryStream(bytes));
                     var entry = assembly.EntryPoint;
@@ -124,6 +132,132 @@ public static class ManagedLauncherPacker
                 // A void Main reports its status through Environment.ExitCode.
                 return result is int code ? code : Environment.ExitCode;
             }
+
+            private static IntPtr ResolveUnmanagedSibling(Assembly requestingAssembly, string unmanagedDllName) =>
+                ResolveUnmanagedFromBaseDirectory(AppContext.BaseDirectory, unmanagedDllName);
+
+            private static IntPtr ResolveUnmanagedFromBaseDirectory(string baseDirectory, string unmanagedDllName)
+            {
+                if (string.IsNullOrWhiteSpace(baseDirectory)
+                    || string.IsNullOrWhiteSpace(unmanagedDllName)
+                    || Path.IsPathRooted(unmanagedDllName))
+                {
+                    return IntPtr.Zero;
+                }
+
+                var handle = TryLoadUnmanagedFromDirectory(baseDirectory, unmanagedDllName);
+                if (handle != IntPtr.Zero)
+                    return handle;
+
+                var runtimeId = RuntimeInformation.RuntimeIdentifier;
+                if (!string.IsNullOrWhiteSpace(runtimeId))
+                {
+                    handle = TryLoadUnmanagedFromDirectory(
+                        Path.Combine(baseDirectory, "runtimes", runtimeId, "native"),
+                        unmanagedDllName);
+                    if (handle != IntPtr.Zero)
+                        return handle;
+                }
+
+                var portableRid = GetPortableRid();
+                if (!string.IsNullOrEmpty(portableRid) &&
+                    !string.Equals(portableRid, runtimeId, StringComparison.OrdinalIgnoreCase))
+                {
+                    return TryLoadUnmanagedFromDirectory(
+                        Path.Combine(baseDirectory, "runtimes", portableRid, "native"),
+                        unmanagedDllName);
+                }
+
+                return IntPtr.Zero;
+            }
+
+            private static string? GetPortableRid()
+            {
+                var arch = RuntimeInformation.ProcessArchitecture switch
+                {
+                    Architecture.X64 => "x64",
+                    Architecture.X86 => "x86",
+                    Architecture.Arm64 => "arm64",
+                    Architecture.Arm => "arm",
+                    _ => null
+                };
+                if (arch == null)
+                    return null;
+
+                string? os = null;
+                if (OperatingSystem.IsWindows())
+                    os = "win";
+                else if (OperatingSystem.IsMacOS())
+                    os = "osx";
+                else if (OperatingSystem.IsLinux())
+                    os = "linux";
+
+                return os == null ? null : os + "-" + arch;
+            }
+
+            private static IntPtr TryLoadUnmanagedFromDirectory(string directory, string unmanagedDllName)
+            {
+                string fullDir;
+                string fullCandidate;
+                try
+                {
+                    fullDir = Path.GetFullPath(directory);
+                    if (!fullDir.EndsWith(Path.DirectorySeparatorChar))
+                        fullDir += Path.DirectorySeparatorChar;
+
+                    fullCandidate = Path.GetFullPath(Path.Combine(fullDir, unmanagedDllName));
+                }
+                catch (Exception ex) when (ex is ArgumentException
+                    or NotSupportedException
+                    or PathTooLongException
+                    or System.Security.SecurityException)
+                {
+                    return IntPtr.Zero;
+                }
+
+                var comparison = OperatingSystem.IsWindows()
+                    ? StringComparison.OrdinalIgnoreCase
+                    : StringComparison.Ordinal;
+                if (!fullCandidate.StartsWith(fullDir, comparison) || Path.EndsInDirectorySeparator(fullCandidate))
+                    return IntPtr.Zero;
+
+                if (NativeLibrary.TryLoad(fullCandidate, out var handle))
+                    return handle;
+
+                var suffix = OperatingSystem.IsWindows()
+                    ? ".dll"
+                    : OperatingSystem.IsMacOS()
+                        ? ".dylib"
+                        : ".so";
+                if (!unmanagedDllName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                    && NativeLibrary.TryLoad(fullCandidate + suffix, out handle))
+                {
+                    return handle;
+                }
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    var fileName = Path.GetFileName(fullCandidate);
+                    var parentDir = Path.GetDirectoryName(fullCandidate);
+                    if (!string.IsNullOrEmpty(fileName) && !string.IsNullOrEmpty(parentDir) &&
+                        !fileName.StartsWith("lib", StringComparison.Ordinal))
+                    {
+                        var libPath = Path.Combine(parentDir, "lib" + fileName);
+                        if (libPath.StartsWith(fullDir, comparison))
+                        {
+                            if (NativeLibrary.TryLoad(libPath, out handle))
+                                return handle;
+                            if (!fileName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase)
+                                && NativeLibrary.TryLoad(libPath + suffix, out handle))
+                            {
+                                return handle;
+                            }
+                        }
+                    }
+                }
+
+                return IntPtr.Zero;
+            }
         }
         """;
 
@@ -166,11 +300,22 @@ public static class ManagedLauncherPacker
         if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
             throw new InvalidOperationException("Packing requires an existing assembly file.");
 
-        using (var module = ModuleDefMD.Load(File.ReadAllBytes(assemblyPath)))
+        var payloadBytes = File.ReadAllBytes(assemblyPath);
+        using (var module = ModuleDefMD.Load(payloadBytes))
         {
             if (module.EntryPoint == null)
                 throw new InvalidOperationException("Packing requires an assembly with an entry point.");
         }
+
+        Subsystem subsystem;
+        using (var peReader = new PEReader(new MemoryStream(payloadBytes, writable: false)))
+        {
+            subsystem = peReader.PEHeaders.PEHeader?.Subsystem ?? Subsystem.WindowsCui;
+        }
+
+        var outputKind = subsystem == Subsystem.WindowsGui
+            ? OutputKind.WindowsApplication
+            : OutputKind.ConsoleApplication;
 
         var launcherPath = LauncherPathFor(assemblyPath);
         var runtimeConfigPath = RuntimeConfigPathFor(assemblyPath);
@@ -193,7 +338,7 @@ public static class ManagedLauncherPacker
                 CSharpSyntaxTree.ParseText(ReadMethodImageDecryptorSource())
             },
             references,
-            new CSharpCompilationOptions(OutputKind.ConsoleApplication, optimizationLevel: OptimizationLevel.Release));
+            new CSharpCompilationOptions(outputKind, optimizationLevel: OptimizationLevel.Release));
 
         var resource = new ResourceDescription(ResourceName, () => File.OpenRead(assemblyPath), isPublic: true);
         try
@@ -214,7 +359,7 @@ public static class ManagedLauncherPacker
             var configSource = runtimeConfigSourcePath ?? assemblyPath;
             File.WriteAllText(
                 runtimeConfigPath,
-                NativePacker.BuildRuntimeConfig(ResolveLauncherMajor(assemblyPath, configSource), configSource));
+                NativePacker.BuildRuntimeConfig(ResolveLauncherMajor(payloadBytes, configSource), configSource));
             return launcherPath;
         }
         catch
@@ -240,12 +385,12 @@ public static class ManagedLauncherPacker
 
     // The launcher needs at least the runtime it was compiled against (Obfy's own), and a newer
     // payload needs its own runtime; an unresolvable or non-.NET Core payload keeps the host's.
-    private static uint ResolveLauncherMajor(string assemblyPath, string configSource)
+    private static uint ResolveLauncherMajor(byte[] payloadBytes, string configSource)
     {
         var host = (uint)Environment.Version.Major;
         try
         {
-            var target = NativePacker.ResolvePayloadTarget(File.ReadAllBytes(assemblyPath), configSource);
+            var target = NativePacker.ResolvePayloadTarget(payloadBytes, configSource);
             return target.IsNetCoreApp ? Math.Max(host, target.Major) : host;
         }
         catch (InvalidOperationException)

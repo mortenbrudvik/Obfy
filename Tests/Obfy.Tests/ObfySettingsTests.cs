@@ -1,4 +1,7 @@
+using System.Collections;
 using System.ComponentModel.DataAnnotations;
+using System.Reflection;
+using System.Text.Json;
 using Obfy.Core.Models;
 using Shouldly;
 
@@ -437,11 +440,30 @@ public class ObfySettingsTests
     }
 
     [Fact]
-    public void Validate_WatermarkTrimsId()
+    public void Validate_WatermarkDoesNotMutateId()
     {
         var settings = new ObfySettings { Watermark = { Enabled = true, Id = "  customer-42  " } };
         settings.Validate();
-        settings.Watermark.Id.ShouldBe("customer-42");
+        settings.Watermark.Id.ShouldBe("  customer-42  ");
+    }
+
+    [Fact]
+    public void Validate_PackingDisabledUnknownRid_Throws()
+    {
+        var settings = new ObfySettings { Packing = { Enabled = false, Rid = "linux-x64" } };
+        Should.Throw<ValidationException>(() => settings.Validate())
+            .Message.ShouldContain("rid");
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    public void Validate_PackingDisabledNullOrBlankRid_Accepted(string? rid)
+    {
+        var settings = new ObfySettings { Packing = { Enabled = false, Rid = rid! } };
+        Should.NotThrow(() => settings.Validate());
+        settings.Packing.IsNativeWin64.ShouldBeTrue();
     }
 
     [Fact]
@@ -468,5 +490,109 @@ public class ObfySettingsTests
         settings.ApplyLevel();
         settings.Protection.AntiDecompiler.AddDecoyAttributes.ShouldBeFalse();
         settings.Protection.AntiDecompiler.Enabled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Clone_CopiesEveryPropertyViaReflectionAndJson_AndIsolatesNestedMutations()
+    {
+        var original = new ObfySettings();
+        PopulateNonDefaultValues(original, seed: 1);
+
+        var jsonOptions = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        var originalJson = JsonSerializer.Serialize(original, jsonOptions);
+
+        var clone = original.Clone();
+        var cloneJson = JsonSerializer.Serialize(clone, jsonOptions);
+        cloneJson.ShouldBe(originalJson);
+
+        AssertAllNestedReferencesAreDistinct(original, clone);
+
+        // Mutate every scalar property and List<string> on the clone; original must stay untouched.
+        PopulateNonDefaultValues(clone, seed: 2);
+        JsonSerializer.Serialize(original, jsonOptions).ShouldBe(originalJson);
+        JsonSerializer.Serialize(clone, jsonOptions).ShouldNotBe(originalJson);
+    }
+
+    private static void PopulateNonDefaultValues(object instance, int seed)
+    {
+        var type = instance.GetType();
+        foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            if (prop.GetIndexParameters().Length > 0)
+                continue;
+
+            var propType = prop.PropertyType;
+            if (propType == typeof(List<string>))
+            {
+                var list = (List<string>)prop.GetValue(instance)!;
+                list.Clear();
+                list.Add($"item-{type.Name}-{prop.Name}-{seed}");
+                continue;
+            }
+
+            if (propType.Namespace == typeof(ObfySettings).Namespace && propType.IsClass)
+            {
+                var nested = prop.GetValue(instance)!;
+                PopulateNonDefaultValues(nested, seed);
+                continue;
+            }
+
+            if (!prop.CanWrite)
+                continue;
+
+            if (propType == typeof(bool))
+            {
+                var current = (bool)prop.GetValue(instance)!;
+                prop.SetValue(instance, seed == 1 ? !current : !(bool)prop.GetValue(instance)!);
+            }
+            else if (propType == typeof(int))
+            {
+                prop.SetValue(instance, seed == 1 ? 17 : 23);
+            }
+            else if (propType == typeof(long))
+            {
+                prop.SetValue(instance, seed == 1 ? 19L : 29L);
+            }
+            else if (propType == typeof(string))
+            {
+                prop.SetValue(instance, prop.Name == nameof(PackingSettings.Rid)
+                    ? (seed == 1 ? "portable" : "win-x64")
+                    : $"val-{prop.Name}-{seed}");
+            }
+            else if (propType.IsEnum)
+            {
+                var values = Enum.GetValues(propType);
+                var chosen = values.GetValue((seed == 1 ? values.Length - 1 : 0))!;
+                prop.SetValue(instance, chosen);
+            }
+            else
+            {
+                throw new NotSupportedException($"Unhandled property type {propType} on {type.Name}.{prop.Name}");
+            }
+        }
+    }
+
+    private static void AssertAllNestedReferencesAreDistinct(object original, object clone)
+    {
+        clone.ShouldNotBeSameAs(original);
+        var type = original.GetType();
+        foreach (var prop in type.GetProperties(BindingFlags.Public | BindingFlags.Instance))
+        {
+            var propType = prop.PropertyType;
+            if (propType == typeof(List<string>))
+            {
+                var origList = prop.GetValue(original);
+                var cloneList = prop.GetValue(clone);
+                cloneList.ShouldNotBeSameAs(origList, $"{type.Name}.{prop.Name}");
+                continue;
+            }
+
+            if (propType.Namespace == typeof(ObfySettings).Namespace && propType.IsClass)
+            {
+                var origNested = prop.GetValue(original)!;
+                var cloneNested = prop.GetValue(clone)!;
+                AssertAllNestedReferencesAreDistinct(origNested, cloneNested);
+            }
+        }
     }
 }

@@ -49,10 +49,9 @@ public class StringEncryptionObfuscator : IObfuscator
             // Store key and encrypted strings for decryptor injection
             var encryptedStrings = new List<byte[]>();
 
-            // Inject decryptor type with several entry points so a single Decrypt(int) is not a
-            // decompiler signature for every string.
-            var decryptorType = InjectDecryptorType(module, key, settings.Algorithm, indexXor, out var cctorPrefixCount);
-            RuntimeInjection.Register(context, decryptorType);
+            // Build decryptor type with several entry points so a single Decrypt(int) is not a
+            // decompiler signature for every string. Defer adding to module until count > 0.
+            var decryptorType = CreateDecryptorType(module, key, settings.Algorithm, indexXor, out var cctorPrefixCount);
             var decryptMethods = decryptorType.Methods
                 .Where(m => m.MethodSig?.RetType.ElementType == ElementType.String
                     && m.MethodSig.Params.Count == 1
@@ -95,15 +94,19 @@ public class StringEncryptionObfuscator : IObfuscator
                 }
             }
 
-            if (settings.EncryptResourceStrings)
-                EncryptResourceStrings(module, decryptorType, key, settings, stats, context);
+            var encryptedResources = settings.EncryptResourceStrings
+                && EncryptResourceStrings(module, decryptorType, key, settings, stats, context);
 
-            StoreEncryptedStrings(decryptorType, encryptedStrings, cctorPrefixCount);
+            if (encryptedStrings.Count > 0 || encryptedResources)
+            {
+                RuntimeInjection.AddType(context, decryptorType);
+                StoreEncryptedStrings(module, decryptorType, encryptedStrings, cctorPrefixCount);
+            }
 
             if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
             {
                 context.StringEncryptionFallback = new PendingFallback(
-                    decryptorType, key, settings, indexXor, encryptedStrings, decryptMethods, cctorPrefixCount, skippedForVm);
+                    module, context, decryptorType, key, settings, indexXor, encryptedStrings, decryptMethods, cctorPrefixCount, skippedForVm);
             }
 
             _logger.LogInformation("Encrypted {Count} strings", stats.StringsEncrypted);
@@ -172,6 +175,8 @@ public class StringEncryptionObfuscator : IObfuscator
 
     internal sealed class PendingFallback
     {
+        private readonly ModuleDef _module;
+        private readonly PipelineContext _context;
         private readonly TypeDef _decryptorType;
         private readonly byte[] _key;
         private readonly StringEncryptionSettings _settings;
@@ -182,6 +187,8 @@ public class StringEncryptionObfuscator : IObfuscator
         private readonly HashSet<MethodDef> _skippedMethods;
 
         public PendingFallback(
+            ModuleDef module,
+            PipelineContext context,
             TypeDef decryptorType,
             byte[] key,
             StringEncryptionSettings settings,
@@ -191,6 +198,8 @@ public class StringEncryptionObfuscator : IObfuscator
             int cctorPrefixCount,
             HashSet<MethodDef> skippedMethods)
         {
+            _module = module;
+            _context = context;
             _decryptorType = decryptorType;
             _key = key;
             _settings = settings;
@@ -214,13 +223,17 @@ public class StringEncryptionObfuscator : IObfuscator
             }
 
             if (added > 0)
-                StoreEncryptedStrings(_decryptorType, _encryptedStrings, _cctorPrefixCount);
+            {
+                if (!_module.Types.Contains(_decryptorType))
+                    RuntimeInjection.AddType(_context, _decryptorType);
+                StoreEncryptedStrings(_module, _decryptorType, _encryptedStrings, _cctorPrefixCount);
+            }
 
             return added;
         }
     }
 
-    private TypeDef InjectDecryptorType(
+    private static TypeDef CreateDecryptorType(
         ModuleDef module,
         byte[] key,
         EncryptionAlgorithm algorithm,
@@ -291,12 +304,10 @@ public class StringEncryptionObfuscator : IObfuscator
         body.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
 
-        module.Types.Add(typeDef);
-
         return typeDef;
     }
 
-    private static void StoreEncryptedStrings(TypeDef decryptorType, List<byte[]> strings, int cctorPrefixCount)
+    private static void StoreEncryptedStrings(ModuleDef module, TypeDef decryptorType, List<byte[]> strings, int cctorPrefixCount)
     {
         var stringsField = decryptorType.FindField("_s");
         var cctor = decryptorType.FindMethod(".cctor");
@@ -305,17 +316,15 @@ public class StringEncryptionObfuscator : IObfuscator
             throw new InvalidOperationException("String decryptor storage is missing; refusing to emit a broken assembly.");
 
         var body = cctor.Body;
-        while (body.Instructions.Count > cctorPrefixCount)
-            body.Instructions.RemoveAt(body.Instructions.Count - 1);
-
-        DecryptorIl.EmitByteArrayArray(body, decryptorType.Module, stringsField, strings);
+        DecryptorIl.ResetRvaStorage(decryptorType, body, cctorPrefixCount);
+        DecryptorIl.EmitByteArrayArray(body, module, stringsField, strings);
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.UpdateInstructionOffsets();
     }
 
     internal const char ResourceCipherPrefix = '\u0001';
 
-    private void EncryptResourceStrings(
+    private bool EncryptResourceStrings(
         ModuleDef module,
         TypeDef decryptorType,
         byte[] key,
@@ -380,6 +389,8 @@ public class StringEncryptionObfuscator : IObfuscator
 
         if (encryptedAny)
             RewriteResourceManagerGetString(module, decryptorType, context);
+
+        return encryptedAny;
     }
 
     private static bool TryEncryptResourceFile(

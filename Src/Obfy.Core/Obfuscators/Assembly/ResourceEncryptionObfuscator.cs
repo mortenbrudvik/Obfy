@@ -256,6 +256,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
         cctorBody.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
 
+        context.ResourceDecryptorCctors[module] = cctor;
         RuntimeInjection.AddType(context, typeDef);
 
         if (RewriteResourceLoads(module, loadResource, loadTyped, loadModule, context) == 0)

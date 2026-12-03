@@ -131,6 +131,12 @@ public class PipelineContext
     internal ConstantEncryptionObfuscator.PendingFallback? ConstantEncryptionFallback { get; set; }
 
     /// <summary>
+    /// Tracks injected <c>&lt;ResourceDecryptor&gt;..cctor</c> per module so symbol renaming
+    /// can update encrypted derived <c>.resources</c> names inside the runtime lookup table.
+    /// </summary>
+    internal Dictionary<ModuleDef, MethodDef> ResourceDecryptorCctors { get; } = new();
+
+    /// <summary>
     /// Creates a context for assembly obfuscation.
     /// </summary>
     public static PipelineContext ForAssembly(ModuleDef module, ObfySettings settings)

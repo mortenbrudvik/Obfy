@@ -16,11 +16,11 @@ internal static class MethodBodyPeEncryptor
         var bytes = File.ReadAllBytes(assemblyPath);
         using var loaded = ModuleDefMD.Load(bytes);
 
-        var methodsByFullName = IndexMethods(loaded);
+        Dictionary<string, MethodDef>? methodsByFullName = null;
         var entries = new List<(uint Rva, int HeaderSize, int IlSize, byte Key)>(metadata.Entries.Count);
         foreach (var item in metadata.Entries)
         {
-            methodsByFullName.TryGetValue(item.Method.FullName, out var match);
+            var match = ResolveWrittenMethod(loaded, item.Method, ref methodsByFullName);
             if (match is null || match.RVA == 0 || match.Body is null)
                 throw new InvalidOperationException($"Could not map {item.Method.FullName} for IL encryption.");
 
@@ -49,8 +49,30 @@ internal static class MethodBodyPeEncryptor
         File.WriteAllBytes(assemblyPath, bytes);
     }
 
-    // One pass over the written module; the first method with a given full name wins, as the
-    // per-entry scan this replaces did. FullName is expensive, so it is computed once per method.
+    private static MethodDef? ResolveWrittenMethod(
+        ModuleDefMD loaded,
+        MethodDef target,
+        ref Dictionary<string, MethodDef>? methodsByFullName)
+    {
+        if (target.Rid != 0)
+        {
+            var resolved = loaded.ResolveMethod(target.Rid);
+            if (resolved is null ||
+                resolved.MDToken.Raw != target.MDToken.Raw ||
+                !string.Equals(resolved.FullName, target.FullName, StringComparison.Ordinal))
+            {
+                return null;
+            }
+
+            return resolved;
+        }
+
+        methodsByFullName ??= IndexMethods(loaded);
+        methodsByFullName.TryGetValue(target.FullName, out var match);
+        return match;
+    }
+
+    // Fallback for in-memory MethodDefUser methods (Rid == 0) that were not loaded from a PE.
     private static Dictionary<string, MethodDef> IndexMethods(ModuleDef module)
     {
         var index = new Dictionary<string, MethodDef>(StringComparer.Ordinal);

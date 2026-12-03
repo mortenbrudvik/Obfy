@@ -9,15 +9,71 @@ namespace Obfy.Core.Utilities;
 /// </summary>
 internal static class DecryptorIl
 {
-    public static MethodDef CreateXorDecryptBytes(ModuleDef module, string name, MethodAttributes attributes)
-    {
-        var method = new MethodDefUser(
+    public static MethodDef CreateXorDecryptBytes(ModuleDef module, string name, MethodAttributes attributes) =>
+        CreateXorDecryptBytesCore(
+            module,
             name,
+            attributes,
             MethodSig.CreateStatic(
                 new SZArraySig(module.CorLibTypes.Byte),
                 new SZArraySig(module.CorLibTypes.Byte),
                 new SZArraySig(module.CorLibTypes.Byte)),
-            attributes);
+            emitKeyByte: (body, iLocal) =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+                body.Instructions.Add(Instruction.Create(OpCodes.Rem));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+            });
+
+    /// <summary>
+    /// Emits <c>static byte[] D(byte[] data, byte[] key, int index)</c> mixing the per-entry
+    /// index into the XOR keystream so distinct constants at different indices never share a pad.
+    /// </summary>
+    public static MethodDef CreateIndexedXorDecryptBytes(ModuleDef module, string name, MethodAttributes attributes) =>
+        CreateXorDecryptBytesCore(
+            module,
+            name,
+            attributes,
+            MethodSig.CreateStatic(
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Byte),
+                module.CorLibTypes.Int32),
+            emitKeyByte: (body, iLocal) =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+                body.Instructions.Add(Instruction.Create(OpCodes.Rem_Un));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                body.Instructions.Add(Instruction.CreateLdcI4(31));
+                body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                body.Instructions.Add(Instruction.CreateLdcI4(8));
+                body.Instructions.Add(Instruction.Create(OpCodes.Shr));
+                body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            });
+
+    private static MethodDef CreateXorDecryptBytesCore(
+        ModuleDef module,
+        string name,
+        MethodAttributes attributes,
+        MethodSig signature,
+        Action<CilBody, Local> emitKeyByte)
+    {
+        var method = new MethodDefUser(name, signature, attributes);
 
         var body = new CilBody { InitLocals = true };
         method.Body = body;
@@ -48,13 +104,7 @@ internal static class DecryptorIl
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
 
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
-        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.Create(OpCodes.Rem));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        emitKeyByte(body, iLocal);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Xor));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
@@ -535,6 +585,30 @@ internal static class DecryptorIl
         }
 
         return packed;
+    }
+
+    /// <summary>
+    /// Removes previously emitted RVA blob fields, nested <c>&lt;Blob&gt;</c> types, and <c>.cctor</c>
+    /// tail instructions/locals past <paramref name="cctorPrefixCount"/> before re-emitting storage.
+    /// </summary>
+    public static void ResetRvaStorage(TypeDef decryptorType, CilBody cctorBody, int cctorPrefixCount)
+    {
+        while (cctorBody.Instructions.Count > cctorPrefixCount)
+            cctorBody.Instructions.RemoveAt(cctorBody.Instructions.Count - 1);
+
+        cctorBody.Variables.Clear();
+
+        for (var i = decryptorType.Fields.Count - 1; i >= 0; i--)
+        {
+            if (decryptorType.Fields[i].HasFieldRVA)
+                decryptorType.Fields.RemoveAt(i);
+        }
+
+        for (var i = decryptorType.NestedTypes.Count - 1; i >= 0; i--)
+        {
+            if (decryptorType.NestedTypes[i].Name.String.StartsWith("<Blob>", StringComparison.Ordinal))
+                decryptorType.NestedTypes.RemoveAt(i);
+        }
     }
 
     private static FieldDef CreateRvaField(ModuleDef module, FieldDef destination, byte[] packed)

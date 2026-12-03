@@ -97,7 +97,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                         var key = ProxyKey(called, instr.OpCode.Code);
                         if (!proxies.TryGetValue(key, out var proxy))
                         {
-                            proxy = CreateProxy(called, instr.OpCode == OpCodes.Callvirt, owner.Methods.Count, receivers);
+                            proxy = CreateProxy(called, instr.OpCode == OpCodes.Callvirt, owner.Methods.Count, receivers, module);
                             if (proxy == null)
                                 continue;
                             owner.Methods.Add(proxy);
@@ -476,7 +476,8 @@ public class ReferenceProxyObfuscator : IObfuscator
         return false;
     }
 
-    private static MethodDef? CreateProxy(IMethod target, bool virt, int nameIndex, ReceiverIndex receivers)
+    private static MethodDef? CreateProxy(
+        IMethod target, bool virt, int nameIndex, ReceiverIndex receivers, ModuleDef module)
     {
         var sig = target.MethodSig;
         if (sig == null || target.DeclaringType == null)
@@ -495,6 +496,20 @@ public class ReferenceProxyObfuscator : IObfuscator
 
         paramTypes.AddRange(sig.Params);
 
+        var useVirtualDispatch = virt && sig.HasThis;
+        var emitNullCheck = false;
+        if (useVirtualDispatch)
+        {
+            // ECMA-335 III.4.18 restricts ldvirtftn to virtual methods; for resolved non-virtual
+            // instance targets on callvirt sites, emit an explicit null check + ldftn instead.
+            var resolved = target.ResolveMethodDef();
+            if (resolved != null && !resolved.IsVirtual)
+            {
+                useVirtualDispatch = false;
+                emitNullCheck = true;
+            }
+        }
+
         var proxySig = MethodSig.CreateStatic(sig.RetType, paramTypes.ToArray());
         var proxy = new MethodDefUser(
             "P" + nameIndex,
@@ -503,6 +518,23 @@ public class ReferenceProxyObfuscator : IObfuscator
 
         var body = new CilBody();
         proxy.Body = body;
+
+        if (emitNullCheck)
+        {
+            var ok = Instruction.Create(OpCodes.Nop);
+            var nreType = FrameworkReferences.Type(module, "System", "NullReferenceException");
+            var nreCtor = new MemberRefUser(
+                module,
+                ".ctor",
+                MethodSig.CreateInstance(module.CorLibTypes.Void),
+                nreType);
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, ok));
+            body.Instructions.Add(Instruction.Create(OpCodes.Newobj, nreCtor));
+            body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+            body.Instructions.Add(ok);
+        }
 
         // ldarg takes a parameter operand (a uint16 index), not an int32. Ldarg.ToInstruction(int)
         // throws once a trampoline has five or more arguments, which aborts the whole run.
@@ -520,9 +552,9 @@ public class ReferenceProxyObfuscator : IObfuscator
             });
         }
 
-        if (virt && sig.HasThis)
+        if (useVirtualDispatch)
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
-        body.Instructions.Add(Instruction.Create(virt ? OpCodes.Ldvirtftn : OpCodes.Ldftn, target));
+        body.Instructions.Add(Instruction.Create(useVirtualDispatch ? OpCodes.Ldvirtftn : OpCodes.Ldftn, target));
         var calliSig = sig.HasThis
             ? MethodSig.CreateInstance(sig.RetType, sig.Params.ToArray())
             : MethodSig.CreateStatic(sig.RetType, sig.Params.ToArray());

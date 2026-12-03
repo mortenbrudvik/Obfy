@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using dnlib.DotNet;
+using dnlib.DotNet.Emit;
 using Microsoft.Extensions.Logging;
 using Obfy.Core.Models;
 using Obfy.Core.Pipeline;
@@ -274,7 +275,7 @@ public class SymbolRenamingObfuscator : IObfuscator
 
             ApplyReferenceUpdates(referenceUpdates);
 
-            RenameDerivedResources(module, runtimeNames);
+            RenameDerivedResources(module, runtimeNames, context);
 
             // Rename parameters using the eligibility captured prior to symbol name mutations
             if (settings.RenameParameters)
@@ -391,7 +392,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             plan.Stopwatch.Start();
             var runtimeNames = SnapshotRuntimeNames(module);
             ApplyClosedSetRenames(plan, namespaceRenames, moduleContext, plan.Statistics);
-            RenameDerivedResources(module, runtimeNames);
+            RenameDerivedResources(module, runtimeNames, moduleContext);
 
             if (settings.SymbolRenaming.RenameParameters)
                 RenameCollectedParameters(plan.ParameterRenameMethods, settings.SymbolRenaming, plan.Statistics, cancellationToken);
@@ -1274,7 +1275,10 @@ public class SymbolRenamingObfuscator : IObfuscator
         return ns.Length == 0 ? type.Name.String : ns + "." + type.Name.String;
     }
 
-    private static void RenameDerivedResources(ModuleDef module, Dictionary<TypeDef, string> oldRuntimeNames)
+    private static void RenameDerivedResources(
+        ModuleDef module,
+        Dictionary<TypeDef, string> oldRuntimeNames,
+        PipelineContext context)
     {
         if (module.Resources.Count == 0 || oldRuntimeNames.Count == 0)
             return;
@@ -1291,11 +1295,37 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (map.Count == 0)
             return;
 
+        var renamed = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var resource in module.Resources)
         {
             if (map.TryGetValue(resource.Name, out var updated))
+            {
+                renamed[resource.Name] = updated;
                 resource.Name = updated;
+            }
         }
+
+        if (renamed.Count == 0 ||
+            !context.ResourceDecryptorCctors.TryGetValue(module, out var cctor) ||
+            cctor.Body is null)
+        {
+            return;
+        }
+
+        var updatedCctor = false;
+        foreach (var instr in cctor.Body.Instructions)
+        {
+            if (instr.OpCode == OpCodes.Ldstr &&
+                instr.Operand is string literal &&
+                renamed.TryGetValue(literal, out var updatedLiteral))
+            {
+                instr.Operand = updatedLiteral;
+                updatedCctor = true;
+            }
+        }
+
+        if (updatedCctor)
+            cctor.Body.UpdateInstructionOffsets();
     }
 
     private static void SyncDefaultMember(PropertyDef property, string newName)
@@ -1778,19 +1808,97 @@ public class SymbolRenamingObfuscator : IObfuscator
 
     private static bool ImplementsInterface(MethodDef method)
     {
-        if (method.DeclaringType.Interfaces.Count == 0)
+        var declaringType = method.DeclaringType;
+        if (declaringType is null || declaringType.Interfaces.Count == 0 || method.MethodSig is null)
             return false;
 
-        foreach (var iface in method.DeclaringType.Interfaces)
+        var queue = new Queue<(ITypeDefOrRef Interface, IList<TypeSig>? ParentArguments)>();
+        foreach (var iface in declaringType.Interfaces)
         {
-            var resolved = iface.Interface.ResolveTypeDef();
-            if (resolved == null)
+            if (iface.Interface is not null)
+                queue.Enqueue((iface.Interface, null));
+        }
+
+        var comparer = new SigComparer();
+        var visited = new HashSet<(TypeDef Type, IList<TypeSig>? Arguments)>(InterfaceInstantiationComparer.Instance);
+
+        while (queue.Count > 0)
+        {
+            var (ifaceRef, parentArgs) = queue.Dequeue();
+            var resolved = ifaceRef.ResolveTypeDef();
+            if (resolved is null)
                 continue;
-            if (resolved.Methods.Any(m => m.Name == method.Name && m.MethodSig.Equals(method.MethodSig)))
-                return true;
+
+            IList<TypeSig>? typeArgs = null;
+            if (ifaceRef is TypeSpec { TypeSig: GenericInstSig instantiation })
+            {
+                typeArgs = parentArgs is null
+                    ? instantiation.GenericArguments
+                    : instantiation.GenericArguments.Select(a => Substitute(a, parentArgs)!).ToList();
+            }
+
+            if (!visited.Add((resolved, typeArgs)))
+                continue;
+
+            foreach (var candidate in resolved.Methods)
+            {
+                if (candidate.Name != method.Name || candidate.MethodSig is null)
+                    continue;
+
+                var candidateSig = typeArgs is null
+                    ? candidate.MethodSig
+                    : Substitute(candidate.MethodSig, typeArgs);
+                if (comparer.Equals(candidateSig, method.MethodSig))
+                    return true;
+            }
+
+            foreach (var baseIface in resolved.Interfaces)
+            {
+                if (baseIface.Interface is not null)
+                    queue.Enqueue((baseIface.Interface, typeArgs));
+            }
         }
 
         return false;
+    }
+
+    private sealed class InterfaceInstantiationComparer : IEqualityComparer<(TypeDef Type, IList<TypeSig>? Arguments)>
+    {
+        public static readonly InterfaceInstantiationComparer Instance = new();
+
+        public bool Equals((TypeDef Type, IList<TypeSig>? Arguments) x, (TypeDef Type, IList<TypeSig>? Arguments) y)
+        {
+            if (!ReferenceEquals(x.Type, y.Type))
+                return false;
+
+            var countX = x.Arguments?.Count ?? 0;
+            var countY = y.Arguments?.Count ?? 0;
+            if (countX != countY)
+                return false;
+
+            var comparer = new SigComparer();
+            for (var i = 0; i < countX; i++)
+            {
+                if (!comparer.Equals(x.Arguments![i], y.Arguments![i]))
+                    return false;
+            }
+
+            return true;
+        }
+
+        public int GetHashCode((TypeDef Type, IList<TypeSig>? Arguments) obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.Type);
+            if (obj.Arguments is not null)
+            {
+                var comparer = new SigComparer();
+                foreach (var arg in obj.Arguments)
+                    hash.Add(comparer.GetHashCode(arg));
+            }
+
+            return hash.ToHashCode();
+        }
     }
 
     private static bool IsMemberProtected(IMemberDef member, ExclusionRules exclusions, ICollection<string> warnings) =>

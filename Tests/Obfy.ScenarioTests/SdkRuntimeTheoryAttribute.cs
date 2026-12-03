@@ -25,8 +25,13 @@ public sealed class SdkRuntimeFactAttribute : FactAttribute
 
 internal static class InstalledRuntimes
 {
+    internal const int ListRuntimesTimeoutMs = 60_000;
+    private const int ListRuntimesMaxAttempts = 2;
+
     private static readonly Lazy<string?> RuntimeList = new(ReadRuntimeList);
     private static readonly Regex DotNetMoniker = new(@"^net(?:coreapp)?(\d+)\.(\d+)$", RegexOptions.CultureInvariant);
+    private static readonly Regex SharedRuntimeVersionDirectory =
+        new(@"^\d+\.\d+\.\d+(?:\.\d+)?(?:[-+].+)?$", RegexOptions.CultureInvariant);
 
     public static string? SkipReason(string targetFramework, bool windowsOnly)
     {
@@ -79,7 +84,10 @@ internal static class InstalledRuntimes
     /// Microsoft.NETCore.App for the version; when it cannot be read at all the answer is yes, so that the test runs
     /// and fails on the broken <c>dotnet</c> instead of every case being skipped.
     /// </summary>
-    public static bool Has(string targetFramework)
+    public static bool Has(string targetFramework) =>
+        Has(targetFramework, static () => RuntimeList.Value);
+
+    internal static bool Has(string targetFramework, Func<string?> readRuntimeList)
     {
         if (targetFramework == $"net{Environment.Version.Major}.0")
             return true;
@@ -96,7 +104,7 @@ internal static class InstalledRuntimes
         if (!match.Success)
             throw new ArgumentException($"Not a target framework moniker: {targetFramework}", nameof(targetFramework));
 
-        var list = RuntimeList.Value;
+        var list = readRuntimeList();
         if (list is null)
             return true;
 
@@ -110,21 +118,72 @@ internal static class InstalledRuntimes
     public static bool IsNetFramework(string targetFramework) =>
         Regex.IsMatch(targetFramework, @"^net4\d+$", RegexOptions.CultureInvariant);
 
-    private static string? ReadRuntimeList()
+    private static string? ReadRuntimeList() =>
+        ReadRuntimeList(
+            static () => ScenarioHarness.RunProcess(
+                "dotnet",
+                "--list-runtimes",
+                Directory.GetCurrentDirectory(),
+                ListRuntimesTimeoutMs),
+            GetDefaultSharedRuntimeDirectory());
+
+    internal static string? ReadRuntimeList(
+        Func<ScenarioHarness.ProcessResult> runListRuntimes,
+        string? sharedDirectory)
     {
+        for (var attempt = 1; attempt <= ListRuntimesMaxAttempts; attempt++)
+        {
+            try
+            {
+                var result = runListRuntimes();
+                if (result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StdOut))
+                    return result.StdOut;
+
+                System.Console.Error.WriteLine(
+                    $"dotnet --list-runtimes attempt {attempt} exited {result.ExitCode}: {result.StdOut}{result.StdErr}");
+            }
+            catch (Exception ex)
+            {
+                System.Console.Error.WriteLine($"dotnet --list-runtimes attempt {attempt} failed: {ex}");
+            }
+        }
+
+        return ReadRuntimeListFromSharedDirectory(sharedDirectory);
+    }
+
+    /// <summary>
+    /// Scans a <c>shared/Microsoft.NETCore.App</c> directory for installed runtime version subdirectories
+    /// and formats them like <c>dotnet --list-runtimes</c> output when the CLI probe fails or times out.
+    /// </summary>
+    internal static string? ReadRuntimeListFromSharedDirectory(string? sharedDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(sharedDirectory) || !Directory.Exists(sharedDirectory))
+            return null;
+
         try
         {
-            var result = ScenarioHarness.RunProcess("dotnet", "--list-runtimes", Directory.GetCurrentDirectory(), 20_000);
-            if (result.ExitCode == 0)
-                return result.StdOut;
+            var entries = new DirectoryInfo(sharedDirectory)
+                .EnumerateDirectories()
+                .Select(dir => dir.Name)
+                .Where(name => SharedRuntimeVersionDirectory.IsMatch(name))
+                .OrderBy(name => name, StringComparer.Ordinal)
+                .Select(name => $"Microsoft.NETCore.App {name}")
+                .ToArray();
 
-            System.Console.Error.WriteLine($"dotnet --list-runtimes exited {result.ExitCode}: {result.StdOut}{result.StdErr}");
+            return entries.Length == 0 ? null : string.Join('\n', entries);
         }
         catch (Exception ex)
         {
-            System.Console.Error.WriteLine($"dotnet --list-runtimes failed: {ex}");
+            System.Console.Error.WriteLine($"Scanning shared runtime directory '{sharedDirectory}' failed: {ex}");
+            return null;
         }
+    }
 
-        return null;
+    private static string? GetDefaultSharedRuntimeDirectory()
+    {
+        var coreLibDirectory = Path.GetDirectoryName(typeof(object).Assembly.Location);
+        return string.IsNullOrEmpty(coreLibDirectory)
+            ? null
+            : Directory.GetParent(coreLibDirectory)?.FullName;
     }
 }

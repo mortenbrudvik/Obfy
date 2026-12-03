@@ -17,6 +17,105 @@ public class SdkRuntimeSkipTests
     }
 
     [Fact]
+    public void TheFrameworkTheTestsRunOn_IsReportedAsInstalled()
+    {
+        InstalledRuntimes.Has($"net{Environment.Version.Major}.0").ShouldBeTrue();
+    }
+
+    [Fact]
+    public void ReadRuntimeListFromSharedDirectory_ParsesVersionDirectories_AndIgnoresOtherEntries()
+    {
+        var sharedDir = NewDirectory("obfy-shared-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(sharedDir, "98.0.5"));
+            Directory.CreateDirectory(Path.Combine(sharedDir, "97.0.0-preview.1.25120.3"));
+            Directory.CreateDirectory(Path.Combine(sharedDir, "not-a-version"));
+            File.WriteAllText(Path.Combine(sharedDir, "96.0.0"), string.Empty);
+
+            var list = InstalledRuntimes.ReadRuntimeListFromSharedDirectory(sharedDir);
+
+            list.ShouldNotBeNull();
+            var lines = list.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            lines.Length.ShouldBe(2);
+            lines[0].ShouldBe("Microsoft.NETCore.App 97.0.0-preview.1.25120.3");
+            lines[1].ShouldBe("Microsoft.NETCore.App 98.0.5");
+
+            InstalledRuntimes.Has("net98.0", () => list).ShouldBeTrue();
+            InstalledRuntimes.Has("net97.0", () => list).ShouldBeTrue();
+            InstalledRuntimes.Has("net96.0", () => list).ShouldBeFalse();
+            InstalledRuntimes.Has("net95.0", () => list).ShouldBeFalse();
+        }
+        finally
+        {
+            ScenarioHarness.TryDelete(sharedDir);
+        }
+    }
+
+    [Fact]
+    public void ReadRuntimeListFromSharedDirectory_ReturnsNull_WhenDirectoryIsMissingOrHasNoVersions()
+    {
+        InstalledRuntimes.ReadRuntimeListFromSharedDirectory(null).ShouldBeNull();
+        InstalledRuntimes.ReadRuntimeListFromSharedDirectory(
+            Path.Combine(Path.GetTempPath(), "obfy-missing-" + Guid.NewGuid().ToString("N"))).ShouldBeNull();
+
+        var emptyDir = NewDirectory("obfy-shared-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(emptyDir, "not-a-version"));
+            InstalledRuntimes.ReadRuntimeListFromSharedDirectory(emptyDir).ShouldBeNull();
+        }
+        finally
+        {
+            ScenarioHarness.TryDelete(emptyDir);
+        }
+    }
+
+    [Fact]
+    public void ReadRuntimeList_RetriesOnceAndFallsBackToSharedDirectory()
+    {
+        InstalledRuntimes.ListRuntimesTimeoutMs.ShouldBe(60_000);
+
+        var attempts = 0;
+        var retried = InstalledRuntimes.ReadRuntimeList(() =>
+        {
+            attempts++;
+            return attempts == 1
+                ? throw new TimeoutException("simulated timeout")
+                : new ScenarioHarness.ProcessResult(0, "Microsoft.NETCore.App 98.0.5\n", string.Empty);
+        }, sharedDirectory: null);
+
+        attempts.ShouldBe(2);
+        retried.ShouldBe("Microsoft.NETCore.App 98.0.5\n");
+
+        var sharedDir = NewDirectory("obfy-shared-");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(sharedDir, "99.0.1"));
+
+            var fallbackAttempts = 0;
+            var fallback = InstalledRuntimes.ReadRuntimeList(() =>
+            {
+                fallbackAttempts++;
+                return new ScenarioHarness.ProcessResult(1, string.Empty, "boom");
+            }, sharedDir);
+
+            fallbackAttempts.ShouldBe(2);
+            fallback.ShouldBe("Microsoft.NETCore.App 99.0.1");
+
+            var failing = InstalledRuntimes.ReadRuntimeList(
+                () => throw new TimeoutException("still timed out"),
+                Path.Combine(Path.GetTempPath(), "obfy-missing-" + Guid.NewGuid().ToString("N")));
+
+            failing.ShouldBeNull();
+        }
+        finally
+        {
+            ScenarioHarness.TryDelete(sharedDir);
+        }
+    }
+
+    [Fact]
     public void ANetFrameworkTarget_WithoutReferenceAssemblies_IsSkippedWithTheReason()
     {
         var empty = NewDirectory();
@@ -49,9 +148,9 @@ public class SdkRuntimeSkipTests
         }
     }
 
-    private static string NewDirectory()
+    private static string NewDirectory(string prefix = "obfy-nuget-")
     {
-        var path = Path.Combine(Path.GetTempPath(), "obfy-nuget-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(Path.GetTempPath(), prefix + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(path);
         return path;
     }

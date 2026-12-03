@@ -3,7 +3,7 @@ import { content, type OptionContent } from "../../content/content";
 import Field from "../../components/Field";
 import Select from "../../components/Select";
 import Slider from "../../components/Slider";
-import { usePendingEdit, type FlushResult } from "../../hooks/pendingEdits";
+import { createCommitGuard, usePendingEdit, type FlushResult } from "../../hooks/pendingEdits";
 import { useDraft, type Committed } from "../../hooks/useDraft";
 import { strings } from "../../strings";
 import type { SettingsChoices, SettingsPatch } from "../../types/domain";
@@ -267,12 +267,14 @@ interface TextOptionProps {
 /** A text box that follows the host's value and sends what was typed when it is left, or on Enter. */
 function TextOption({ option, value, error, disabled, onCommit, onBrowse }: TextOptionProps) {
   const [text, setText, send] = useDraft(value);
-  // Committed on leaving the box or on Enter. A shortcut that acts first (run, save) flushes it through here.
+  const [guard] = useState(() => createCommitGuard<string>());
+  const isDirty = () => !disabled && text !== value;
+  // Committed on leaving the box or on Enter. A shortcut that acts first (run, save, navigate) flushes it through here.
   const commit = async (): Promise<FlushResult> => {
-    if (disabled || text === value) return "idle";
-    return (await send(text, onCommit)) === false ? "failed" : "sent";
+    if (!isDirty()) return "idle";
+    return guard(text, async () => ((await send(text, onCommit)) === false ? "failed" : "sent"));
   };
-  usePendingEdit(commit);
+  usePendingEdit(commit, isDirty);
   return (
     <div className="opt">
       <Field label={option.label} help={option.help} error={error} required={option.required}>
@@ -316,11 +318,13 @@ interface ListOptionProps {
 export function ListOption({ option, value, error, disabled, onCommit }: ListOptionProps) {
   const joined = value.join("\n");
   const [text, setText, send] = useDraft(joined);
+  const [guard] = useState(() => createCommitGuard<string>());
+  const isDirty = () => !disabled && text !== joined;
   const commit = async (): Promise<FlushResult> => {
-    if (disabled || text === joined) return "idle";
-    return (await send(text, (typed) => onCommit(typed.split(/\r?\n/)))) === false ? "failed" : "sent";
+    if (!isDirty()) return "idle";
+    return guard(text, async () => ((await send(text, (typed) => onCommit(typed.split(/\r?\n/)))) === false ? "failed" : "sent"));
   };
-  usePendingEdit(commit);
+  usePendingEdit(commit, isDirty);
   return (
     <div className="opt">
       <Field label={option.label} help={option.help} error={error}>

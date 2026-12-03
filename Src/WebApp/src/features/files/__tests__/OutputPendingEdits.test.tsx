@@ -145,4 +145,62 @@ describe("a shortcut pressed while the output boxes still hold text", () => {
 
     await waitFor(() => expect(order).toEqual(["run.start"]));
   });
+
+  it("guardsObfuscateDoubleClick_soSlowOutputSetAndRunStartOnlyRunOnce", async () => {
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const order = host({
+      "output.set": async () => {
+        await answered;
+        return withFile({ revision: 3, outputFolder: "D:/protected" });
+      },
+      "run.start": () => ({ ...readyRun, status: "Running" }),
+    });
+    await renderFiles();
+    fireEvent.change(screen.getByLabelText("Output folder"), { target: { value: "D:/protected" } });
+
+    const runButton = screen.getByTestId("run-button");
+    fireEvent.click(runButton);
+    fireEvent.click(runButton);
+
+    await waitFor(() => expect(calls("output", "set")).toHaveLength(1));
+    await later();
+    expect(calls("output", "set")).toHaveLength(1);
+
+    release();
+
+    await waitFor(() => expect(order).toEqual(["output.set", "run.start"]));
+    await later();
+    expect(calls("output", "set")).toHaveLength(1);
+    expect(calls("run", "start")).toHaveLength(1);
+  });
+
+  it("deduplicatesOutputBlurFollowedImmediatelyBySidebarNavigation", async () => {
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const onNavigate = vi.fn();
+    host({
+      "output.set": async () => {
+        await answered;
+        return withFile({ revision: 3, outputFolder: "D:/protected" });
+      },
+    });
+    render(
+      <Shell screen="files" onNavigate={onNavigate}>
+        <FilesPage />
+      </Shell>,
+    );
+    const box = await screen.findByLabelText("Output folder");
+    fireEvent.change(box, { target: { value: "D:/protected" } });
+
+    fireEvent.blur(box);
+    fireEvent.click(screen.getByTestId("nav-protection"));
+
+    await waitFor(() => expect(calls("output", "set")).toHaveLength(1));
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    release();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledExactlyOnceWith("protection"));
+    expect(calls("output", "set")).toHaveLength(1);
+  });
 });

@@ -1,4 +1,7 @@
+using System.IO;
+using System.Reflection;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Obfy.App;
 using Obfy.App.Features.Files;
@@ -8,6 +11,7 @@ using Obfy.App.Features.Results;
 using Obfy.App.Features.Settings;
 using Obfy.App.Models;
 using Obfy.Common;
+using Obfy.Core.Models;
 using Obfy.Interop;
 using Obfy.WebView;
 using Shouldly;
@@ -191,7 +195,7 @@ public class RequestJsonContractTests
             FileStatus.Skipped, "no output", "C:\\o\\a.dll", null);
         var snapshot = new InputSnapshot(
             4, [row], true, "C:\\o", "hint", "merge hint", "gone", true, "map.json", "C:\\o\\map.json",
-            [new InputNotice(NoticeLevel.Warning, "Title", "Message")]);
+            [new InputNotice(NoticeLevel.Warning, "Title", "Message", "config.unknownKeys")]);
 
         var json = Json(snapshot);
 
@@ -203,8 +207,9 @@ public class RequestJsonContractTests
         ShouldBeString(file.GetProperty("kind"), "Project");
         ShouldBeString(file.GetProperty("status"), "Skipped");
         var notice = json.GetProperty("notices")[0];
-        ShouldHaveKeys(notice, "level", "title", "message");
+        ShouldHaveKeys(notice, "level", "title", "message", "code");
         ShouldBeString(notice.GetProperty("level"), "Warning");
+        ShouldBeString(notice.GetProperty("code"), "config.unknownKeys");
     }
 
     [Fact]
@@ -372,5 +377,210 @@ public class RequestJsonContractTests
 
         ShouldBeString(envelope.GetProperty("eventName"), "app.revealed");
         ShouldHaveKeys(envelope.GetProperty("data"), "ready");
+    }
+
+    // ---- Cross-language contract against Src/WebApp/src/types/domain.ts & interop/api.ts ------------------------
+
+    [Fact]
+    public void DomainTypeScriptInterfaces_MatchSerializedCSharpSnapshots()
+    {
+        var domainPath = Path.Combine(FindRepoRoot(), "Src", "WebApp", "src", "types", "domain.ts");
+        File.Exists(domainPath).ShouldBeTrue($"Expected {domainPath}");
+        var interfaces = ParseTypeScriptInterfaces(File.ReadAllText(domainPath));
+
+        var dtoSamples = new (string TsName, object Instance)[]
+        {
+            ("AppInfo", new AppInfo("1.2.3")),
+            ("RunSnapshot", new RunSnapshot(
+                1, true, null, RunMode.Single, "m", "h", 0, true, null, 0, 1, 0, RunStatus.Idle, "ok")),
+            ("FileRow", new FileRow(
+                "id1", "a.dll", "C:\\a.dll", FileOrigin.Added, FileKind.Assembly, 10, "10 B", true,
+                FileStatus.Pending, null, null, null)),
+            ("InputNotice", new InputNotice(NoticeLevel.Warning, "Title", "Message", "config.unknownKeys")),
+            ("InputSnapshot", new InputSnapshot(
+                1, [], false, "", "", "", null, false, "", null, [])),
+            ("TechniqueState", new TechniqueState(
+                "stringEncryption", true, true, null, false, new Dictionary<string, object?>())),
+            ("ValidationError", new ValidationError("watermark.id", "required")),
+            ("NameLists", new NameLists([], [], [])),
+            ("SettingsChoices", new SettingsChoices([], [], [], [], [], [])),
+            ("SettingsSnapshot", new SettingsSnapshot(
+                1, "Standard", "summary", [], [], null, false, "Default",
+                new NameLists([], [], []), new NameLists([], [], []),
+                new SettingsChoices([], [], [], [], [], []), false)),
+            ("StatisticChip", new StatisticChip("Types", 3)),
+            ("StatisticGroup", new StatisticGroup("Renamed", [])),
+            ("ResultsSnapshot", new ResultsSnapshot(
+                1, ResultsState.NotRun, [], 0, 0, false, false, [], null, null, 0)),
+            ("SymbolNode", new SymbolNode("n1", "Foo", "a", SymbolKind.Type, false, 0, false)),
+            ("SymbolsPage", new SymbolsPage(1, null, 0, 0, [], 0, true, false)),
+            ("ExportResult", new ExportResult(true, "C:\\out.json")),
+            ("LogLine", new LogLine(1, "00:00:00.000", Obfy.App.Models.LogLevel.Info, "line")),
+            ("LogAppended", new LogAppended(1, [])),
+            ("LogSnapshot", new LogSnapshot(1, [])),
+            ("PreviewResult", new PreviewResult("C:\\a.dll", "class A {}", null)),
+        };
+
+        foreach (var (tsName, instance) in dtoSamples)
+        {
+            interfaces.ShouldContainKey(tsName, $"Missing interface {tsName} in domain.ts");
+            var serializedKeys = Keys(Json(instance));
+            interfaces[tsName].ShouldBe(
+                serializedKeys,
+                ignoreOrder: true,
+                $"Property mismatch between C# {instance.GetType().Name} and TS {tsName}");
+        }
+    }
+
+    [Fact]
+    public void DomainTypeScriptEnums_MatchCSharpEnumNames()
+    {
+        var domainPath = Path.Combine(FindRepoRoot(), "Src", "WebApp", "src", "types", "domain.ts");
+        var unions = ParseTypeScriptStringUnions(File.ReadAllText(domainPath));
+
+        var enumMappings = new (string TsName, Type EnumType)[]
+        {
+            ("RunMode", typeof(RunMode)),
+            ("RunStatus", typeof(RunStatus)),
+            ("FileStatus", typeof(FileStatus)),
+            ("FileKind", typeof(FileKind)),
+            ("FileOrigin", typeof(FileOrigin)),
+            ("NoticeLevel", typeof(NoticeLevel)),
+            ("ResultsState", typeof(ResultsState)),
+            ("SymbolKind", typeof(SymbolKind)),
+            ("LogLevel", typeof(Obfy.App.Models.LogLevel)),
+            ("ProtectionLevel", typeof(ObfuscationLevel)),
+            ("RuntimeProfileName", typeof(RuntimeProfile)),
+        };
+
+        foreach (var (tsName, enumType) in enumMappings)
+        {
+            unions.ShouldContainKey(tsName, $"Missing union type {tsName} in domain.ts");
+            unions[tsName].ShouldBe(
+                Enum.GetNames(enumType),
+                ignoreOrder: true,
+                $"Enum mismatch between C# {enumType.Name} and TS {tsName}");
+        }
+    }
+
+    [Fact]
+    public void FrontendInteropConstants_MatchIpcNamesEventsAndHostObjectName()
+    {
+        var root = FindRepoRoot();
+        var apiTs = File.ReadAllText(Path.Combine(root, "Src", "WebApp", "src", "interop", "api.ts"));
+        var clientTs = StripTypeScriptComments(
+            File.ReadAllText(Path.Combine(root, "Src", "WebApp", "src", "interop", "WebViewApiClient.ts")));
+
+        var ipcEvents = typeof(IpcNames.Events)
+            .GetFields(BindingFlags.Public | BindingFlags.Static)
+            .Where(f => f is { IsLiteral: true, IsInitOnly: false } && f.FieldType == typeof(string))
+            .Select(f => (string)f.GetRawConstantValue()!)
+            .ToArray();
+
+        var tsEvents = ParseTypeScriptEvents(apiTs);
+
+        tsEvents.ShouldBe(ipcEvents, ignoreOrder: true);
+        clientTs.ShouldContain($"hostObjects?.{IpcNames.HostObjectName}");
+    }
+
+    [Fact]
+    public void TypeScriptContractParsers_StripCommentsAcceptReadonly_AndRejectMalformedUnions()
+    {
+        var interfaces = ParseTypeScriptInterfaces("""
+            export interface Sample {
+              readonly id: string;
+              readonly note?: string | null;
+              count: number;
+            }
+            """);
+        interfaces["Sample"].ShouldBe(["id", "note", "count"]);
+
+        var events = ParseTypeScriptEvents("""
+            // export const events = { stale: "stale.event" };
+            export const events = {
+              // commented: "commented.event",
+              alpha: "alpha.changed",
+              /* ignored: "ignored.event", */
+              beta: "beta.changed",
+            } as const;
+            """);
+        events.ShouldBe(["alpha.changed", "beta.changed"]);
+
+        Should.Throw<ShouldAssertException>(() =>
+            ParseTypeScriptStringUnions("""export type Broken = "A" | number;"""));
+    }
+
+    private static string StripTypeScriptComments(string source)
+    {
+        var noBlock = Regex.Replace(source, @"/\*[\s\S]*?\*/", string.Empty);
+        return Regex.Replace(noBlock, @"//[^\r\n]*", string.Empty);
+    }
+
+    private static string[] ParseTypeScriptEvents(string source)
+    {
+        var clean = StripTypeScriptComments(source);
+        var eventsBlock = Regex.Match(clean, @"export\s+const\s+events\s*=\s*\{(?<body>[^}]+)\}", RegexOptions.Singleline);
+        eventsBlock.Success.ShouldBeTrue("Expected export const events in api.ts");
+        return Regex.Matches(eventsBlock.Groups["body"].Value, @":\s*""([^""]+)""")
+            .Select(m => m.Groups[1].Value)
+            .ToArray();
+    }
+
+    private static Dictionary<string, string[]> ParseTypeScriptInterfaces(string source)
+    {
+        var clean = StripTypeScriptComments(source);
+        var result = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (Match match in Regex.Matches(clean, @"export\s+interface\s+(?<name>\w+)\s*\{(?<body>[^}]*)\}"))
+        {
+            var props = new List<string>();
+            foreach (var rawLine in match.Groups["body"].Value.Split(['\r', '\n', ';'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                var propMatch = Regex.Match(rawLine, @"^\s*(?:readonly\s+)?(?<prop>\w+)\??\s*:");
+                if (propMatch.Success)
+                    props.Add(propMatch.Groups["prop"].Value);
+            }
+            result[match.Groups["name"].Value] = [.. props];
+        }
+        return result;
+    }
+
+    private static Dictionary<string, string[]> ParseTypeScriptStringUnions(string source)
+    {
+        var clean = StripTypeScriptComments(source);
+        var result = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        foreach (Match match in Regex.Matches(clean, @"export\s+type\s+(?<name>\w+)\s*=\s*(?<rhs>[^;]+);"))
+        {
+            var rawRhs = match.Groups["rhs"].Value.Trim();
+            if (!rawRhs.Contains('"') && !rawRhs.Contains('\''))
+                continue;
+
+            var normalizedRhs = rawRhs.StartsWith('|') ? rawRhs[1..].TrimStart() : rawRhs;
+            var tokens = normalizedRhs.Split('|', StringSplitOptions.TrimEntries);
+            var members = new List<string>(tokens.Length);
+            foreach (var token in tokens)
+            {
+                var literal = Regex.Match(token, @"^""([^""]+)""$");
+                literal.Success.ShouldBeTrue(
+                    $"Expected string literal union member in '{match.Groups["name"].Value}', found '{token}'.");
+                members.Add(literal.Groups[1].Value);
+            }
+            if (members.Count > 0)
+                result[match.Groups["name"].Value] = [.. members];
+        }
+        return result;
+    }
+
+    private static string FindRepoRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory != null)
+        {
+            if (File.Exists(Path.Combine(directory.FullName, "Obfy.sln")))
+                return directory.FullName;
+
+            directory = directory.Parent;
+        }
+
+        throw new InvalidOperationException($"Could not locate Obfy.sln from {AppContext.BaseDirectory}");
     }
 }

@@ -397,7 +397,7 @@ public sealed class InputSession : IDisposable
             "not a file type Obfy can protect. Add .dll, .exe, .cs, .sln, .slnx, .csproj, .vbproj or .fsproj files.");
         AddSkipNotice(notices, NoticeLevel.Warning, "Files not found", missing, "not found, or not a file.");
         AddSkipNotice(notices, NoticeLevel.Warning, "Not an Obfy configuration", notConfigurations,
-            "holds no Obfy settings, so it was not loaded.");
+            "holds no Obfy settings, so it was not loaded.", ConfigFile.NotConfigurationNoticeCode);
 
         return new PreparedPaths(incoming, notices, configs, unsupported.Count, missing.Count, notConfigurations.Count);
     }
@@ -503,10 +503,11 @@ public sealed class InputSession : IDisposable
         return result;
     }
 
-    private static void AddSkipNotice(List<InputNotice> notices, NoticeLevel level, string title, List<string> names, string reason)
+    private static void AddSkipNotice(
+        List<InputNotice> notices, NoticeLevel level, string title, List<string> names, string reason, string? code = null)
     {
         if (names.Count > 0)
-            notices.Add(new InputNotice(level, title, $"{Summarize(names)}: {reason}"));
+            notices.Add(new InputNotice(level, title, $"{Summarize(names)}: {reason}", code));
     }
 
     /// <summary>The first few names, then how many more: a drop of fifty files is one short line.</summary>
@@ -1193,15 +1194,16 @@ public sealed class InputSession : IDisposable
     }
 
     /// <summary>
-    /// Replaces any notice whose title or message starts with <paramref name="prefix"/>, or clears matching notices
-    /// when <paramref name="message"/> is <c>null</c> or empty. Unrelated notices are preserved.
+    /// Replaces any notice matching <paramref name="code"/> or whose title or message starts with <paramref name="prefix"/>,
+    /// or clears matching notices when <paramref name="message"/> is <c>null</c> or empty. Unrelated notices are preserved.
     /// </summary>
     public void ReplaceNoticeWithPrefix(
         string prefix,
         NoticeLevel level,
         string title,
         string? message,
-        bool publish = true)
+        bool publish = true,
+        string? code = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(prefix);
 
@@ -1209,12 +1211,13 @@ public sealed class InputSession : IDisposable
         lock (_gate)
         {
             var filtered = _notices
-                .Where(n => !n.Message.StartsWith(prefix, StringComparison.Ordinal)
-                    && !n.Title.StartsWith(prefix, StringComparison.Ordinal))
+                .Where(n => !((!string.IsNullOrEmpty(code) && string.Equals(n.Code, code, StringComparison.Ordinal))
+                    || n.Message.StartsWith(prefix, StringComparison.Ordinal)
+                    || n.Title.StartsWith(prefix, StringComparison.Ordinal)))
                 .ToList();
             var hadMatch = filtered.Count != _notices.Count;
             if (!string.IsNullOrEmpty(message))
-                filtered.Add(new InputNotice(level, title, message));
+                filtered.Add(new InputNotice(level, title, message, code));
 
             changed = hadMatch || !string.IsNullOrEmpty(message);
             if (!changed)

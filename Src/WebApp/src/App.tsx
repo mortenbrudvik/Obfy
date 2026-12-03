@@ -7,6 +7,7 @@ import ProtectionPage from "./features/protection/ProtectionPage";
 import ResultsPage from "./features/results/ResultsPage";
 import Shell from "./features/shell/Shell";
 import type { Screen } from "./features/shell/Sidebar";
+import { AppStateProvider } from "./state/AppStateProvider";
 
 /** The shell hosting the current screen. The in-app Guide (a quick-start) opens at its first topic from the sidebar and F1. */
 export default function App() {
@@ -21,19 +22,21 @@ export default function App() {
 
   return (
     <ErrorBoundary screen="root">
-      <Shell screen={screen} onNavigate={navigate}>
-        {({ onOpenConfig, notices }) =>
-          screen === "files" ? (
-            <FilesPage onOpenConfig={onOpenConfig} />
-          ) : screen === "protection" ? (
-            <ProtectionPage onOpenConfig={onOpenConfig} notices={notices} />
-          ) : screen === "results" ? (
-            <ResultsPage />
-          ) : (
-            <GuidePage topic={guideTopic} onTopicChange={setGuideTopic} />
-          )
-        }
-      </Shell>
+      <AppStateProvider>
+        <Shell screen={screen} onNavigate={navigate}>
+          {({ onOpenConfig, notices }) =>
+            screen === "files" ? (
+              <FilesPage onOpenConfig={onOpenConfig} />
+            ) : screen === "protection" ? (
+              <ProtectionPage onOpenConfig={onOpenConfig} notices={notices} />
+            ) : screen === "results" ? (
+              <ResultsPage />
+            ) : (
+              <GuidePage topic={guideTopic} onTopicChange={setGuideTopic} />
+            )
+          }
+        </Shell>
+      </AppStateProvider>
     </ErrorBoundary>
   );
 }

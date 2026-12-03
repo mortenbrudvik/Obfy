@@ -11,8 +11,9 @@ import type {
 } from "../types/domain";
 import { apiClient } from "./WebViewApiClient";
 
-/** The events the host pushes, each carrying its service's snapshot (Obfy.App/AppEvents.cs). */
+/** The events the host pushes (Obfy.App/AppEvents.cs, Obfy.Interop/IpcNames.cs). */
 export const events = {
+  appRevealed: "app.revealed",
   settingsChanged: "settings.changed",
   filesChanged: "files.changed",
   logAppended: "log.appended",

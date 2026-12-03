@@ -203,6 +203,7 @@ export const strings = {
       empty: "Nothing has been logged yet.",
       noProblems: "No warnings or errors.",
       newRun: "Start of a new run",
+      loadFailed: "Could not read the log",
       copyFailed: "Could not copy the log",
       clearFailed: "Could not clear the log",
       trimmed: (kept: number, dropped: number) =>

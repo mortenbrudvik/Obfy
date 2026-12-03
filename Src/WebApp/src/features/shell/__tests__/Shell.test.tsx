@@ -1,8 +1,9 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../../../interop/WebViewApiClient", () => ({ apiClient: { call: vi.fn(), on: vi.fn(() => vi.fn()) } }));
 
+import { usePendingEdit } from "../../../hooks/pendingEdits";
 import { apiClient } from "../../../interop/WebViewApiClient";
 import { mockBridge } from "../../../test/bridge";
 import { emptyFiles, idleRun, notRunResults, readyRun, standardSettings } from "../../../test/snapshots";
@@ -227,5 +228,210 @@ describe("Shell", () => {
     const files = [new File(["x"], "a.dll")];
     fireEvent.drop(shell, filesDrag(files));
     expect(post).toHaveBeenCalledExactlyOnceWith("files.dropped", files);
+  });
+
+  it("navigatesToLatestTargetB_whenUserClicksAAndThenBWhileFlushIsInFlight", async () => {
+    let releaseFlush!: (result: "sent") => void;
+    const flush = vi.fn(
+      () =>
+        new Promise<"sent">((resolve) => {
+          releaseFlush = resolve;
+        }),
+    );
+    function DirtyChild() {
+      usePendingEdit(flush, () => true);
+      return <div>dirty</div>;
+    }
+
+    const onNavigate = vi.fn();
+    startHost(readyRun);
+    render(
+      <Shell screen="files" onNavigate={onNavigate}>
+        <DirtyChild />
+      </Shell>,
+    );
+    await screen.findByText("dirty");
+
+    fireEvent.click(screen.getByTestId("nav-protection"));
+    fireEvent.click(screen.getByTestId("nav-guide"));
+    expect(flush).toHaveBeenCalledTimes(1);
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    await act(async () => {
+      releaseFlush("sent");
+    });
+
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledExactlyOnceWith("guide"));
+  });
+
+  it("doesNotYankUserBackToA_whenRunCompletedNavigatesToResultsMidFlush", async () => {
+    let releaseFlush!: (result: "sent") => void;
+    const flush = vi.fn(
+      () =>
+        new Promise<"sent">((resolve) => {
+          releaseFlush = resolve;
+        }),
+    );
+    function DirtyChild() {
+      usePendingEdit(flush, () => true);
+      return <div>dirty</div>;
+    }
+
+    const onNavigate = vi.fn();
+    const host = startHost(readyRun);
+    render(
+      <Shell screen="files" onNavigate={onNavigate}>
+        <DirtyChild />
+      </Shell>,
+    );
+    await screen.findByText("dirty");
+
+    fireEvent.click(screen.getByTestId("nav-protection"));
+    expect(flush).toHaveBeenCalledTimes(1);
+
+    const done: RunSnapshot = { ...readyRun, revision: 12, status: "Done", failed: 0, progress: 100 };
+    act(() => {
+      host.push("run.changed", done);
+      host.push("run.completed", done);
+    });
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("results");
+
+    await act(async () => {
+      releaseFlush("sent");
+    });
+
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("results");
+  });
+
+  it("supersedesInFlightFlush_onImmediateNavigationAndUnmount", async () => {
+    let releaseFlush!: (result: "sent") => void;
+    let dirty = true;
+    const flush = vi.fn(
+      () =>
+        new Promise<"sent">((resolve) => {
+          releaseFlush = resolve;
+        }),
+    );
+    function DirtyChild() {
+      usePendingEdit(flush, () => dirty);
+      return <div>dirty</div>;
+    }
+
+    const onNavigate = vi.fn();
+    startHost(readyRun);
+    const { unmount } = render(
+      <Shell screen="files" onNavigate={onNavigate}>
+        <DirtyChild />
+      </Shell>,
+    );
+    await screen.findByText("dirty");
+
+    fireEvent.click(screen.getByTestId("nav-protection"));
+    expect(flush).toHaveBeenCalledTimes(1);
+
+    // Edit becomes clean mid-flush; clicking guide navigates immediately and supersedes stale flush target "protection".
+    dirty = false;
+    fireEvent.click(screen.getByTestId("nav-guide"));
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("guide");
+
+    await act(async () => {
+      releaseFlush("sent");
+    });
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("guide");
+
+    // Unmounting mid-flush also suppresses post-await navigation.
+    onNavigate.mockClear();
+    dirty = true;
+    let releaseSecond!: (result: "sent") => void;
+    flush.mockImplementationOnce(
+      () =>
+        new Promise<"sent">((resolve) => {
+          releaseSecond = resolve;
+        }),
+    );
+    fireEvent.click(screen.getByTestId("nav-protection"));
+    unmount();
+    await act(async () => {
+      releaseSecond("sent");
+    });
+    expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("handlesRejectedFlushHandlerCleanly_withoutUnhandledRejection_onNavigateAndStart", async () => {
+    const flush = vi.fn(async () => {
+      throw new Error("flush rejected");
+    });
+    function DirtyChild() {
+      usePendingEdit(flush, () => true);
+      return <div>dirty</div>;
+    }
+
+    const onNavigate = vi.fn();
+    startHost(readyRun, { "run.start": () => ({ ...readyRun, status: "Running" }) });
+    render(
+      <Shell screen="files" onNavigate={onNavigate}>
+        <DirtyChild />
+      </Shell>,
+    );
+    await screen.findByText("dirty");
+
+    fireEvent.click(screen.getByTestId("nav-protection"));
+    await waitFor(() => expect(flush).toHaveBeenCalledTimes(1));
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByTestId("run-button"));
+    await waitFor(() => expect(flush).toHaveBeenCalledTimes(2));
+    expect(calls("run", "start")).toHaveLength(0);
+  });
+
+  it("refreshesLogOnErrorBoundaryRetry_andSkipsFocusIfScreenSwitchedMidRetry", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    let releaseLog!: (value: { revision: number; lines: never[] }) => void;
+    let logCalls = 0;
+    startHost(readyRun, {
+      "log.get": () => {
+        logCalls += 1;
+        if (logCalls === 1) return { revision: 1, lines: [] };
+        return new Promise<{ revision: number; lines: never[] }>((resolve) => {
+          releaseLog = resolve;
+        });
+      },
+    });
+
+    function CrashOnResults({ screen }: { screen: "results" | "files" }) {
+      if (screen === "results") throw new Error("boom");
+      return <button type="button">Files ready</button>;
+    }
+
+    try {
+      const { rerender } = render(
+        <Shell screen="results" onNavigate={vi.fn()}>
+          <CrashOnResults screen="results" />
+        </Shell>,
+      );
+
+      const retryButton = await screen.findByRole("button", { name: "Try again" });
+      fireEvent.click(retryButton);
+      await waitFor(() => expect(calls("log", "get")).toHaveLength(2));
+
+      // User switches to another screen and focuses a control there before retry finishes.
+      rerender(
+        <Shell screen="files" onNavigate={vi.fn()}>
+          <CrashOnResults screen="files" />
+        </Shell>,
+      );
+      const filesBtn = await screen.findByRole("button", { name: "Files ready" });
+      filesBtn.focus();
+      expect(document.activeElement).toBe(filesBtn);
+
+      await act(async () => {
+        releaseLog({ revision: 2, lines: [] });
+      });
+
+      // Focus must remain on the new screen's control instead of being stolen by <main>.
+      expect(document.activeElement).toBe(filesBtn);
+    } finally {
+      consoleSpy.mockRestore();
+    }
   });
 });

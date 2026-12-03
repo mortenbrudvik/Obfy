@@ -203,16 +203,18 @@ describe("a screen that cannot draw what the host sent", () => {
 
   it("clearsTheError_whenTheUserOpensAnotherScreenAndComesBack", async () => {
     const host = { settings: undrawable as unknown };
-    hostWithSettings(host);
+    const bridge = hostWithSettings(host);
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: /^Protection/ }));
     await screen.findByText("The Protection screen could not be shown");
 
     fireEvent.click(screen.getByRole("button", { name: "Files" }));
-    expect(screen.getByRole("heading", { name: "Files" })).toBeTruthy();
+    // Shared state avoids the loading-skeleton flicker when returning to Files; EmptyState renders immediately.
+    expect(screen.getByRole("heading", { name: "What do you want to protect?" })).toBeTruthy();
     expect(screen.queryByText("The Protection screen could not be shown")).toBeNull();
 
     host.settings = standardSettings;
+    bridge.push("settings.changed", standardSettings);
     fireEvent.click(screen.getByRole("button", { name: /^Protection/ }));
 
     expect(await screen.findByRole("heading", { name: "Protection" })).toBeTruthy();

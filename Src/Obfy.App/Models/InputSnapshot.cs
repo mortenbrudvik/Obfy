@@ -69,7 +69,7 @@ public record FileRow(
     string? Error);
 
 /// <summary>A message about the last thing done to the list (a skipped file, a refused solution). Replaced by the next change.</summary>
-public record InputNotice(NoticeLevel Level, string Title, string Message);
+public record InputNotice(NoticeLevel Level, string Title, string Message, string? Code = null);
 
 /// <summary>
 /// Everything the page needs to draw the file list and the output row without knowing the rules. Serialized by

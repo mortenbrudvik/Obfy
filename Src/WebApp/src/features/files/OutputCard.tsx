@@ -1,7 +1,7 @@
-import type { KeyboardEvent } from "react";
+import { useState, type KeyboardEvent } from "react";
 import Field from "../../components/Field";
 import Toggle from "../../components/Toggle";
-import { usePendingEdit, type FlushResult } from "../../hooks/pendingEdits";
+import { createCommitGuard, usePendingEdit, type FlushResult } from "../../hooks/pendingEdits";
 import { useDraft } from "../../hooks/useDraft";
 import { strings } from "../../strings";
 import type { InputSnapshot } from "../../types/domain";
@@ -22,20 +22,26 @@ interface OutputCardProps {
 export default function OutputCard({ input, locked, onSetOutput, onPickFolder, onPickSymbolMap, onSetSymbolMap }: OutputCardProps) {
   const [folder, setFolder, sendFolder] = useDraft(input.outputFolder);
   const [mapPath, setMapPath, sendMapPath] = useDraft(input.symbolMapPath);
+  const [guardFolder] = useState(() => createCommitGuard<string>());
+  const [guardMapPath] = useState(() => createCommitGuard<string>());
 
-  // A box is committed when it is left or on Enter. A shortcut that acts first (run, save) flushes it through here,
-  // so the run never starts with the folder that was there before the typing. While a run goes the boxes are locked
+  // A box is committed when it is left or on Enter. A shortcut that acts first (run, save, navigate) flushes it through
+  // here, so the run never starts with the folder that was there before the typing. While a run goes the boxes are locked
   // and there is nothing to send, and a symbol-map path left in a box that is no longer shown is not sent.
+  const folderDirty = () => !locked && folder !== input.outputFolder;
+  const mapPathDirty = () => !locked && input.writeSymbolMap && mapPath !== input.symbolMapPath;
   const commitFolder = async (): Promise<FlushResult> => {
-    if (locked || folder === input.outputFolder) return "idle";
-    return (await sendFolder(folder, onSetOutput)) === false ? "failed" : "sent";
+    if (!folderDirty()) return "idle";
+    return guardFolder(folder, async () => ((await sendFolder(folder, onSetOutput)) === false ? "failed" : "sent"));
   };
   const commitMapPath = async (): Promise<FlushResult> => {
-    if (locked || !input.writeSymbolMap || mapPath === input.symbolMapPath) return "idle";
-    return (await sendMapPath(mapPath, (path) => onSetSymbolMap({ path }))) === false ? "failed" : "sent";
+    if (!mapPathDirty()) return "idle";
+    return guardMapPath(mapPath, async () =>
+      (await sendMapPath(mapPath, (path) => onSetSymbolMap({ path }))) === false ? "failed" : "sent",
+    );
   };
-  usePendingEdit(commitFolder);
-  usePendingEdit(commitMapPath);
+  usePendingEdit(commitFolder, folderDirty);
+  usePendingEdit(commitMapPath, mapPathDirty);
   const onEnter = (commit: () => Promise<FlushResult>) => (event: KeyboardEvent) => {
     if (event.key === "Enter") void commit();
   };

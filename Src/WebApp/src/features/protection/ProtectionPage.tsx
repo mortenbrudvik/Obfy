@@ -4,10 +4,9 @@ import { noticeTone } from "../../components/noticeTone";
 import Select from "../../components/Select";
 import { content, SCOPE_ID } from "../../content/content";
 import { useOnlineGuide } from "../../hooks/useOnlineGuide";
-import { usePushedState } from "../../hooks/usePushedState";
-import { events } from "../../interop/api";
+import { useRun } from "../../hooks/useRun";
 import { strings } from "../../strings";
-import type { InputNotice, RunSnapshot, SettingsPatch } from "../../types/domain";
+import type { InputNotice, SettingsPatch } from "../../types/domain";
 import LevelCards from "./LevelCards";
 import { switchPatch } from "./patches";
 import ScopeDetail from "./ScopeDetail";
@@ -28,7 +27,7 @@ interface ProtectionPageProps {
 /** The Protection screen: the level, the target runtime, and every technique with its own explanation and options. */
 export default function ProtectionPage({ onOpenConfig, notices }: ProtectionPageProps = {}) {
   const { settings, failed, error, applyLevel, update, setRuntimeProfile, openConfig, saveConfig, saveConfigAs, pickSigningKey } = useProtection();
-  const { state: run } = usePushedState<RunSnapshot>("run", "get", events.runChanged);
+  const { run } = useRun();
   const locked = run?.status === "Running";
   const [openGuide, guideError] = useOnlineGuide();
   const [selected, setSelected] = useState("symbolRenaming");

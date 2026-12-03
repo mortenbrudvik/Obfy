@@ -128,4 +128,48 @@ describe("useProtection.update", () => {
     expect(result.current.settings?.revision).toBe(3);
     expect(result.current.settings?.level).toBe("Custom");
   });
+
+  it("ignoresStaleFailure_whenSettingsChangedPushArrivesWhileInFlight", async () => {
+    let rejectLevel!: (err: Error) => void;
+    const bridge = mockBridge({
+      "settings.get": () => protectionSnapshot({ revision: 1 }),
+      "settings.applyLevel": () =>
+        new Promise<SettingsSnapshot>((_, reject) => {
+          rejectLevel = reject;
+        }),
+    });
+    const { result } = renderHook(() => useProtection());
+    await waitFor(() => expect(result.current.settings?.revision).toBe(1));
+
+    const pending = result.current.applyLevel("Aggressive");
+    bridge.push("settings.changed", protectionSnapshot({ revision: 2, level: "Minimal" }));
+    await waitFor(() => expect(result.current.settings?.revision).toBe(2));
+
+    await act(async () => {
+      rejectLevel(new Error("Slow failure"));
+      await expect(pending).resolves.toBe(false);
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.settings?.level).toBe("Minimal");
+  });
+
+  it("clearsErrorBanner_whenExternalSettingsChangedPushArrives", async () => {
+    const bridge = mockBridge({
+      "settings.get": () => protectionSnapshot({ revision: 1 }),
+      "settings.applyLevel": () => {
+        throw new Error("Host refused level.");
+      },
+    });
+    const { result } = renderHook(() => useProtection());
+    await waitFor(() => expect(result.current.settings?.revision).toBe(1));
+
+    await act(async () => {
+      await expect(result.current.applyLevel("Aggressive")).resolves.toBe(false);
+    });
+    expect(result.current.error).toBe("Could not change the level (Host refused level).");
+
+    bridge.push("settings.changed", protectionSnapshot({ revision: 2, level: "Aggressive" }));
+    await waitFor(() => expect(result.current.error).toBeNull());
+  });
 });

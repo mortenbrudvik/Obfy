@@ -1,4 +1,4 @@
-import type { SettingsSnapshot, TechniqueState } from "../../../types/domain";
+import type { ProtectionLevel, RuntimeProfileName, SettingsSnapshot, TechniqueState } from "../../../types/domain";
 
 /** The ids ProtectionSession lists, in its order (Obfy.App/Sessions/ProtectionSession.cs). */
 export const hostTechniqueIds = [
@@ -45,9 +45,9 @@ const options: Record<string, Record<string, unknown>> = {
 };
 
 export interface SnapshotOptions {
-  level?: string;
+  level?: ProtectionLevel;
   revision?: number;
-  runtimeProfile?: string;
+  runtimeProfile?: RuntimeProfileName;
   dirty?: boolean;
   pendingConfigDrop?: boolean;
   configPath?: string | null;

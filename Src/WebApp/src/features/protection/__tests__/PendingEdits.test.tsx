@@ -5,7 +5,7 @@ vi.mock("../../../interop/WebViewApiClient", () => ({ apiClient: { call: vi.fn()
 
 import { apiClient } from "../../../interop/WebViewApiClient";
 import { mockBridge } from "../../../test/bridge";
-import { emptyFiles, idleRun, notRunResults } from "../../../test/snapshots";
+import { emptyFiles, idleRun, notRunResults, readyRun } from "../../../test/snapshots";
 import type { RunSnapshot } from "../../../types/domain";
 import Shell from "../../shell/Shell";
 import ProtectionPage from "../ProtectionPage";
@@ -31,7 +31,7 @@ function host(handlers: Record<string, (params: unknown) => unknown>) {
       Object.entries(handlers).map(([key, handler]) => [
         key,
         (params: unknown) => {
-          order.push(key);
+          if (!key.endsWith(".get")) order.push(key);
           return handler(params);
         },
       ]),
@@ -66,13 +66,16 @@ describe("a shortcut pressed while a box still holds text", () => {
 
   it("sendsTheTypedWatermarkId_andOnlyThenStartsTheRun_onCtrlEnter", async () => {
     let release!: () => void;
+    let unblocked = false;
     const answered = new Promise<void>((resolve) => (release = resolve));
     const order = host({
+      "run.get": () => (unblocked ? { ...readyRun, revision: 2 } : blocked),
       "settings.update": async () => {
         await answered;
+        unblocked = true;
         return withId;
       },
-      "run.start": () => ({ ...blocked, status: "Running" }),
+      "run.start": () => ({ ...readyRun, revision: 3, status: "Running" }),
     });
     const box = await typeWatermarkId("acme-1");
 
@@ -172,5 +175,99 @@ describe("a shortcut pressed while a box still holds text", () => {
     expect((await screen.findAllByRole("alert")).length).toBeGreaterThan(0);
     await later();
     expect(order).toEqual(["settings.update"]);
+  });
+
+  it("doesNotInvokeRunStart_whenFlushedEditLeavesRunBlocked", async () => {
+    // No files are included (run.canStart stays false even after settings.update succeeds).
+    const order = host({
+      "run.get": () => idleRun,
+      "settings.update": () => withId,
+      "run.start": () => ({ ...readyRun, status: "Running" }),
+    });
+    await typeWatermarkId("acme-1");
+
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(order).toEqual(["settings.update"]));
+    await later();
+    expect(order).toEqual(["settings.update"]);
+    expect(calls("run", "start")).toHaveLength(0);
+  });
+
+  it("guardsStartAfterPendingEdits_againstDoubleClickWhileFlushIsInFlight", async () => {
+    let release!: () => void;
+    let unblocked = false;
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const order = host({
+      "run.get": () => (unblocked ? { ...readyRun, revision: 2 } : blocked),
+      "settings.update": async () => {
+        await answered;
+        unblocked = true;
+        return withId;
+      },
+      "run.start": () => ({ ...readyRun, revision: 3, status: "Running" }),
+    });
+    await typeWatermarkId("acme-1");
+
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+    fireEvent.keyDown(window, { key: "Enter", ctrlKey: true });
+
+    await waitFor(() => expect(calls("settings", "update")).toHaveLength(1));
+    await later();
+    expect(calls("settings", "update")).toHaveLength(1);
+
+    release();
+
+    await waitFor(() => expect(order).toEqual(["settings.update", "run.start"]));
+    await later();
+    expect(calls("settings", "update")).toHaveLength(1);
+    expect(calls("run", "start")).toHaveLength(1);
+  });
+
+  it("flushesPendingEdits_beforeNavigatingOnF1_andSidebarClick", async () => {
+    let release!: () => void;
+    const answered = new Promise<void>((resolve) => (release = resolve));
+    const onNavigate = vi.fn();
+    const order = host({
+      "settings.update": async () => {
+        await answered;
+        return withId;
+      },
+    });
+    render(
+      <Shell screen="protection" onNavigate={onNavigate}>
+        <ProtectionPage />
+      </Shell>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Watermark/ }));
+    const box = await screen.findByLabelText(/^Id/);
+    fireEvent.change(box, { target: { value: "acme-1" } });
+
+    // Press F1 while box has an uncommitted edit: navigation must wait for settings.update.
+    fireEvent.keyDown(window, { key: "F1" });
+    await waitFor(() => expect(calls("settings", "update")).toHaveLength(1));
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    release();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledExactlyOnceWith("guide"));
+    expect(order).toEqual(["settings.update"]);
+
+    // Now test Sidebar click with another pending edit.
+    onNavigate.mockClear();
+    let releaseSecond!: () => void;
+    const secondAnswer = new Promise<void>((resolve) => (releaseSecond = resolve));
+    host({
+      "settings.update": async () => {
+        await secondAnswer;
+        return withId;
+      },
+    });
+    fireEvent.change(box, { target: { value: "acme-2" } });
+    fireEvent.click(screen.getByTestId("nav-files"));
+    await waitFor(() => expect(calls("settings", "update")).toHaveLength(2));
+    expect(onNavigate).not.toHaveBeenCalled();
+
+    releaseSecond();
+    await waitFor(() => expect(onNavigate).toHaveBeenCalledExactlyOnceWith("files"));
   });
 });

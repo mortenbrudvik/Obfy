@@ -1,5 +1,5 @@
 import type { WebView } from "../types/WebView";
-import type { AppInfo, InputSnapshot, ResultsSnapshot, RunSnapshot, SettingsSnapshot } from "../types/domain";
+import type { AppInfo, InputSnapshot, LogSnapshot, ResultsSnapshot, RunSnapshot, SettingsSnapshot } from "../types/domain";
 
 /** Answers one call; it gets the parsed params and returns the call's data. */
 export type MockHandler = (params: unknown) => unknown | Promise<unknown>;
@@ -38,6 +38,8 @@ export const defaultMockHandlers: MockHandlers = {
     revision: 1, symbolsGeneration: 0, state: "NotRun", groups: [], elapsedMs: 0, symbolCount: 0, hasReport: false, hasPreview: false,
     previewPaths: [], selectedPreviewPath: null, previewError: null,
   }),
+  "log.get": (): LogSnapshot => ({ revision: 1, lines: [] }),
+  "log.clear": (): LogSnapshot => ({ revision: 2, lines: [] }),
 };
 
 /** An in-memory host: a WebView that answers in the host's envelope. */

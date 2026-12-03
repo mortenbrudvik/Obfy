@@ -16,28 +16,41 @@ export interface Held {
   lines: LogLine[];
   /** How many of the oldest lines were let go to stay within `MAX_LOG_LINES`, since the log was last cleared. */
   trimmed: number;
-  /** The id of the newest non-problem line let go: non-problem line ids only rise, so nothing at or below it is taken back in. */
+  /** The id of the newest Debug/Info line let go: ids only rise, so nothing at or below it is taken back in. */
   trimmedId: number;
+  /** The id of the newest Success line let go when Debug/Info lines were exhausted. */
+  trimmedSuccessId: number;
   /** The id of the newest problem line (Warning/Error) let go when problems themselves exceeded `MAX_LOG_LINES`. */
   trimmedProblemId: number;
 }
 
-export const emptyLog: Held = { revision: 0, floor: 0, lines: [], trimmed: 0, trimmedId: 0, trimmedProblemId: 0 };
+export const emptyLog: Held = { revision: 0, floor: 0, lines: [], trimmed: 0, trimmedId: 0, trimmedSuccessId: 0, trimmedProblemId: 0 };
 
-/** Lets go of the oldest lines beyond the bound, dropping non-problem lines first so warnings and errors stay intact. */
+const isSuccess = (line: LogLine) => line.level === "Success";
+
+/**
+ * Lets go of the oldest lines beyond the bound, matching backend `LogBuffer.FindEvictionIndex`:
+ * Debug/Info first, then Success, then Warning/Error.
+ */
 function bounded(held: Held): Held {
   const excess = held.lines.length - MAX_LOG_LINES;
   if (excess <= 0) return held;
 
-  let nonProblemCount = 0;
+  let lowCount = 0;
+  let successCount = 0;
   for (const line of held.lines) {
-    if (!isProblem(line)) nonProblemCount++;
+    if (isProblem(line)) continue;
+    if (isSuccess(line)) successCount++;
+    else lowCount++;
   }
 
-  let nonProblemsRemaining = Math.min(excess, nonProblemCount);
-  let problemsRemaining = excess - nonProblemsRemaining;
+  let lowRemaining = Math.min(excess, lowCount);
+  const afterLow = excess - lowRemaining;
+  let successRemaining = Math.min(afterLow, successCount);
+  let problemsRemaining = afterLow - successRemaining;
   const kept: LogLine[] = [];
   let maxDroppedId = held.trimmedId;
+  let maxDroppedSuccessId = held.trimmedSuccessId;
   let maxDroppedProblemId = held.trimmedProblemId;
 
   for (const line of held.lines) {
@@ -48,8 +61,15 @@ function bounded(held: Held): Held {
       } else {
         kept.push(line);
       }
-    } else if (nonProblemsRemaining > 0) {
-      nonProblemsRemaining--;
+    } else if (isSuccess(line)) {
+      if (successRemaining > 0) {
+        successRemaining--;
+        if (line.id > maxDroppedSuccessId) maxDroppedSuccessId = line.id;
+      } else {
+        kept.push(line);
+      }
+    } else if (lowRemaining > 0) {
+      lowRemaining--;
       if (line.id > maxDroppedId) maxDroppedId = line.id;
     } else {
       kept.push(line);
@@ -61,6 +81,7 @@ function bounded(held: Held): Held {
     lines: kept,
     trimmed: held.trimmed + excess,
     trimmedId: maxDroppedId,
+    trimmedSuccessId: maxDroppedSuccessId,
     trimmedProblemId: maxDroppedProblemId,
   };
 }
@@ -73,9 +94,16 @@ function bounded(held: Held): Held {
 export function appendBatch(held: Held, batch: LogAppended): Held {
   if (batch.revision <= held.floor) return held;
   const revision = Math.max(held.revision, batch.revision);
-  const lastId = held.lines.length > 0 ? held.lines[held.lines.length - 1].id : Math.max(held.trimmedId, held.trimmedProblemId);
+  const lastId =
+    held.lines.length > 0
+      ? held.lines[held.lines.length - 1].id
+      : Math.max(held.trimmedId, held.trimmedSuccessId, held.trimmedProblemId);
   const candidates = batch.lines.filter((line) =>
-    isProblem(line) ? line.id > held.trimmedProblemId : line.id > held.trimmedId,
+    isProblem(line)
+      ? line.id > held.trimmedProblemId
+      : isSuccess(line)
+        ? line.id > held.trimmedSuccessId
+        : line.id > held.trimmedId,
   );
 
   if (candidates.every((line) => line.id > lastId)) {
@@ -96,6 +124,7 @@ export function replaceLog(held: Held, snapshot: LogSnapshot): Held {
     lines: snapshot.lines,
     trimmed: 0,
     trimmedId: 0,
+    trimmedSuccessId: 0,
     trimmedProblemId: 0,
   });
 }

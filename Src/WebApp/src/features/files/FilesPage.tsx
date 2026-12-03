@@ -1,9 +1,7 @@
 import Notice from "../../components/Notice";
 import { noticeTone } from "../../components/noticeTone";
-import { usePushedState } from "../../hooks/usePushedState";
-import { events } from "../../interop/api";
+import { useRun } from "../../hooks/useRun";
 import { strings } from "../../strings";
-import type { RunSnapshot } from "../../types/domain";
 import EmptyState from "./EmptyState";
 import FileTable from "./FileTable";
 import OutputCard from "./OutputCard";
@@ -18,7 +16,7 @@ interface FilesPageProps {
 /** The Files screen: first-launch guidance when the list is empty, otherwise the list and where the output goes. */
 export default function FilesPage({ onOpenConfig }: FilesPageProps = {}) {
   const { input, failed, error, pick, clear, remove, setIncluded, reveal, openConfig, setOutput, pickFolder, pickSymbolMap, setSymbolMap } = useInput();
-  const { state: run } = usePushedState<RunSnapshot>("run", "get", events.runChanged);
+  const { run } = useRun();
   // The run captured its inputs when it started; the list is not edited under it.
   const locked = run?.status === "Running";
 

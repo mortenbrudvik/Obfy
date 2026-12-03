@@ -103,4 +103,48 @@ describe("log model", () => {
     expect(afterError.lines).toHaveLength(MAX_LOG_LINES);
     expect(afterError.lines[afterError.lines.length - 1]).toEqual(line(5999, "Error", "late error"));
   });
+
+  it("evictsDebugAndInfoBeforeSuccess_andSuccessBeforeProblems_matchingBackendBuffer", () => {
+    const lines: LogLine[] = [
+      line(1, "Success", "first success"),
+      line(2, "Debug", "debug 2"),
+      ...Array.from({ length: MAX_LOG_LINES }, (_, i) => line(i + 3, "Info", `info ${i + 3}`)),
+      line(MAX_LOG_LINES + 3, "Warning", "warn"),
+    ];
+
+    const held = replaceLog(emptyLog, { revision: 1, lines });
+
+    expect(held.lines).toHaveLength(MAX_LOG_LINES);
+    expect(held.trimmed).toBe(3);
+    // Debug(2), Info(3), and Info(4) were evicted first; Success(1) and Warning remain intact.
+    expect(held.lines[0]).toEqual(line(1, "Success", "first success"));
+    expect(held.lines[1].id).toBe(5);
+    expect(held.lines[held.lines.length - 1]).toEqual(line(MAX_LOG_LINES + 3, "Warning", "warn"));
+
+    // When Debug/Info are exhausted, oldest Success lines are evicted before Warning/Error lines.
+    const successFlood = replaceLog(emptyLog, {
+      revision: 2,
+      lines: [
+        line(1, "Warning", "keep warn"),
+        line(2, "Debug", "drop debug"),
+        ...Array.from({ length: MAX_LOG_LINES }, (_, i) => line(i + 3, "Success", `ok ${i + 3}`)),
+      ],
+    });
+
+    expect(successFlood.lines).toHaveLength(MAX_LOG_LINES);
+    expect(successFlood.lines[0]).toEqual(line(1, "Warning", "keep warn"));
+    expect(successFlood.lines[1]).toEqual(line(4, "Success", "ok 4"));
+  });
+
+  it("keepsLateSuccessLine_afterOutOfOrderInfoLineWasEvicted", () => {
+    const successes = Array.from({ length: MAX_LOG_LINES }, (_, i) => line(i + 1, "Success", `ok ${i + 1}`));
+    const full = replaceLog(emptyLog, { revision: 1, lines: successes });
+
+    const afterInfo = appendBatch(full, { revision: 3, lines: [line(6000, "Info", "evicted info")] });
+    expect(afterInfo.lines).toHaveLength(MAX_LOG_LINES);
+
+    const afterSuccess = appendBatch(afterInfo, { revision: 2, lines: [line(5999, "Success", "late success")] });
+    expect(afterSuccess.lines).toHaveLength(MAX_LOG_LINES);
+    expect(afterSuccess.lines[afterSuccess.lines.length - 1]).toEqual(line(5999, "Success", "late success"));
+  });
 });

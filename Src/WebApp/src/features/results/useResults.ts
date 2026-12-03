@@ -2,6 +2,7 @@ import { useCallback, useState } from "react";
 import { useActionRunner } from "../../hooks/useAppAction";
 import { usePushedState } from "../../hooks/usePushedState";
 import { api, events } from "../../interop/api";
+import { useOptionalAppState } from "../../state/appStateContext";
 import { strings } from "../../strings";
 import type { ExportResult, PreviewResult, ResultsSnapshot, SymbolsPage } from "../../types/domain";
 
@@ -29,12 +30,13 @@ export interface UseResults {
 }
 
 /**
- * The results: the summary is read once and kept current by `results.changed`. The symbol tree and the decompiled text
- * are not in it; they are asked for on demand, and the symbol pages carry the global results revision, which rises
- * with every unrelated change, so they are tied to `results.symbolsGeneration` instead.
+ * The results: consumes the shared `AppStateProvider` slice when available (falling back to a local subscription for
+ * standalone tests). The symbol tree and decompiled text are asked for on demand and tied to `results.symbolsGeneration`.
  */
 export function useResults(): UseResults {
-  const { state: results, failed } = usePushedState<ResultsSnapshot>("results", "summary", events.resultsChanged);
+  const ctx = useOptionalAppState();
+  const local = usePushedState<ResultsSnapshot>("results", "summary", events.resultsChanged, !ctx);
+  const { state: results, failed } = ctx ? ctx.results : local;
 
   const [exportedTo, setExportedTo] = useState<string | null>(null);
   const [act, error] = useActionRunner();

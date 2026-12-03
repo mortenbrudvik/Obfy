@@ -8,7 +8,7 @@ import { mockBridge } from "../../test/bridge";
 import { idleRun, readyRun, standardSettings } from "../../test/snapshots";
 import type { RunSnapshot } from "../../types/domain";
 import { useRun } from "../useRun";
-import { usePushedState } from "../usePushedState";
+import { usePushedState, useReconciledState } from "../usePushedState";
 
 const running = (revision: number): RunSnapshot => ({ ...readyRun, revision, canStart: false, status: "Running", currentFile: "a.dll", total: 1 });
 
@@ -84,6 +84,49 @@ describe("usePushedState", () => {
     act(() => host.push("settings.changed", { ...standardSettings, revision: 9, level: "Aggressive" }));
     act(() => host.push("settings.changed", { ...standardSettings, revision: 4, level: "Minimal" }));
 
+    expect(result.current.state?.level).toBe("Aggressive");
+  });
+
+  it("refreshForce_replacesEqualRevision_butNeverOverwritesANewerRevision", async () => {
+    let releaseStaleRefresh!: (value: typeof standardSettings) => void;
+    let callCount = 0;
+    const host = mockBridge({
+      "settings.get": () => {
+        callCount += 1;
+        if (callCount === 1) return { ...standardSettings, revision: 5, level: "Minimal" };
+        if (callCount === 2) return { ...standardSettings, revision: 5, level: "Standard" };
+        return new Promise<typeof standardSettings>((resolve) => {
+          releaseStaleRefresh = resolve;
+        });
+      },
+    });
+
+    const { result } = renderHook(() => useReconciledState<typeof standardSettings>("settings", "get", "settings.changed"));
+    await waitFor(() => expect(result.current.state?.revision).toBe(5));
+    expect(result.current.state?.level).toBe("Minimal");
+
+    // Force refresh at equal revision 5 replaces the held snapshot.
+    await act(async () => {
+      await result.current.refresh(true);
+    });
+    expect(result.current.state?.revision).toBe(5);
+    expect(result.current.state?.level).toBe("Standard");
+
+    // Start another forced refresh that will resolve with revision 5 while a newer push (revision 6) arrives mid-flight.
+    let pendingRefresh!: Promise<typeof standardSettings | null>;
+    act(() => {
+      pendingRefresh = result.current.refresh(true);
+    });
+    act(() => host.push("settings.changed", { ...standardSettings, revision: 6, level: "Aggressive" }));
+    expect(result.current.state?.revision).toBe(6);
+    expect(result.current.state?.level).toBe("Aggressive");
+
+    await act(async () => {
+      releaseStaleRefresh({ ...standardSettings, revision: 5, level: "Minimal" });
+      await pendingRefresh;
+    });
+
+    expect(result.current.state?.revision).toBe(6);
     expect(result.current.state?.level).toBe("Aggressive");
   });
 });

@@ -20,7 +20,7 @@ namespace Obfy.UI.ViewModels;
 public partial class ShellViewModel : ObservableObject
 {
     /// <summary>Mirrored in the page: window.chrome.webview.hostObjects.apibridge.</summary>
-    public const string HostObjectName = "apibridge";
+    public const string HostObjectName = IpcNames.HostObjectName;
 
     private readonly ILogger<ShellViewModel> _logger;
     private readonly AppReadyCoordinator _ready;

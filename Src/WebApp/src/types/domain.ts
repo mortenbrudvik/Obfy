@@ -66,6 +66,7 @@ export interface InputNotice {
   level: NoticeLevel;
   title: string;
   message: string;
+  code?: string | null;
 }
 
 /** The file list and the output row (InputSnapshot). */
@@ -131,14 +132,14 @@ export interface SettingsChoices {
 export interface SettingsSnapshot {
   revision: number;
   /** Minimal, Standard, Aggressive or Custom. */
-  level: string;
+  level: ProtectionLevel;
   levelSummary: string;
   techniques: TechniqueState[];
   errors: ValidationError[];
   configPath: string | null;
   dirty: boolean;
   /** Default, NativeAot, UnityIl2Cpp or BlazorWasm. */
-  runtimeProfile: string;
+  runtimeProfile: RuntimeProfileName;
   exclusions: NameLists;
   inclusions: NameLists;
   choices: SettingsChoices;
@@ -244,4 +245,5 @@ export interface PreviewResult {
   path: string | null;
   text: string;
   error: string | null;
+  hasPreview: boolean;
 }

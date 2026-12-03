@@ -1,17 +1,18 @@
-import { useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import ErrorBoundary from "../../components/ErrorBoundary";
 import Notice from "../../components/Notice";
-import { flushPendingEdits } from "../../hooks/pendingEdits";
+import { flushPendingEdits, hasPendingEdits } from "../../hooks/pendingEdits";
 import { useActionRunner } from "../../hooks/useAppAction";
 import { useFileDrag } from "../../hooks/useFileDrag";
-import { usePushedState } from "../../hooks/usePushedState";
 import { useReadySignal } from "../../hooks/useReadySignal";
 import { useRun } from "../../hooks/useRun";
 import { useShortcuts } from "../../hooks/useShortcuts";
-import { api, events } from "../../interop/api";
+import { api } from "../../interop/api";
+import { useAppState, useOptionalAppState } from "../../state/appStateContext";
+import { AppStateProvider } from "../../state/AppStateProvider";
 import { strings } from "../../strings";
-import type { AppInfo, InputNotice, InputSnapshot, ResultsSnapshot, SettingsSnapshot } from "../../types/domain";
+import type { InputNotice } from "../../types/domain";
 import RunBar from "./RunBar";
 import ScreenCrash from "./ScreenCrash";
 import Sidebar, { type ResultsDot, type Screen } from "./Sidebar";
@@ -20,6 +21,18 @@ import "./Shell.css";
 
 /** What the host listens for (WebViewHandler.FilesDroppedMessage); the dropped files travel with it. */
 const FILES_DROPPED_MESSAGE = "files.dropped";
+
+const CONFIG_NOTICE_CODES = new Set(["config.unknownKeys", "config.loadFailed", "config.notConfiguration"]);
+
+function isConfigNotice(notice: InputNotice): boolean {
+  if (notice.code) return CONFIG_NOTICE_CODES.has(notice.code);
+  return (
+    notice.title === "Unknown configuration keys" ||
+    notice.title === "Could not load configuration" ||
+    notice.title === "Not an Obfy configuration" ||
+    notice.message.startsWith("Unknown configuration keys ignored:")
+  );
+}
 
 export interface ShellScreenProps {
   onOpenConfig: () => void;
@@ -34,37 +47,57 @@ interface ShellProps {
 }
 
 /**
- * The window's frame: the sidebar, the current screen, the run bar that is always there, and the keyboard shortcuts.
- * It reads the little each of those needs (file count, level, results state, run) from the host.
+ * The window's frame: consumes the app-level `AppStateProvider` when mounted under `App`, or wraps itself in one
+ * when rendered standalone in unit tests so the shell and its child screen still share live state.
  */
-export default function Shell({ screen, onNavigate, children }: ShellProps) {
-  // The version never changes while the app runs, so nothing is pushed for it.
-  const { state: info } = usePushedState<AppInfo>("app", "info", null);
-  const { state: files, failed: filesFailed } = usePushedState<InputSnapshot>("files", "get", events.filesChanged);
-  const { state: settings, failed: settingsFailed } = usePushedState<SettingsSnapshot>("settings", "get", events.settingsChanged);
-  const [answeredSettings, setAnsweredSettings] = useState<{ next: SettingsSnapshot; over: SettingsSnapshot | null } | null>(null);
-  const latestSettings = useRef(settings);
-  useLayoutEffect(() => {
-    latestSettings.current = settings;
-  });
-  const currentSettings =
-    answeredSettings &&
-    answeredSettings.over === settings &&
-    (!settings || answeredSettings.next.revision >= settings.revision)
-      ? answeredSettings.next
-      : settings;
-  const { state: results, failed: resultsFailed } = usePushedState<ResultsSnapshot>("results", "summary", events.resultsChanged);
+export default function Shell(props: ShellProps) {
+  const existing = useOptionalAppState();
+  if (existing) return <ShellInner {...props} />;
+  return (
+    <AppStateProvider>
+      <ShellInner {...props} />
+    </AppStateProvider>
+  );
+}
 
-  const { run, failed, error: runError, start, cancel } = useRun({
+function ShellInner({ screen, onNavigate, children }: ShellProps) {
+  const { info, files: filesSlice, settings: settingsSlice, results: resultsSlice, log: logSlice } = useAppState();
+  const files = filesSlice.state;
+  const filesFailed = filesSlice.failed;
+  const currentSettings = settingsSlice.state;
+  const settingsFailed = settingsSlice.failed;
+  const results = resultsSlice.state;
+  const resultsFailed = resultsSlice.failed;
+
+  const screenRef = useRef(screen);
+  useLayoutEffect(() => {
+    screenRef.current = screen;
+  });
+
+  const navSeqRef = useRef(0);
+  const navigatingRef = useRef(false);
+  const pendingScreenRef = useRef<Screen>(screen);
+  const navigateImmediate = (target: Screen) => {
+    navSeqRef.current += 1;
+    navigatingRef.current = false;
+    onNavigate(target);
+  };
+
+  useEffect(() => {
+    navSeqRef.current += 1;
+    navigatingRef.current = false;
+  }, [screen]);
+
+  const { run, failed, error: runError, start, cancel, refresh: refreshRun } = useRun({
     // The run's end is a cue, not state: a clean run opens its results.
     onCompleted: (final) => {
-      if (final.status === "Done" && final.failed === 0) onNavigate("results");
+      if (final.status === "Done" && final.failed === 0) navigateImmediate("results");
     },
   });
 
   // The host shows its window once the page has something to draw: each snapshot is in, or its read gave up.
   useReadySignal(
-    (run !== null || failed) && (files !== null || filesFailed) && (settings !== null || settingsFailed) && (results !== null || resultsFailed),
+    (run !== null || failed) && (files !== null || filesFailed) && (currentSettings !== null || settingsFailed) && (results !== null || resultsFailed),
   );
 
   const running = run?.status === "Running";
@@ -80,30 +113,26 @@ export default function Shell({ screen, onNavigate, children }: ShellProps) {
 
   const addFiles = () =>
     runAction(strings.shell.addFilesFailed, async () => {
-      await api.files.pick();
+      filesSlice.apply(await api.files.pick());
     });
   // Text typed into a box is committed when the box is left, which a shortcut does not do: it is sent first, and the
   // host has it before it is asked to save or to run.
   const saveConfig = (saveAs: boolean) =>
     runAction(strings.shell.saveConfigFailed, async () => {
       if ((await flushPendingEdits()) === "failed") throw new Error(strings.protection.failed.pending);
-      await api.settings.saveConfig(saveAs);
+      settingsSlice.apply(await api.settings.saveConfig(saveAs));
     });
   const openConfig = () =>
     runAction(strings.shell.openConfigFailed, async () => {
-      await api.settings.openConfig();
+      settingsSlice.apply(await api.settings.openConfig());
     });
   const confirmConfigDrop = () =>
     runConfigDropAction(strings.shell.openConfigFailed, async () => {
-      const over = latestSettings.current;
-      const next = await api.settings.confirmConfigDrop();
-      setAnsweredSettings({ next, over });
+      settingsSlice.apply(await api.settings.confirmConfigDrop());
     });
   const cancelConfigDrop = () =>
     runConfigDropAction(strings.shell.cancelConfigDropFailed, async () => {
-      const over = latestSettings.current;
-      const next = await api.settings.cancelConfigDrop();
-      setAnsweredSettings({ next, over });
+      settingsSlice.apply(await api.settings.cancelConfigDrop());
     });
   const [confirmOpenConfig, setConfirmOpenConfig] = useState(false);
 
@@ -123,10 +152,40 @@ export default function Shell({ screen, onNavigate, children }: ShellProps) {
   useLayoutEffect(() => {
     latestRun.current = run;
   });
+  const startingRef = useRef(false);
   const startAfterPendingEdits = async () => {
-    const flushed = await flushPendingEdits();
-    if (flushed === "failed") return;
-    if (flushed === "sent" || latestRun.current?.canStart) await start();
+    if (startingRef.current) return;
+    startingRef.current = true;
+    try {
+      const flushed = await flushPendingEdits();
+      if (flushed === "failed") return;
+      const currentRun = flushed === "sent" ? await refreshRun() : latestRun.current;
+      if (currentRun?.canStart) await start();
+    } finally {
+      startingRef.current = false;
+    }
+  };
+
+  // Flush pending edits before switching screens (including F1 Guide) so uncommitted input values aren't discarded on unmount.
+  const navigateWithFlush = (next: Screen) => {
+    if (next === screen || !hasPendingEdits()) {
+      navigateImmediate(next);
+      return;
+    }
+    pendingScreenRef.current = next;
+    if (navigatingRef.current) return;
+    const seq = ++navSeqRef.current;
+    navigatingRef.current = true;
+    void (async () => {
+      try {
+        const flushed = await flushPendingEdits();
+        if (!mountedRef.current || navSeqRef.current !== seq) return;
+        if (flushed === "failed") return;
+        onNavigate(pendingScreenRef.current);
+      } finally {
+        if (navSeqRef.current === seq) navigatingRef.current = false;
+      }
+    })();
   };
 
   const requestOpenConfig = () => {
@@ -141,7 +200,7 @@ export default function Shell({ screen, onNavigate, children }: ShellProps) {
   useShortcuts({
     obfuscate: running ? undefined : () => void startAfterPendingEdits(),
     cancel: running ? () => void cancel() : undefined,
-    guide: () => onNavigate("guide"),
+    guide: () => navigateWithFlush("guide"),
     addFiles: running ? undefined : () => void addFiles(),
     saveConfig: () => void saveConfig(false),
     saveConfigAs: () => void saveConfig(true),
@@ -150,19 +209,19 @@ export default function Shell({ screen, onNavigate, children }: ShellProps) {
 
   // Trying a broken screen again removes the button that had focus: focus goes to the content area, where the screen is.
   const contentRef = useRef<HTMLElement>(null);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const fileCount = files?.files.length ?? 0;
   const includedCount = files?.files.filter((file) => file.included).length ?? 0;
   const level = currentSettings?.level ?? null;
   const resultsDot: ResultsDot = running ? "running" : results?.state === "Finished" ? "done" : "none";
-  const configNotices =
-    files?.notices?.filter(
-      (n) =>
-        n.title === "Unknown configuration keys" ||
-        n.title === "Could not load configuration" ||
-        n.title === "Not an Obfy configuration" ||
-        n.message.startsWith("Unknown configuration keys ignored:"),
-    ) ?? [];
+  const configNotices = files?.notices?.filter(isConfigNotice) ?? [];
 
   return (
     <div className="shell" onDragEnter={onDragEnter} onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop}>
@@ -173,7 +232,7 @@ export default function Shell({ screen, onNavigate, children }: ShellProps) {
       )}
       <Sidebar
         screen={screen}
-        onNavigate={onNavigate}
+        onNavigate={navigateWithFlush}
         includedCount={includedCount}
         fileCount={fileCount}
         level={level}
@@ -188,15 +247,27 @@ export default function Shell({ screen, onNavigate, children }: ShellProps) {
           <ErrorBoundary
             key={screen}
             screen={screen}
-            fallback={(retry) => (
-              <ScreenCrash
-                screen={screen}
-                onRetry={() => {
-                  retry();
-                  contentRef.current?.focus();
-                }}
-              />
-            )}
+            fallback={(retry) => {
+              const failingScreen = screen;
+              return (
+                <ScreenCrash
+                  screen={screen}
+                  onRetry={() => {
+                    void Promise.all([
+                      filesSlice.refresh(true),
+                      settingsSlice.refresh(true),
+                      resultsSlice.refresh(true),
+                      refreshRun(true),
+                      logSlice.refresh(),
+                    ]).finally(() => {
+                      if (!mountedRef.current || screenRef.current !== failingScreen) return;
+                      retry();
+                      contentRef.current?.focus();
+                    });
+                  }}
+                />
+              );
+            }}
           >
             {typeof children === "function" ? children({ onOpenConfig: requestOpenConfig, notices: configNotices }) : children}
           </ErrorBoundary>

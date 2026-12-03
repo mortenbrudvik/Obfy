@@ -53,6 +53,15 @@ public static class ConfigFile
         }
     }
 
+    /// <summary>Structured code for unknown-configuration-keys notices.</summary>
+    public const string UnknownKeysNoticeCode = "config.unknownKeys";
+
+    /// <summary>Structured code for configuration-load error notices.</summary>
+    public const string ConfigLoadErrorNoticeCode = "config.loadFailed";
+
+    /// <summary>Structured code for non-configuration JSON notices.</summary>
+    public const string NotConfigurationNoticeCode = "config.notConfiguration";
+
     /// <summary>Prefix shared by unknown-configuration-keys notices so callers can replace or clear them.</summary>
     public const string UnknownKeysNoticePrefix = "Unknown configuration keys ignored:";
 

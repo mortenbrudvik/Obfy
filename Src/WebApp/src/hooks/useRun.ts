@@ -1,9 +1,10 @@
 import { useCallback, useLayoutEffect, useRef } from "react";
 import { api, events } from "../interop/api";
+import { useOptionalAppState } from "../state/appStateContext";
 import { strings } from "../strings";
 import type { RunSnapshot } from "../types/domain";
 import { useAppAction } from "./useAppAction";
-import { usePushedState } from "./usePushedState";
+import { useReconciledState } from "./usePushedState";
 import { useWebViewEvent } from "./useWebViewEvent";
 
 export interface UseRunOptions {
@@ -24,13 +25,20 @@ export interface UseRun {
   error: string | null;
   start: () => Promise<void>;
   cancel: () => Promise<void>;
+  /** Re-reads `run.get` and reconciles any strictly newer revision into state (or forces replacement when `force` is true). */
+  refresh: (force?: boolean) => Promise<RunSnapshot | null>;
 }
 
-/** The run: read once, kept current by `run.changed`, and started and cancelled through the host. */
+/**
+ * The run: consumes the shared `AppStateProvider` slice when available (falling back to a local subscription for
+ * standalone component tests), and starts and cancels through the host.
+ */
 export function useRun({ onCompleted }: UseRunOptions = {}): UseRun {
-  const { state: run, failed } = usePushedState<RunSnapshot>("run", "get", events.runChanged);
+  const ctx = useOptionalAppState();
+  const local = useReconciledState<RunSnapshot>("run", "get", events.runChanged, !ctx);
+  const { state: run, failed, refresh } = ctx ? ctx.run : local;
 
-  useWebViewEvent<RunSnapshot>(events.runCompleted, (final) => onCompleted?.(final));
+  useWebViewEvent<RunSnapshot>(onCompleted ? events.runCompleted : null, (final) => onCompleted?.(final));
 
   // A refusal is about the run's state at the time (nothing included, an invalid value): once the host pushes a newer
   // state the refusal is old news, and the run bar goes back to what the state says.
@@ -74,5 +82,5 @@ export function useRun({ onCompleted }: UseRunOptions = {}): UseRun {
     await runCancel();
   }, [runCancel]);
 
-  return { run, failed, error: startError ?? cancelError, start, cancel };
+  return { run, failed, error: startError ?? cancelError, start, cancel, refresh };
 }

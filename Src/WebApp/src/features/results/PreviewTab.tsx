@@ -10,20 +10,39 @@ interface PreviewTabProps {
   paths: readonly string[];
   /** The assembly the host already decompiled, if any. */
   selectedPath: string | null;
+  /** Advances whenever a new run replaces the results; clears cached preview even if paths stay identical. */
+  symbolsGeneration?: number;
   getPreview: (path: string) => Promise<PreviewResult>;
 }
 
 type Loaded = { path: string; text: string; error: string | null };
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
+const initialChoice = (paths: readonly string[], selectedPath: string | null) =>
+  selectedPath && paths.includes(selectedPath) ? selectedPath : "";
 
 /** The decompiled C# of one output assembly. Nothing is decompiled until one is chosen. */
-export default function PreviewTab({ paths, selectedPath, getPreview }: PreviewTabProps) {
+export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0, getPreview }: PreviewTabProps) {
   const text = strings.results.preview;
-  const [chosen, setChosen] = useState<string>(selectedPath && paths.includes(selectedPath) ? selectedPath : "");
+  const pathsKey = paths.join("\0");
+  const [chosen, setChosen] = useState<string>(() => initialChoice(paths, selectedPath));
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   // Asking for the same assembly again changes nothing the effect depends on, so a retry counts attempts.
   const [attempt, setAttempt] = useState(0);
+  const [seen, setSeen] = useState({ pathsKey, selectedPath, symbolsGeneration });
+
+  const contextChanged = seen.pathsKey !== pathsKey || seen.symbolsGeneration !== symbolsGeneration;
+  if (contextChanged || seen.selectedPath !== selectedPath) {
+    setSeen({ pathsKey, selectedPath, symbolsGeneration });
+    const nextChosen = initialChoice(paths, selectedPath);
+    if (contextChanged) {
+      setChosen(nextChosen);
+      setLoaded(null);
+    } else if ((!chosen || !paths.includes(chosen)) && nextChosen !== chosen) {
+      setChosen(nextChosen);
+      setLoaded(null);
+    }
+  }
 
   useEffect(() => {
     if (!chosen) return;
@@ -39,7 +58,7 @@ export default function PreviewTab({ paths, selectedPath, getPreview }: PreviewT
     return () => {
       cancelled = true;
     };
-  }, [chosen, attempt, getPreview, text.failed]);
+  }, [chosen, attempt, pathsKey, symbolsGeneration, getPreview, text.failed]);
 
   // What is shown is what was decompiled for the assembly in the box; a stale answer is never shown for another one.
   const current = loaded && loaded.path === chosen ? loaded : null;

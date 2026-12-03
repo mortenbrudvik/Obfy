@@ -1,8 +1,9 @@
 import { useCallback, useState } from "react";
 import { flushPendingEdits } from "../../hooks/pendingEdits";
-import { usePushedState } from "../../hooks/usePushedState";
+import { useActionRunner } from "../../hooks/useAppAction";
+import { useReconciledState } from "../../hooks/usePushedState";
 import { api, events } from "../../interop/api";
-import { failure } from "../../interop/errorMessage";
+import { useOptionalAppState } from "../../state/appStateContext";
 import { strings } from "../../strings";
 import type { SettingsPatch, SettingsSnapshot } from "../../types/domain";
 import { createPatchQueue } from "./patchQueue";
@@ -12,7 +13,7 @@ export interface UseProtection {
   settings: SettingsSnapshot | null;
   /** The first read failed twice and nothing has been pushed. */
   failed: boolean;
-  /** Why the last action failed, until the next one succeeds. */
+  /** Why the last action failed, until the next one succeeds or settings change externally. */
   error: string | null;
   applyLevel: (level: string) => Promise<boolean>;
   /** Answers whether the host took the change in. */
@@ -25,31 +26,24 @@ export interface UseProtection {
 }
 
 /**
- * The protection settings: read once, kept current by `settings.changed`, and changed through the host, which holds every
- * rule (the level moving to Custom, what a runtime rules out, what blocks a run). Each call answers the new snapshot;
- * it is used when it is newer than the one pushed, so the page follows an edit even before (or without) the push.
+ * The protection settings: consumes the shared `AppStateProvider` slice when available (falling back to a local
+ * subscription for standalone tests), and uses `useActionRunner(settings?.revision)` so slow failures cannot overwrite
+ * newer state and error banners reset cleanly on external `settings.changed` pushes.
  */
 export function useProtection(): UseProtection {
-  const { state: pushed, failed } = usePushedState<SettingsSnapshot>("settings", "get", events.settingsChanged);
-  const [answered, setAnswered] = useState<SettingsSnapshot | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const settings = answered && (!pushed || answered.revision > pushed.revision) ? answered : pushed;
+  const ctx = useOptionalAppState();
+  const local = useReconciledState<SettingsSnapshot>("settings", "get", events.settingsChanged, !ctx);
+  const { state: settings, failed, apply: applySettings } = ctx ? ctx.settings : local;
 
-  // One error for the whole page: the next action that works clears it.
+  const [runAction, error] = useActionRunner(settings?.revision);
+
+  // One error for the whole page: the next action that works clears it, and stale failures after revision changes are dropped.
   const act = useCallback(
-    (label: string, call: () => Promise<SettingsSnapshot>) => async (): Promise<boolean> => {
-      try {
-        const next = await call();
-        // Answers can arrive out of order when edits come fast: an older one never replaces a newer one.
-        setAnswered((held) => (held && held.revision > next.revision ? held : next));
-        setError(null);
-        return true;
-      } catch (err) {
-        setError(failure(label, err));
-        return false;
-      }
-    },
-    [],
+    (label: string, call: () => Promise<SettingsSnapshot>) => async (): Promise<boolean> =>
+      runAction(label, async () => {
+        applySettings(await call());
+      }),
+    [runAction, applySettings],
   );
 
   // Changes go to the host one at a time, so a fast run of them (typing, a slider) cannot be applied out of order.

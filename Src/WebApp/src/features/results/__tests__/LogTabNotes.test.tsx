@@ -33,4 +33,18 @@ describe("LogTab notes", () => {
 
     expect(onClear).toHaveBeenCalledOnce();
   });
+
+  it("showsLoadError_whenInitialLogReadFailed", () => {
+    render(
+      <LogTab
+        lines={[]}
+        options={defaultLogOptions}
+        onOptionsChange={vi.fn()}
+        onClear={vi.fn()}
+        loadError="Could not read the log (Bridge unavailable)."
+      />,
+    );
+
+    expect(screen.getByRole("alert").textContent).toBe("Could not read the log (Bridge unavailable).");
+  });
 });

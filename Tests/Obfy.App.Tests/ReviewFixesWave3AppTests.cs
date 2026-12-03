@@ -91,6 +91,7 @@ public sealed class ReviewFixesWave3AppTests : IDisposable
         unknownNotice.Message.ShouldContain("bogusKeyOne");
         unknownNotice.Message.ShouldNotContain("staleKey");
         unknownNotice.Message.ShouldNotContain("private-dir");
+        unknownNotice.Code.ShouldBe(ConfigFile.UnknownKeysNoticeCode);
 
         // Confirming a subsequent clean drop clears the unknown-keys notice while keeping unrelated notices.
         _h.Protection.UpdateSetting("controlFlow.enabled", true);
@@ -145,6 +146,7 @@ public sealed class ReviewFixesWave3AppTests : IDisposable
         var notice = _h.Input.GetSnapshot().Notices.ShouldHaveSingleItem();
         notice.Title.ShouldBe("Unknown configuration keys");
         notice.Message.ShouldContain("ignoredOption");
+        notice.Code.ShouldBe(ConfigFile.UnknownKeysNoticeCode);
     }
 
     [Fact]

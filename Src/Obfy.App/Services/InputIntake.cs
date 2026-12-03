@@ -106,7 +106,8 @@ public sealed class InputIntake(InputSession input, ProtectionSession protection
                 NoticeLevel.Error,
                 ConfigFile.ConfigLoadErrorNoticePrefix,
                 ex.Message,
-                publish);
+                publish,
+                ConfigFile.ConfigLoadErrorNoticeCode);
             return;
         }
 

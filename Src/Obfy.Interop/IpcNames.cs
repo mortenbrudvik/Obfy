@@ -5,6 +5,9 @@ namespace Obfy.Interop;
 /// <summary>The service, method and event names shared by the bridge registrations and the page. Filled in per endpoint.</summary>
 public static class IpcNames
 {
+    /// <summary>The name under which the host object is exposed on <c>window.chrome.webview.hostObjects</c>.</summary>
+    public const string HostObjectName = "apibridge";
+
     public static class Services
     {
         public const string App = "app";

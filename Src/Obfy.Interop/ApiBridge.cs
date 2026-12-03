@@ -7,7 +7,7 @@ using Obfy.Common;
 
 namespace Obfy.Interop;
 
-/// <summary>The host object the page calls (<c>window.chrome.webview.hostObjects.apibridge</c>).</summary>
+/// <summary>The host object the page calls (<c>window.chrome.webview.hostObjects</c> under <see cref="IpcNames.HostObjectName"/>).</summary>
 [ComVisible(true)]
 [InterfaceType(ComInterfaceType.InterfaceIsDual)]
 public interface IApiBridge
@@ -24,6 +24,9 @@ public interface IApiBridge
 [ClassInterface(ClassInterfaceType.None)]
 public class ApiBridge(IMediator mediator, ApiRegistry registry, IpcLogger logger) : IApiBridge
 {
+    /// <summary>The name under which this bridge object is registered in WebView2 (<see cref="IpcNames.HostObjectName"/>).</summary>
+    public const string HostObjectName = IpcNames.HostObjectName;
+
     public const string UnknownApiCode = "UnknownApi";
     public const string BadRequestCode = "BadRequest";
     public const string InternalCode = "Internal";

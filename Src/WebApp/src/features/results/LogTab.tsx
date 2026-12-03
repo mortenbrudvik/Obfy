@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import Notice from "../../components/Notice";
 import Toggle from "../../components/Toggle";
 import { strings } from "../../strings";
 import type { LogLine } from "../../types/domain";
@@ -13,6 +14,8 @@ interface LogTabProps {
   onClear: () => void;
   /** How many older lines the page let go of to keep the list short. */
   trimmed?: number;
+  /** Why reading the initial log failed. */
+  loadError?: string | null;
   /** Why the last clear failed. */
   clearError?: string | null;
 }
@@ -20,7 +23,7 @@ interface LogTabProps {
 const COPIED_MS = 2000;
 
 /** The whole log: all lines or problems only, with timestamps and wrapping on request, to copy or clear. */
-export default function LogTab({ lines, options, onOptionsChange, onClear, trimmed = 0, clearError = null }: LogTabProps) {
+export default function LogTab({ lines, options, onOptionsChange, onClear, trimmed = 0, loadError = null, clearError = null }: LogTabProps) {
   const text = strings.results.logView;
   const shown = visibleLines(lines, options.problemsOnly);
   const [copied, setCopied] = useState(false);
@@ -69,6 +72,7 @@ export default function LogTab({ lines, options, onOptionsChange, onClear, trimm
         {copyFailed && <span className="help" role="alert">{text.copyFailed}</span>}
         {clearError && <span className="help" role="alert">{clearError}</span>}
       </div>
+      {loadError && <Notice tone="error">{loadError}</Notice>}
       {trimmed > 0 && <p className="help" role="status">{text.trimmed(MAX_LOG_LINES, trimmed)}</p>}
       <div className={`log ${options.wrap ? "wrap" : "nowrap"} tall`} role="log" tabIndex={0} aria-label={strings.results.log}>
         {shown.length === 0 ? (

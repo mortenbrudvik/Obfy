@@ -385,7 +385,9 @@ public sealed class ReviewFixesWave2AppTests : IDisposable
         var notices1 = _h.Input.GetSnapshot().Notices;
         notices1.Count.ShouldBe(2);
         notices1.ShouldContain(n => n.Title == "Unrelated");
-        notices1.Single(n => n.Title == "Unknown configuration keys").Message.ShouldContain("unknownOne");
+        var unknown1 = notices1.Single(n => n.Title == "Unknown configuration keys");
+        unknown1.Message.ShouldContain("unknownOne");
+        unknown1.Code.ShouldBe(ConfigFile.UnknownKeysNoticeCode);
 
         var d2 = new BlockingDialogs { FilesResult = [secondBad] };
         d2.Release();
@@ -397,6 +399,7 @@ public sealed class ReviewFixesWave2AppTests : IDisposable
         var replaced = notices2.Single(n => n.Title == "Unknown configuration keys");
         replaced.Message.ShouldContain("unknownTwo");
         replaced.Message.ShouldNotContain("unknownOne");
+        replaced.Code.ShouldBe(ConfigFile.UnknownKeysNoticeCode);
 
         var d3 = new BlockingDialogs { FilesResult = [clean] };
         d3.Release();

@@ -51,7 +51,8 @@ public class OpenConfigRequestHandler(
             NoticeLevel.Error,
             ConfigFile.ConfigLoadErrorNoticePrefix,
             null,
-            publish);
+            publish,
+            ConfigFile.ConfigLoadErrorNoticeCode);
 
     internal static void ApplyUnknownKeysNotice(InputSession? input, IReadOnlyList<string> unknownKeys, bool publish = true) =>
         input?.ReplaceNoticeWithPrefix(
@@ -59,7 +60,8 @@ public class OpenConfigRequestHandler(
             NoticeLevel.Warning,
             "Unknown configuration keys",
             unknownKeys.Count > 0 ? ConfigFile.FormatUnknownKeysNotice(unknownKeys) : null,
-            publish);
+            publish,
+            ConfigFile.UnknownKeysNoticeCode);
 }
 
 public class LoadConfigRequestHandler(

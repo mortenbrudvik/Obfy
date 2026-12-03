@@ -32,14 +32,34 @@ export class ApiTimeoutError extends Error {
   }
 }
 
-/** The error half of the host's envelope is `{code,message}`; a bare string is accepted too. */
-function envelopeError(error: unknown): string | undefined {
-  if (typeof error === "string") return error || undefined;
-  if (error && typeof error === "object" && "message" in error) {
-    const message = (error as { message: unknown }).message;
-    if (typeof message === "string" && message) return message;
+/** A structured error returned by the .NET side (`{ success: false, error: { code, message } }`). */
+export class ApiClientError extends Error {
+  readonly code: string;
+  readonly service: string;
+  readonly method: string;
+
+  constructor(code: string, message: string, service = "", method = "") {
+    super(message);
+    this.name = "ApiClientError";
+    this.code = code;
+    this.service = service;
+    this.method = method;
   }
-  return undefined;
+}
+
+/** The error half of the host's envelope is `{code,message}`; a bare string is accepted too. */
+function parseEnvelopeError(error: unknown): { code: string; message?: string } {
+  if (typeof error === "string") {
+    return { code: "Unknown", message: error || undefined };
+  }
+  if (error && typeof error === "object") {
+    const rawCode = "code" in error ? (error as { code: unknown }).code : undefined;
+    const rawMessage = "message" in error ? (error as { message: unknown }).message : undefined;
+    const code = typeof rawCode === "string" && rawCode ? rawCode : "Unknown";
+    const message = typeof rawMessage === "string" && rawMessage ? rawMessage : undefined;
+    return { code, message };
+  }
+  return { code: "Unknown" };
 }
 
 export class WebViewApiClient {
@@ -72,7 +92,8 @@ export class WebViewApiClient {
     const result = timeoutMs === null ? await invocation : await withTimeout(invocation, timeoutMs, service, method);
     const parsed = JSON.parse(result);
     if (parsed.success === false) {
-      throw new Error(envelopeError(parsed.error) ?? `API call failed: ${service}.${method}`);
+      const { code, message } = parseEnvelopeError(parsed.error);
+      throw new ApiClientError(code, message ?? `API call failed: ${service}.${method}`, service, method);
     }
     return parsed.data as T;
   }

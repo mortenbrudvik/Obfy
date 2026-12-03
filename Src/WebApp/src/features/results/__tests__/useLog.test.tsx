@@ -6,7 +6,7 @@ vi.mock("../../../interop/WebViewApiClient", () => ({ apiClient: { call: vi.fn()
 import { mockBridge } from "../../../test/bridge";
 import type { LogSnapshot } from "../../../types/domain";
 import { line } from "./fixtures";
-import { useLog } from "../useLog";
+import { useLog, useLogState } from "../useLog";
 
 const messages = (lines: readonly { message: string }[]) => lines.map((l) => l.message);
 
@@ -71,5 +71,42 @@ describe("useLog", () => {
     expect(result.current.lines).toHaveLength(5000);
     expect(result.current.trimmed).toBe(100);
     expect(result.current.lines[0].message).toBe("l101");
+  });
+
+  it("surfacesLoadError_whenInitialLogGetRejects_andClearsItOnClear", async () => {
+    const host = mockBridge({
+      "log.get": () => {
+        throw new Error("Log buffer unavailable.");
+      },
+      "log.clear": (): LogSnapshot => ({ revision: 2, lines: [] }),
+    });
+
+    const { result } = renderHook(() => useLog());
+    await waitFor(() => expect(result.current.loadError).toBe("Could not read the log (Log buffer unavailable)."));
+    expect(result.current.lines).toEqual([]);
+
+    host.push("log.cleared", { revision: 3, lines: [] });
+    expect(result.current.loadError).toBeNull();
+  });
+
+  it("refreshesLogOnDemand_clearingPriorLoadError", async () => {
+    let fail = true;
+    mockBridge({
+      "log.get": (): LogSnapshot => {
+        if (fail) throw new Error("Log buffer unavailable.");
+        return { revision: 4, lines: [line(1, "Info", "Recovered line")] };
+      },
+    });
+
+    const { result } = renderHook(() => useLogState());
+    await waitFor(() => expect(result.current.loadError).toBe("Could not read the log (Log buffer unavailable)."));
+
+    fail = false;
+    await act(async () => {
+      await result.current.refresh();
+    });
+
+    expect(result.current.loadError).toBeNull();
+    expect(messages(result.current.lines)).toEqual(["Recovered line"]);
   });
 });

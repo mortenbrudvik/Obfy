@@ -14,22 +14,36 @@ public static class PackingApplicator
     internal static string Pack(
         string assemblyPath,
         ObfySettings settings,
-        string inputPath,
-        ICollection<string> warnings)
+        string runtimeConfigSourcePath,
+        ICollection<string> warnings) =>
+        Pack(assemblyPath, settings, runtimeConfigSourcePath, warnings, out _);
+
+    internal static string Pack(
+        string assemblyPath,
+        ObfySettings settings,
+        string runtimeConfigSourcePath,
+        ICollection<string> warnings,
+        out int emittedWarnings,
+        string? reportedAssemblyPath = null)
     {
         string packed;
         if (settings.Packing.IsPortable)
         {
             var signingKey = AssemblySigner.TryLoadKey(settings.Signing);
-            packed = ManagedLauncherPacker.Pack(assemblyPath, inputPath, signingKey);
+            packed = ManagedLauncherPacker.Pack(assemblyPath, runtimeConfigSourcePath, signingKey);
         }
         else
         {
-            packed = NativePacker.Pack(assemblyPath, settings, inputPath);
+            packed = NativePacker.Pack(assemblyPath, settings, runtimeConfigSourcePath);
         }
 
-        AddPackedWarnings(assemblyPath, settings.Packing, packed, warnings);
-        return packed;
+        var reportAssembly = reportedAssemblyPath ?? assemblyPath;
+        var reportPacked = reportedAssemblyPath is null
+            ? packed
+            : (settings.Packing.IsPortable ? ManagedLauncherPacker.LauncherPathFor(reportAssembly) : reportAssembly);
+
+        emittedWarnings = AddPackedWarnings(reportAssembly, settings.Packing, reportPacked, warnings);
+        return reportPacked;
     }
 
     /// <summary>
@@ -43,18 +57,23 @@ public static class PackingApplicator
         return packed;
     }
 
-    private static void AddPackedWarnings(
+    private static int AddPackedWarnings(
         string assemblyPath, PackingSettings packing, string packed, ICollection<string> warnings)
     {
         if (packing.IsPortable)
         {
             warnings.Add("Packed launcher: " + packed);
-            return;
+            return 1;
         }
 
         warnings.Add("Packed native host: " + packed);
         if (string.Equals(Path.GetExtension(assemblyPath), ".dll", StringComparison.OrdinalIgnoreCase))
+        {
             warnings.Add(DllExtensionWarning);
+            return 2;
+        }
+
+        return 1;
     }
 
     /// <summary>

@@ -166,12 +166,14 @@ public static class NativePacker
     /// <summary>
     /// Encrypts the obfuscated PE at <paramref name="assemblyPath"/> into an overlay, stamps the
     /// embedded native host, and replaces the managed PE in place. The AES key is random for
-    /// this pack and is not the <c>.obfycache</c> digest. Throws
+    /// this pack and is not the <c>.obfycache</c> digest. <paramref name="runtimeConfigSourcePath"/>
+    /// identifies the assembly whose sibling <c>.runtimeconfig.json</c> (and fallback TFM) is
+    /// preserved in the generated runtime configuration. Throws
     /// <see cref="InvalidOperationException"/> without a <c>Packing failed:</c> prefix.
     /// The swap is transactional: if the runtimeconfig cannot be published the original PE is
     /// restored, and a payload the host cannot run is refused before any file is touched.
     /// </summary>
-    public static string Pack(string assemblyPath, ObfySettings settings, string inputPath)
+    public static string Pack(string assemblyPath, ObfySettings settings, string runtimeConfigSourcePath)
     {
         if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
             throw new InvalidOperationException("Packing requires an existing assembly file.");
@@ -184,7 +186,7 @@ public static class NativePacker
         }
 
         // Decide whether the payload can run under the packed host before anything on disk changes.
-        var target = ResolvePayloadTarget(managed, inputPath);
+        var target = ResolvePayloadTarget(managed, runtimeConfigSourcePath);
         ValidatePayloadTarget(target);
         var tfmMajor = target.Major;
 
@@ -213,7 +215,7 @@ public static class NativePacker
                 output.Write(ciphertext);
             }
 
-            File.WriteAllText(runtimeConfigTemp, BuildRuntimeConfig(tfmMajor, inputPath));
+            File.WriteAllText(runtimeConfigTemp, BuildRuntimeConfig(tfmMajor, runtimeConfigSourcePath));
 
             Publish(tempPath, assemblyPath, runtimeConfigTemp, runtimeConfigPath);
             return assemblyPath;
@@ -392,9 +394,9 @@ public static class NativePacker
     /// roll-forward policy) are kept, with any <c>Microsoft.*</c> framework raised to at least
     /// <paramref name="major"/>. Otherwise a minimal <c>Microsoft.NETCore.App</c> config is generated.
     /// </summary>
-    internal static string BuildRuntimeConfig(uint major, string inputPath)
+    internal static string BuildRuntimeConfig(uint major, string runtimeConfigSourcePath)
     {
-        var original = TryReadRuntimeOptions(Path.ChangeExtension(inputPath, ".runtimeconfig.json"));
+        var original = TryReadRuntimeOptions(Path.ChangeExtension(runtimeConfigSourcePath, ".runtimeconfig.json"));
         if (original is not null)
         {
             original["tfm"] = $"net{major}.0";
@@ -464,14 +466,14 @@ public static class NativePacker
         public override string ToString() => $"{Framework} {FullVersion ?? $"{Major}.0"}";
     }
 
-    internal static uint ResolveTfmMajor(byte[] managed, string inputPath) =>
-        ResolvePayloadTarget(managed, inputPath).Major;
+    internal static uint ResolveTfmMajor(byte[] managed, string runtimeConfigSourcePath) =>
+        ResolvePayloadTarget(managed, runtimeConfigSourcePath).Major;
 
-    internal static PayloadTarget ResolvePayloadTarget(byte[] managed, string inputPath)
+    internal static PayloadTarget ResolvePayloadTarget(byte[] managed, string runtimeConfigSourcePath)
     {
         if (TryTargetFromAttribute(managed, out var target))
             return target;
-        if (TryTfmFromRuntimeConfig(Path.ChangeExtension(inputPath, ".runtimeconfig.json"), out var major))
+        if (TryTfmFromRuntimeConfig(Path.ChangeExtension(runtimeConfigSourcePath, ".runtimeconfig.json"), out var major))
             return new PayloadTarget(".NETCoreApp", major);
         if (TryTfmFromFrameworkReference(managed, out major))
             return new PayloadTarget(".NETCoreApp", major);

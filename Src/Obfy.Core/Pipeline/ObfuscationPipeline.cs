@@ -33,22 +33,49 @@ public class ObfuscationPipeline : IObfuscationPipeline
     }
 
     /// <inheritdoc/>
-    public async Task<ObfuscationResult> ExecuteAsync(PipelineContext context, CancellationToken cancellationToken = default)
+    public Task<ObfuscationResult> ExecuteAsync(PipelineContext context, CancellationToken cancellationToken = default) =>
+        ExecuteCoreAsync(context, minPriorityInclusive: null, maxPriorityExclusive: null, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<ObfuscationResult> ExecutePhaseRangeAsync(
+        PipelineContext context,
+        int minPriorityInclusive,
+        int maxPriorityExclusive,
+        CancellationToken cancellationToken = default) =>
+        ExecuteCoreAsync(context, minPriorityInclusive, maxPriorityExclusive, cancellationToken);
+
+    private async Task<ObfuscationResult> ExecuteCoreAsync(
+        PipelineContext context,
+        int? minPriorityInclusive,
+        int? maxPriorityExclusive,
+        CancellationToken cancellationToken)
     {
+        ArgumentNullException.ThrowIfNull(context);
         var stopwatch = Stopwatch.StartNew();
 
         _logger.LogInformation("Starting obfuscation pipeline for {TargetType}", context.TargetType);
 
         try
         {
-            var applicableObfuscators = _obfuscators
+            var allApplicable = _obfuscators
                 .Where(o => o.SupportsTargetType(context.TargetType))
                 .Where(o => o.IsEnabled(context.Settings))
                 .ToList();
 
-            _logger.LogDebug("Executing {Count} applicable obfuscators", applicableObfuscators.Count);
+            if (!context.InapplicableTechniquesWarned)
+            {
+                context.InapplicableTechniquesWarned = true;
+                WarnAboutInapplicableTechniques(context, allApplicable);
+            }
 
-            WarnAboutInapplicableTechniques(context, applicableObfuscators);
+            var applicableObfuscators = minPriorityInclusive.HasValue || maxPriorityExclusive.HasValue
+                ? allApplicable
+                    .Where(o => (!minPriorityInclusive.HasValue || o.Priority >= minPriorityInclusive.Value)
+                             && (!maxPriorityExclusive.HasValue || o.Priority < maxPriorityExclusive.Value))
+                    .ToList()
+                : allApplicable;
+
+            _logger.LogDebug("Executing {Count} applicable obfuscators", applicableObfuscators.Count);
 
             foreach (var obfuscator in applicableObfuscators)
             {

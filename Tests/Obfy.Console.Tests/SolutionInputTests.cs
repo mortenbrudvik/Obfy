@@ -832,7 +832,7 @@ public class SolutionInputTests : IDisposable
         var b = ConsoleTestAssembly.Create(_tempDirectory, "B.dll", "Beta");
         var folder = Path.Combine(_tempDirectory, "protected");
         CommandLineTestHelpers.Invoke(
-            Program.CreateRootCommand(), $"\"{a}\" \"{b}\" -o \"{folder}\" -l minimal --string-encrypt --no-logo", out _)
+            Program.CreateRootCommand(), $"\"{a}\" \"{b}\" -o \"{folder}\" -l minimal --string-encrypt --no-symbol-renaming --no-logo", out _)
             .ShouldBe(0);
         return (Path.Combine(folder, "A.dll"), Path.Combine(folder, "B.dll"));
     }

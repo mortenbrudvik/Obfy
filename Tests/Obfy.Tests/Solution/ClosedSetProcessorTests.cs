@@ -355,7 +355,8 @@ public class ClosedSetProcessorTests
         await File.WriteAllTextAsync(existingLib, "keep-me");
 
         var failingPipeline = new Mock<IObfuscationPipeline>();
-        failingPipeline.SetupSequence(p => p.ExecuteAsync(It.IsAny<PipelineContext>(), It.IsAny<CancellationToken>()))
+        failingPipeline.SetupSequence(p => p.ExecutePhaseRangeAsync(
+                It.IsAny<PipelineContext>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ObfuscationResult.Successful(new ObfuscationStatistics()))
             .ReturnsAsync(ObfuscationResult.Failed("boom"));
 
@@ -946,12 +947,305 @@ public class ClosedSetProcessorTests
             r.OutputPath == outLib && r.Warnings.Any(w => w.Contains("Packing skipped")));
     }
 
+    [Fact]
+    public async Task ExecuteAsync_PhasedPipeline_RenamesInjectedRuntimeHelpers_PreservesPinnedAttributes_AndRecordsOriginalSkippedNames()
+    {
+        const string siblingSource = """
+            namespace Sibling.Api;
+            public static class SiblingHelper
+            {
+                public static int Offset() => 7;
+            }
+            """;
+        const string libSource = """
+            using System;
+            namespace Lib.Api;
+            public class Greeter
+            {
+                public static string Hello() => "secret-lib-greeting";
+                public static int Compute(int x)
+                {
+                    var total = 0;
+                    for (var i = 0; i < x; i++)
+                        total += i + 10000;
+                    return total;
+                }
+                public static int UnicornTryCatchLib(int x)
+                {
+                    try { return x / (x - 1); }
+                    catch (DivideByZeroException) { return -1; }
+                }
+                public static T UnicornGenericLib<T>(T value) => value;
+            }
+            """;
+        const string appSource = """
+            using System;
+            using Lib.Api;
+            using Sibling.Api;
+            internal static class AppHelper
+            {
+                internal static string Format(string msg) => msg + "!";
+            }
+            public static class Program
+            {
+                public static void Main() { }
+                public static string Run() =>
+                    AppHelper.Format(Greeter.Hello()) + ":" + Greeter.Compute(3) + ":" + SiblingHelper.Offset();
+                public static int UnicornTryCatchApp(int x)
+                {
+                    try { return x + 42; }
+                    catch (Exception) { return 0; }
+                }
+                public static T UnicornGenericApp<T>(T value) => value;
+            }
+            """;
+
+        using var fixture = new ClosedSetEmit();
+        var siblingPath = fixture.CompileSource(siblingSource, "SiblingDep", OutputKind.DynamicallyLinkedLibrary);
+        var libPath = fixture.CompileSource(
+            libSource,
+            "Lib",
+            OutputKind.DynamicallyLinkedLibrary,
+            embeddedResource: ("LibData.txt", "resource-payload-bytes"u8.ToArray()));
+        var appPath = fixture.CompileSource(
+            appSource,
+            "App",
+            OutputKind.ConsoleApplication,
+            referencePaths: [libPath, siblingPath],
+            embeddedResource: ("AppData.txt", "app-resource-payload"u8.ToArray()));
+        var outputDir = Path.Combine(fixture.Root, "phased-closed-out");
+
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            DependencyEmbedding =
+            {
+                Enabled = true,
+                ExcludePatterns = ["Lib.dll"]
+            },
+            StringEncryption = { Enabled = true, MinStringLength = 4 },
+            ConstantEncryption = { Enabled = true },
+            ResourceEncryption = { Enabled = true },
+            ControlFlow = { Enabled = true, Mode = ControlFlowMode.Switch, Intensity = 100 },
+            Virtualization = { Enabled = true, MaxMethods = 16 },
+            Watermark = { Enabled = true, Id = "closed-set-wm-42" },
+            SymbolRenaming =
+            {
+                Enabled = true,
+                Mode = NamingMode.Sequential,
+                PreservePublicApi = false,
+                RenameTypes = true,
+                RenameMethods = true,
+                RenameFields = true,
+                RenameProperties = true,
+                RenameEvents = true,
+                RenameNamespaces = true,
+                RenameParameters = true
+            },
+            Protection =
+            {
+                AntiDebug = true,
+                AntiDump = true,
+                AntiTamper = { Enabled = true, CheckEntryPoint = true, CheckModuleInitializer = true },
+                AntiDecompiler = { Enabled = true, AddDecoyAttributes = true, InjectJunkTypes = false },
+                MethodEncryption = true,
+                ReferenceProxy = true
+            }
+        };
+
+        var result = await CreateRealProcessor().ExecuteAsync(
+            [
+                new ClosedSetInput { AssemblyPath = libPath, Hints = new ProjectSettingsHints() },
+                new ClosedSetInput { AssemblyPath = appPath, Hints = new ProjectSettingsHints() }
+            ],
+            outputDir,
+            settings);
+
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+        result.ModuleResults.Count.ShouldBe(2);
+
+        var outLib = Path.Combine(outputDir, "Lib.dll");
+        var outApp = Path.Combine(outputDir, "App.exe");
+
+        // 1. All non-pinned runtime helper types & Obfy.Runtime namespace are renamed; pinned attributes stay intact.
+        string[] nonPinnedHelperNames =
+        [
+            "<StringDecryptor>",
+            "<ConstantDecryptor>",
+            "<ResourceDecryptor>",
+            "<AntiTamper>",
+            "<AntiDebug>",
+            "<AntiDump>",
+            "<MethodCrypt>",
+            "<DependencyResolver>",
+            "<Embed>",
+            "<RefProxy>",
+            "Vm"
+        ];
+        string[] pinnedAttributeNames =
+        [
+            ObfuscatorHelpers.PinnedAttributeNames.Watermark,
+            ObfuscatorHelpers.PinnedAttributeNames.ConfusedBy,
+            ObfuscatorHelpers.PinnedAttributeNames.Dotfuscator
+        ];
+
+        using (var libMod = ModuleDefMD.Load(await File.ReadAllBytesAsync(outLib)))
+        {
+            var typeNames = libMod.GetTypes().Select(t => t.Name.String).ToList();
+            foreach (var helper in nonPinnedHelperNames)
+                typeNames.ShouldNotContain(helper, $"Lib.dll left {helper} unrenamed");
+            libMod.GetTypes()
+                .Where(t => t.Namespace.String == "Obfy.Runtime")
+                .Select(t => t.Name.String)
+                .ShouldBe([ObfuscatorHelpers.PinnedAttributeNames.Watermark]);
+            foreach (var pinned in pinnedAttributeNames)
+                typeNames.ShouldContain(pinned, $"Lib.dll lost pinned attribute {pinned}");
+        }
+
+        using (var appMod = ModuleDefMD.Load(await File.ReadAllBytesAsync(outApp)))
+        {
+            var typeNames = appMod.GetTypes().Select(t => t.Name.String).ToList();
+            foreach (var helper in nonPinnedHelperNames)
+                typeNames.ShouldNotContain(helper, $"App.exe left {helper} unrenamed");
+            appMod.GetTypes()
+                .Where(t => t.Namespace.String == "Obfy.Runtime")
+                .Select(t => t.Name.String)
+                .ShouldBe([ObfuscatorHelpers.PinnedAttributeNames.Watermark]);
+            foreach (var pinned in pinnedAttributeNames)
+                typeNames.ShouldContain(pinned, $"App.exe lost pinned attribute {pinned}");
+        }
+
+        // 2. SkippedItems from pre-rename passes record original (pre-rename) symbol names.
+        var libResult = result.ModuleResults[0];
+        var appResult = result.ModuleResults[1];
+        libResult.SkippedItems.ShouldContain(s => s.ItemName.Contains("UnicornTryCatchLib", StringComparison.Ordinal));
+        libResult.SkippedItems.ShouldContain(s => s.ItemName.Contains("UnicornGenericLib", StringComparison.Ordinal));
+        appResult.SkippedItems.ShouldContain(s => s.ItemName.Contains("UnicornTryCatchApp", StringComparison.Ordinal));
+        appResult.SkippedItems.ShouldContain(s => s.ItemName.Contains("UnicornGenericApp", StringComparison.Ordinal));
+
+        // 3. Every module 0..N-1 receives its own renaming statistics, SymbolRenaming ProcessingTime, and SymbolMap.
+        for (var i = 0; i < result.ModuleResults.Count; i++)
+        {
+            var moduleResult = result.ModuleResults[i];
+            moduleResult.Statistics.TypesRenamed.ShouldBeGreaterThan(0, $"Module {i} TypesRenamed");
+            moduleResult.Statistics.MethodsRenamed.ShouldBeGreaterThan(0, $"Module {i} MethodsRenamed");
+            moduleResult.ProcessingTimes.ShouldContain(
+                p => p.ObfuscatorName == "SymbolRenaming" && p.TransformationsApplied > 0,
+                $"Module {i} missing SymbolRenaming processing time");
+            moduleResult.SymbolMap.ShouldNotBeEmpty($"Module {i} SymbolMap");
+        }
+
+        libResult.SymbolMap.Keys.ShouldContain("Type:Lib.Api.Greeter");
+        libResult.SymbolMap.Keys.ShouldNotContain("Type:AppHelper");
+        appResult.SymbolMap.Keys.ShouldContain("Type:AppHelper");
+        appResult.SymbolMap.Keys.ShouldContain("Method:Program.Run(System.String ())");
+        appResult.SymbolMap.Keys.ShouldNotContain("Type:Lib.Api.Greeter");
+
+        // 4. Combined ClosedSetResult.SymbolMap preserves unique keys and disambiguates colliding keys with different targets.
+        result.SymbolMap.Keys.ShouldContain("Type:Lib.Api.Greeter");
+        result.SymbolMap.Keys.ShouldContain("Type:AppHelper");
+        result.SymbolMap.Keys.ShouldContain("Type:[Lib.dll] Obfy.Runtime.<StringDecryptor>");
+        result.SymbolMap.Keys.ShouldContain("Type:[App.exe] Obfy.Runtime.<StringDecryptor>");
+        result.SymbolMap["Type:[Lib.dll] Obfy.Runtime.<StringDecryptor>"]
+            .ShouldNotBe(result.SymbolMap["Type:[App.exe] Obfy.Runtime.<StringDecryptor>"]);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_PhasedPipeline_WithRenamedRuntimeHelpers_StillExecutesCleanly()
+    {
+        const string libSource = """
+            namespace Lib.Api;
+            public class Greeter
+            {
+                public static string Hello() => "secret-hi";
+                public static int AddOffset(int x)
+                {
+                    var sum = 10000;
+                    for (var i = 0; i < 3; i++)
+                        sum += x + i;
+                    return sum;
+                }
+            }
+            """;
+        const string appSource = """
+            using Lib.Api;
+            public static class Program
+            {
+                public static void Main() { }
+                public static string Run() => Greeter.Hello() + ":" + Greeter.AddOffset(5);
+            }
+            """;
+
+        using var fixture = new ClosedSetEmit();
+        var libPath = fixture.CompileSource(libSource, "Lib", OutputKind.DynamicallyLinkedLibrary);
+        var appPath = fixture.CompileSource(appSource, "App", OutputKind.ConsoleApplication, libPath);
+        var outputDir = Path.Combine(fixture.Root, "phased-exec-out");
+
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            StringEncryption = { Enabled = true, MinStringLength = 4 },
+            ConstantEncryption = { Enabled = true },
+            ControlFlow = { Enabled = true, Mode = ControlFlowMode.Combined, Intensity = 100 },
+            Virtualization = { Enabled = true, MaxMethods = 16 },
+            Watermark = { Enabled = true, Id = "exec-wm" },
+            SymbolRenaming =
+            {
+                Enabled = true,
+                Mode = NamingMode.Sequential,
+                PreservePublicApi = false,
+                RenameTypes = true,
+                RenameMethods = true,
+                RenameFields = true,
+                RenameProperties = true,
+                RenameEvents = true,
+                RenameNamespaces = true,
+                RenameParameters = true
+            },
+            Protection =
+            {
+                AntiTamper = { Enabled = true, CheckEntryPoint = true, CheckModuleInitializer = true },
+                AntiDecompiler = { Enabled = true, AddDecoyAttributes = true, InjectJunkTypes = false },
+                ReferenceProxy = true
+            },
+            Metadata = { RemoveDebugInfo = true, RemoveAttributes = true, StripDocumentation = true }
+        };
+
+        var result = await CreateRealProcessor().ExecuteAsync(
+            [
+                new ClosedSetInput { AssemblyPath = libPath, Hints = new ProjectSettingsHints() },
+                new ClosedSetInput { AssemblyPath = appPath, Hints = new ProjectSettingsHints() }
+            ],
+            outputDir,
+            settings);
+
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+        var outLib = Path.Combine(outputDir, "Lib.dll");
+        var outApp = Path.Combine(outputDir, "App.exe");
+
+        using (var appMod = ModuleDefMD.Load(await File.ReadAllBytesAsync(outApp)))
+        {
+            appMod.GetTypes().ShouldNotContain(t => t.Name == "<StringDecryptor>");
+            appMod.GetTypes().ShouldNotContain(t => t.Name == "<AntiTamper>");
+            appMod.GetTypes().ShouldNotContain(t => t.Name == "Vm");
+            appMod.GetTypes().ShouldContain(t => t.Name == ObfuscatorHelpers.PinnedAttributeNames.Watermark);
+        }
+
+        // Verify post-rename phase (MetadataRemoval) also ran across both modules.
+        result.ModuleResults.ShouldAllBe(m =>
+            m.ProcessingTimes.Any(p => p.ObfuscatorName == "SymbolRenaming") &&
+            m.ProcessingTimes.Any(p => p.ObfuscatorName == "MetadataRemoval"));
+
+        InvokeProgramRun(outApp, outLib).ShouldBe("secret-hi:10018");
+    }
+
     private static ClosedSetProcessor CreateProcessor(IObfuscationPipeline? pipeline = null)
     {
         if (pipeline is null)
         {
             var pipelineMock = new Mock<IObfuscationPipeline>();
-            pipelineMock.Setup(p => p.ExecuteAsync(It.IsAny<PipelineContext>(), It.IsAny<CancellationToken>()))
+            pipelineMock.Setup(p => p.ExecutePhaseRangeAsync(
+                    It.IsAny<PipelineContext>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(ObfuscationResult.Successful(new ObfuscationStatistics()));
             pipeline = pipelineMock.Object;
         }
@@ -1043,8 +1337,21 @@ public class ClosedSetProcessorTests
 
         public string CompileExtra() => Compile(ExtraSource, "Extra", OutputKind.DynamicallyLinkedLibrary);
 
-        public string CompileSource(string source, string assemblyName, OutputKind kind, string? referencePath = null)
-            => Compile(source, assemblyName, kind, referencePath);
+        public string CompileSource(
+            string source,
+            string assemblyName,
+            OutputKind kind,
+            string? referencePath = null,
+            (string Name, byte[] Content)? embeddedResource = null)
+            => Compile(source, assemblyName, kind, referencePath is null ? null : [referencePath], destPath: null, embeddedResource);
+
+        public string CompileSource(
+            string source,
+            string assemblyName,
+            OutputKind kind,
+            IReadOnlyList<string> referencePaths,
+            (string Name, byte[] Content)? embeddedResource = null)
+            => Compile(source, assemblyName, kind, referencePaths, destPath: null, embeddedResource);
 
         public (ModuleDefMD Lib, ModuleDefMD App) LoadClosedSet()
             => LoadPair(CompileClosedSet());
@@ -1098,14 +1405,26 @@ public class ClosedSetProcessorTests
             OutputKind kind,
             string? referencePath = null,
             string? destPath = null)
+            => Compile(source, assemblyName, kind, referencePath is null ? null : [referencePath], destPath, embeddedResource: null);
+
+        private string Compile(
+            string source,
+            string assemblyName,
+            OutputKind kind,
+            IReadOnlyList<string>? referencePaths,
+            string? destPath,
+            (string Name, byte[] Content)? embeddedResource)
         {
             var tree = CSharpSyntaxTree.ParseText(source);
             var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
                 .Split(Path.PathSeparator)
                 .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                 .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p));
-            if (referencePath != null)
-                references = references.Append(MetadataReference.CreateFromFile(referencePath));
+            if (referencePaths != null)
+            {
+                foreach (var referencePath in referencePaths)
+                    references = references.Append(MetadataReference.CreateFromFile(referencePath));
+            }
 
             var compilation = CSharpCompilation.Create(
                 assemblyName,
@@ -1116,7 +1435,10 @@ public class ClosedSetProcessorTests
             var extension = kind == OutputKind.ConsoleApplication ? ".exe" : ".dll";
             var path = destPath ?? Path.Combine(_root, assemblyName + extension);
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            var emit = compilation.Emit(path);
+            var resources = embeddedResource is { } res
+                ? new[] { new ResourceDescription(res.Name, () => new MemoryStream(res.Content), isPublic: true) }
+                : null;
+            var emit = compilation.Emit(path, manifestResources: resources);
             emit.Success.ShouldBeTrue(string.Join("\n", emit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
             return path;
         }

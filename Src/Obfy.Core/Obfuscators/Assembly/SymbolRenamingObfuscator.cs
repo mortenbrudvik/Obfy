@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using dnlib.DotNet;
 using Microsoft.Extensions.Logging;
 using Obfy.Core.Models;
@@ -297,28 +298,50 @@ public class SymbolRenamingObfuscator : IObfuscator
     }
 
     /// <summary>
-    /// Renames symbols across a closed set with a single name-generator reset, then copies
-    /// renamed def names (and type namespaces) onto in-set <see cref="TypeRef"/>,
-    /// <see cref="MemberRef"/>, and <see cref="ExportedType"/> rows that resolved to those defs.
-    /// MemberRefs used from generic instantiations must be the instances CIL/MethodSpec hold;
-    /// see <see cref="EnumerateMemberRefs"/>. A single module gets the same treatment for the
-    /// references it holds to its own definitions (<see cref="ObfuscateAsync"/>).
+    /// Compatibility overload that routes a single shared context to all modules. Prefer
+    /// <see cref="RenameClosedSet(IReadOnlyList{ValueTuple{ModuleDef, ObfySettings, PipelineContext}}, CancellationToken)"/>
+    /// so injected runtime helpers, warnings, statistics, symbol maps, and timings are attributed per module.
     /// </summary>
     public void RenameClosedSet(
         IReadOnlyList<(ModuleDef Module, ObfySettings Settings)> modules,
         PipelineContext sharedContext,
         CancellationToken cancellationToken = default)
     {
+        ArgumentNullException.ThrowIfNull(modules);
+        ArgumentNullException.ThrowIfNull(sharedContext);
+
+        RenameClosedSet(
+            modules.Select(m => (m.Module, m.Settings, sharedContext)).ToList(),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Renames symbols across a closed set with a single name-generator reset, then copies
+    /// renamed def names (and type namespaces) onto in-set <see cref="TypeRef"/>,
+    /// <see cref="MemberRef"/>, and <see cref="ExportedType"/> rows that resolved to those defs.
+    /// Each module supplies its own <see cref="PipelineContext"/> so injected helper policies,
+    /// statistics, symbol maps, warnings, and processing times are attributed per module.
+    /// MemberRefs used from generic instantiations must be the instances CIL/MethodSpec hold;
+    /// see <see cref="EnumerateMemberRefs"/>. A single module gets the same treatment for the
+    /// references it holds to its own definitions (<see cref="ObfuscateAsync"/>).
+    /// </summary>
+    public void RenameClosedSet(
+        IReadOnlyList<(ModuleDef Module, ObfySettings Settings, PipelineContext Context)> modules,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(modules);
         _logger.LogDebug("Starting closed-set symbol renaming for {Count} modules", modules.Count);
+
+        if (modules.Count == 0)
+            return;
 
         _nameGenerator.Reset();
 
         var namespaceRenames = new Dictionary<string, string>(StringComparer.Ordinal);
-        var plans = new List<(ModuleDef Module, ObfySettings Settings, ClosedSetRenamePlan Plan)>(modules.Count);
-        var stats = new ObfuscationStatistics();
+        var plans = new List<(ModuleDef Module, ObfySettings Settings, PipelineContext Context, ClosedSetRenamePlan Plan)>(modules.Count);
 
         HashSet<string>? closedSetBamlTypes = null;
-        foreach (var (module, settings) in modules)
+        foreach (var (module, settings, _) in modules)
         {
             if (!settings.SymbolRenaming.PreserveXaml)
                 continue;
@@ -331,57 +354,111 @@ public class SymbolRenamingObfuscator : IObfuscator
             }
         }
 
-        foreach (var (module, settings) in modules)
+        foreach (var (module, settings, moduleContext) in modules)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ObfuscationAttributeRules.WarnIfInclusionsMatchedNothing(
-                module, settings, sharedContext.Warnings);
-
             var plan = new ClosedSetRenamePlan();
+            plans.Add((module, settings, moduleContext, plan));
+
+            if (!settings.SymbolRenaming.Enabled)
+                continue;
+
+            plan.Stopwatch.Start();
+            ObfuscationAttributeRules.WarnIfInclusionsMatchedNothing(
+                module, settings, moduleContext.Warnings);
             CollectClosedSetRenames(
-                module, settings, sharedContext, plan, namespaceRenames, closedSetBamlTypes, cancellationToken);
-            plans.Add((module, settings, plan));
+                module, settings, moduleContext, plan, namespaceRenames, closedSetBamlTypes, cancellationToken);
+            plan.Stopwatch.Stop();
         }
 
         // Resolve while original names still match; apply mutates defs that the resolver keys on.
         // Match in-set refs by assembly name + TFM path so two TFMs of the same identity
         // do not steal each other's TypeRefs via the shared AssemblyResolver cache.
-        var referenceUpdates = new ReferenceUpdates();
         var set = plans.ConvertAll(static p => p.Module);
-        foreach (var (module, _, _) in plans)
-            SnapshotReferences(module, set, referenceUpdates, sharedContext.Warnings, resolveOutsideSet: true);
+        foreach (var (module, _, moduleContext, plan) in plans)
+        {
+            plan.Stopwatch.Start();
+            SnapshotReferences(module, set, plan.ReferenceUpdates, moduleContext.Warnings, resolveOutsideSet: true);
+            plan.Stopwatch.Stop();
+        }
 
-        foreach (var (module, settings, plan) in plans)
+        foreach (var (module, settings, moduleContext, plan) in plans)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (!settings.SymbolRenaming.Enabled)
+                continue;
+
+            plan.Stopwatch.Start();
             var runtimeNames = SnapshotRuntimeNames(module);
-            ApplyClosedSetRenames(plan, namespaceRenames, sharedContext, stats);
+            ApplyClosedSetRenames(plan, namespaceRenames, moduleContext, plan.Statistics);
             RenameDerivedResources(module, runtimeNames);
 
             if (settings.SymbolRenaming.RenameParameters)
-                RenameCollectedParameters(plan.ParameterRenameMethods, settings.SymbolRenaming, stats, cancellationToken);
+                RenameCollectedParameters(plan.ParameterRenameMethods, settings.SymbolRenaming, plan.Statistics, cancellationToken);
+            plan.Stopwatch.Stop();
         }
 
         // One warning for the set, and only when none of the modules that asked for preserveXaml had a
         // bindable type. Per module, the same text was copied onto every output, so an assembly that
         // did have a view-model was warned about the libraries beside it.
-        var xamlPlans = plans.FindAll(static p => p.Settings.SymbolRenaming.PreserveXaml);
+        var xamlPlans = plans.FindAll(static p => p.Settings.SymbolRenaming.Enabled && p.Settings.SymbolRenaming.PreserveXaml);
         if (xamlPlans.Count > 0 && xamlPlans.TrueForAll(static p => p.Plan.XamlBindableSeen == 0))
-            sharedContext.Warnings.Add(ClosedSetNoXamlBindableTypes);
+            xamlPlans[0].Context.Warnings.Add(ClosedSetNoXamlBindableTypes);
 
-        ApplyReferenceUpdates(referenceUpdates);
-        sharedContext.Statistics.Merge(stats);
+        var totalStats = new ObfuscationStatistics();
+        foreach (var (_, settings, moduleContext, plan) in plans)
+        {
+            plan.Stopwatch.Start();
+            ApplyReferenceUpdates(plan.ReferenceUpdates);
+            plan.Stopwatch.Stop();
+
+            if (!settings.SymbolRenaming.Enabled)
+                continue;
+
+            moduleContext.Statistics.Merge(plan.Statistics);
+            totalStats.Merge(plan.Statistics);
+            RecordProcessingTime(moduleContext, Name, plan.Stopwatch.Elapsed, plan.Statistics.TotalTransformations);
+        }
 
         _logger.LogInformation(
             "Closed-set renamed {Types} types, {Methods} methods, {Fields} fields, {Properties} properties, {Parameters} parameters, {Events} events, {Namespaces} namespaces",
-            stats.TypesRenamed, stats.MethodsRenamed, stats.FieldsRenamed,
-            stats.PropertiesRenamed, stats.ParametersRenamed, stats.EventsRenamed, stats.NamespacesRenamed);
+            totalStats.TypesRenamed, totalStats.MethodsRenamed, totalStats.FieldsRenamed,
+            totalStats.PropertiesRenamed, totalStats.ParametersRenamed, totalStats.EventsRenamed, totalStats.NamespacesRenamed);
+    }
+
+    private static void RecordProcessingTime(
+        PipelineContext context,
+        string obfuscatorName,
+        TimeSpan duration,
+        int transformationsApplied)
+    {
+        for (var i = 0; i < context.ProcessingTimes.Count; i++)
+        {
+            var existing = context.ProcessingTimes[i];
+            if (string.Equals(existing.ObfuscatorName, obfuscatorName, StringComparison.Ordinal))
+            {
+                context.ProcessingTimes[i] = new ProcessingTimeEntry
+                {
+                    ObfuscatorName = obfuscatorName,
+                    Duration = existing.Duration + duration,
+                    TransformationsApplied = existing.TransformationsApplied + transformationsApplied
+                };
+                return;
+            }
+        }
+
+        context.ProcessingTimes.Add(new ProcessingTimeEntry
+        {
+            ObfuscatorName = obfuscatorName,
+            Duration = duration,
+            TransformationsApplied = transformationsApplied
+        });
     }
 
     private void CollectClosedSetRenames(
         ModuleDef module,
         ObfySettings moduleSettings,
-        PipelineContext sharedContext,
+        PipelineContext moduleContext,
         ClosedSetRenamePlan plan,
         Dictionary<string, string> namespaceRenames,
         IReadOnlySet<string>? closedSetBamlTypes,
@@ -404,7 +481,7 @@ public class SymbolRenamingObfuscator : IObfuscator
 
             if (settings.PreserveXaml &&
                 !type.IsGlobalModuleType &&
-                RuntimeInjection.ShouldRename(sharedContext, type) &&
+                RuntimeInjection.ShouldRename(moduleContext, type) &&
                 (IsXamlReferencedType(type, moduleXamlTypes) ||
                  IsXamlReferencedType(type, closedSetBamlTypes) ||
                  ObfuscatorHelpers.LooksLikeXamlBindable(type)))
@@ -414,10 +491,10 @@ public class SymbolRenamingObfuscator : IObfuscator
 
             if (ShouldSkipType(
                     type,
-                    sharedContext,
+                    moduleContext,
                     moduleSettings.Exclusions,
                     moduleSettings.Inclusions,
-                    sharedContext.Warnings,
+                    moduleContext.Warnings,
                     moduleXamlTypes,
                     closedSetBamlTypes))
             {
@@ -430,21 +507,21 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 var newName = _nameGenerator.Generate(type.Name, settings.Mode);
                 plan.TypeRenames[type] = newName;
-                sharedContext.SymbolMap[$"Type:{type.FullName}"] = newName;
+                moduleContext.SymbolMap[$"Type:{type.FullName}"] = newName;
             }
 
             if (settings.RenameMethods || settings.RenameParameters)
             {
                 foreach (var method in type.Methods)
                 {
-                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, sharedContext.Warnings))
+                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
                         continue;
 
                     if (settings.RenameMethods)
                     {
                         var newName = _nameGenerator.Generate(method.Name, settings.Mode);
                         plan.MethodRenames[method] = newName;
-                        sharedContext.SymbolMap[MethodSymbolKey(type, method)] = newName;
+                        moduleContext.SymbolMap[MethodSymbolKey(type, method)] = newName;
                     }
 
                     if (settings.RenameParameters)
@@ -456,11 +533,11 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 foreach (var field in type.Fields)
                 {
-                    if (CanRenameField(field, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, sharedContext.Warnings))
+                    if (CanRenameField(field, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
                     {
                         var newName = _nameGenerator.Generate(field.Name, settings.Mode);
                         plan.FieldRenames[field] = newName;
-                        sharedContext.SymbolMap[$"Field:{type.FullName}.{field.Name}"] = newName;
+                        moduleContext.SymbolMap[$"Field:{type.FullName}.{field.Name}"] = newName;
                     }
                 }
             }
@@ -469,11 +546,11 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 foreach (var property in type.Properties)
                 {
-                    if (CanRenameProperty(property, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, sharedContext.Warnings))
+                    if (CanRenameProperty(property, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
                     {
                         var newName = _nameGenerator.Generate(property.Name, settings.Mode);
                         plan.PropertyRenames[property] = newName;
-                        sharedContext.SymbolMap[$"Property:{type.FullName}.{property.Name}"] = newName;
+                        moduleContext.SymbolMap[$"Property:{type.FullName}.{property.Name}"] = newName;
                         if (property.GetMethod != null)
                             plan.MethodRenames[property.GetMethod] = "get_" + newName;
                         if (property.SetMethod != null)
@@ -486,11 +563,11 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 foreach (var evt in type.Events)
                 {
-                    if (CanRenameEvent(evt, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, sharedContext.Warnings))
+                    if (CanRenameEvent(evt, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
                     {
                         var newName = _nameGenerator.Generate(evt.Name, settings.Mode);
                         plan.EventRenames[evt] = newName;
-                        sharedContext.SymbolMap[$"Event:{type.FullName}.{evt.Name}"] = newName;
+                        moduleContext.SymbolMap[$"Event:{type.FullName}.{evt.Name}"] = newName;
                         if (evt.AddMethod != null)
                             plan.MethodRenames[evt.AddMethod] = "add_" + newName;
                         if (evt.RemoveMethod != null)
@@ -524,7 +601,7 @@ public class SymbolRenamingObfuscator : IObfuscator
     private static void ApplyClosedSetRenames(
         ClosedSetRenamePlan plan,
         Dictionary<string, string> namespaceRenames,
-        PipelineContext sharedContext,
+        PipelineContext moduleContext,
         ObfuscationStatistics stats)
     {
         foreach (var (type, newName) in plan.TypeRenames)
@@ -567,7 +644,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             foreach (var type in targets)
                 type.Namespace = newNs;
 
-            sharedContext.SymbolMap[$"Namespace:{originalNs}"] = newNs;
+            moduleContext.SymbolMap[$"Namespace:{originalNs}"] = newNs;
             stats.NamespacesRenamed++;
         }
     }
@@ -1503,6 +1580,9 @@ public class SymbolRenamingObfuscator : IObfuscator
 
     private sealed class ClosedSetRenamePlan
     {
+        public Stopwatch Stopwatch { get; } = new();
+        public ObfuscationStatistics Statistics { get; } = new();
+        public ReferenceUpdates ReferenceUpdates { get; } = new();
         public Dictionary<TypeDef, string> TypeRenames { get; } = new();
         public Dictionary<MethodDef, string> MethodRenames { get; } = new();
         public Dictionary<FieldDef, string> FieldRenames { get; } = new();

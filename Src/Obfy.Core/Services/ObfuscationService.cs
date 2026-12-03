@@ -62,7 +62,10 @@ public class ObfuscationService : IObfuscationService
             settings,
             options,
             dependencySearchDirectories: null,
+            runtimeConfigSourcePath: inputPath,
             cancellationToken);
+
+    private readonly record struct PreparedRunOutcome(ObfuscationResult Result, int PackingWarnings);
 
     private async Task<ObfuscationResult> ObfuscateCoreAsync(
         string inputPath,
@@ -70,6 +73,7 @@ public class ObfuscationService : IObfuscationService
         ObfySettings settings,
         ObfuscationRunOptions options,
         IReadOnlyList<string>? dependencySearchDirectories,
+        string runtimeConfigSourcePath,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -98,9 +102,38 @@ public class ObfuscationService : IObfuscationService
         if (prepared is null)
             return settingsFailure!;
 
-        settings = prepared;
-        var gatingWarnings = ApplyRuntimeProfileGating(settings, target.TargetType);
+        var gatingWarnings = ApplyRuntimeProfileGating(prepared, target.TargetType);
+        var outcome = await ObfuscatePreparedCoreAsync(
+            inputPath,
+            outputPath,
+            target,
+            isDirectory,
+            prepared,
+            gatingWarnings,
+            options,
+            dependencySearchDirectories,
+            runtimeConfigSourcePath,
+            cancellationToken).ConfigureAwait(false);
+        return outcome.Result;
+    }
 
+    /// <summary>
+    /// Runs obfuscation using settings that have already been cloned, leveled, validated, and
+    /// runtime-profile gated by the caller (e.g. <see cref="MergeAndObfuscateAsync"/> or
+    /// <see cref="ObfuscateCoreAsync"/>), avoiding redundant preparation/gating.
+    /// </summary>
+    private async Task<PreparedRunOutcome> ObfuscatePreparedCoreAsync(
+        string inputPath,
+        string? outputPath,
+        ObfuscationTarget target,
+        bool isDirectory,
+        ObfySettings settings,
+        List<string> gatingWarnings,
+        ObfuscationRunOptions options,
+        IReadOnlyList<string>? dependencySearchDirectories,
+        string runtimeConfigSourcePath,
+        CancellationToken cancellationToken)
+    {
         // One cache key per run, from the settings the pipeline will actually use (after profile gating) and
         // the input as it is before the run starts. The same key serves the hit check and the write.
         var effectiveOutput = outputPath ?? GenerateOutputPath(inputPath);
@@ -150,7 +183,9 @@ public class ObfuscationService : IObfuscationService
             else if (cached is not null)
             {
                 _logger.LogInformation("Incremental cache hit");
-                return ReuseCachedOutput(inputPath, effectiveOutput, settings, gatingWarnings, cached);
+                return new PreparedRunOutcome(
+                    ReuseCachedOutput(inputPath, effectiveOutput, settings, gatingWarnings, cached),
+                    PackingWarnings: 0);
             }
         }
 
@@ -176,7 +211,9 @@ public class ObfuscationService : IObfuscationService
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError("Failed to load input ({ExceptionType})", ex.GetType().Name);
-            return ObfuscationResult.Failed($"Failed to load input: {ex.Message}", ex);
+            return new PreparedRunOutcome(
+                ObfuscationResult.Failed($"Failed to load input: {ex.Message}", ex),
+                PackingWarnings: 0);
         }
 
         if (target.TargetType == TargetType.Assembly &&
@@ -185,7 +222,9 @@ public class ObfuscationService : IObfuscationService
         {
             DisposeModule(context);
             _logger.LogWarning("Input already contains Obfy runtime helper types; run refused");
-            return ObfuscationResult.Failed(ProtectedInputGuard.Refusal(inputPath));
+            return new PreparedRunOutcome(
+                ObfuscationResult.Failed(ProtectedInputGuard.Refusal(inputPath)),
+                PackingWarnings: 0);
         }
 
         ILifetimeScope? runScope = null;
@@ -203,76 +242,39 @@ public class ObfuscationService : IObfuscationService
 
             if (!result.Success)
             {
-                return result;
+                return new PreparedRunOutcome(result, PackingWarnings: 0);
             }
 
             if (context.Statistics.TotalTransformations == 0)
                 context.Warnings.Add(ObfuscationWarnings.NoTransformations);
 
-            // Save the result
-            try
+            var saveOutcome = await SaveAndPackAsync(
+                context,
+                target.TargetType,
+                effectiveOutput,
+                settings,
+                runtimeConfigSourcePath,
+                cancellationToken).ConfigureAwait(false);
+            if (saveOutcome.Failure is not null)
+                return new PreparedRunOutcome(saveOutcome.Failure, PackingWarnings: 0);
+
+            if (cacheKey is not null)
             {
-                if (target.TargetType == TargetType.Assembly && !IncrementalCache.Invalidate(effectiveOutput))
-                {
-                    context.Warnings.Add(
-                        "A stale incremental cache file could not be removed: delete '"
-                        + IncrementalCache.CachePath(effectiveOutput) + "' before relying on the cache again.");
-                }
+                // Numbers only. The warnings a hit derives again (profile gating, the lines packing adds, the cache
+                // note of this run) are not part of the count.
+                var runRecord = new CachedRun(
+                    context.Statistics,
+                    context.SymbolMap.Count,
+                    context.SkippedItems.Count,
+                    Math.Max(
+                        0,
+                        context.Warnings.Count - gatingWarnings.Count - saveOutcome.PackingWarnings
+                            - (cacheNote is null ? 0 : 1)));
+                WriteIncrementalCache(inputPath, effectiveOutput, keySettings!, cacheKey, runRecord, context.Warnings);
+            }
 
-                switch (target.TargetType)
-                {
-                    case TargetType.Assembly:
-                        await _assemblyProcessor.SaveAsync(context, effectiveOutput, cancellationToken).ConfigureAwait(false);
-                        break;
-                    case TargetType.SourceCode:
-                        await _sourceProcessor.SaveAsync(context, effectiveOutput, cancellationToken).ConfigureAwait(false);
-                        break;
-                }
-
-                _logger.LogInformation("Obfuscation completed; output written");
-
-                if (settings.Packing.Enabled && target.TargetType != TargetType.Assembly)
-                {
-                    context.Warnings.Add(
-                        "Packing skipped: it applies only to assemblies with an entry point, not source.");
-                    _logger.LogWarning("Packing enabled but the target is {Type}", target.TargetType);
-                }
-
-                string? packedPath = null;
-                var packingWarnings = 0;
-                if (settings.Packing.Enabled && target.TargetType == TargetType.Assembly)
-                {
-                    try
-                    {
-                        var warningsBeforePacking = context.Warnings.Count;
-                        packedPath = PackingApplicator.Pack(
-                            effectiveOutput, settings, inputPath, context.Warnings);
-                        packingWarnings = context.Warnings.Count - warningsBeforePacking;
-                        _logger.LogInformation("Packed output written");
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        _logger.LogError("Packing failed ({ExceptionType})", ex.GetType().Name);
-                        return ObfuscationResult.Failed($"Packing failed: {ex.Message}", ex);
-                    }
-                }
-
-                if (cacheKey is not null)
-                {
-                    // Numbers only. The warnings a hit derives again (profile gating, the lines packing adds, the cache
-                    // note of this run) are not part of the count.
-                    var runRecord = new CachedRun(
-                        context.Statistics,
-                        context.SymbolMap.Count,
-                        context.SkippedItems.Count,
-                        Math.Max(
-                            0,
-                            context.Warnings.Count - gatingWarnings.Count - packingWarnings
-                                - (cacheNote is null ? 0 : 1)));
-                    WriteIncrementalCache(inputPath, effectiveOutput, keySettings!, cacheKey, runRecord, context.Warnings);
-                }
-
-                return ObfuscationResult.Successful(
+            return new PreparedRunOutcome(
+                ObfuscationResult.Successful(
                     context.Statistics,
                     inputPath: inputPath,
                     outputPath: effectiveOutput,
@@ -281,13 +283,8 @@ public class ObfuscationService : IObfuscationService
                     skippedItems: context.SkippedItems.ToList(),
                     symbolMap: new Dictionary<string, string>(context.SymbolMap),
                     warnings: context.Warnings.ToList(),
-                    packedLauncherPath: packedPath);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogError("Failed to save obfuscated output ({ExceptionType})", ex.GetType().Name);
-                return ObfuscationResult.Failed($"Failed to save output: {ex.Message}", ex);
-            }
+                    packedLauncherPath: saveOutcome.PackedPath),
+                saveOutcome.PackingWarnings);
         }
         finally
         {
@@ -296,6 +293,168 @@ public class ObfuscationService : IObfuscationService
             // success path; dispose here too so a pipeline/write failure cannot leak it.
             DisposeModule(context);
         }
+    }
+
+    private async Task<(ObfuscationResult? Failure, string? PackedPath, int PackingWarnings)> SaveAndPackAsync(
+        PipelineContext context,
+        TargetType targetType,
+        string effectiveOutput,
+        ObfySettings settings,
+        string runtimeConfigSourcePath,
+        CancellationToken cancellationToken)
+    {
+        if (targetType == TargetType.Assembly && settings.Packing.Enabled)
+        {
+            return await SaveAndPackStagedAsync(
+                context,
+                effectiveOutput,
+                settings,
+                runtimeConfigSourcePath,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            if (targetType == TargetType.Assembly && !IncrementalCache.Invalidate(effectiveOutput))
+            {
+                context.Warnings.Add(
+                    "A stale incremental cache file could not be removed: delete '"
+                    + IncrementalCache.CachePath(effectiveOutput) + "' before relying on the cache again.");
+            }
+
+            switch (targetType)
+            {
+                case TargetType.Assembly:
+                    await _assemblyProcessor.SaveAsync(context, effectiveOutput, cancellationToken).ConfigureAwait(false);
+                    break;
+                case TargetType.SourceCode:
+                    await _sourceProcessor.SaveAsync(context, effectiveOutput, cancellationToken).ConfigureAwait(false);
+                    break;
+            }
+
+            _logger.LogInformation("Obfuscation completed; output written");
+
+            if (settings.Packing.Enabled && targetType != TargetType.Assembly)
+            {
+                context.Warnings.Add(
+                    "Packing skipped: it applies only to assemblies with an entry point, not source.");
+                _logger.LogWarning("Packing enabled but the target is {Type}", targetType);
+            }
+
+            return (null, null, 0);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError("Failed to save obfuscated output ({ExceptionType})", ex.GetType().Name);
+            return (ObfuscationResult.Failed($"Failed to save output: {ex.Message}", ex), null, 0);
+        }
+    }
+
+    /// <summary>
+    /// Saves the obfuscated PE and runs packing inside a staging temp directory, committing the
+    /// packed executable, <c>.runtimeconfig.json</c>, and (for portable packing) payload assembly
+    /// to <paramref name="effectiveOutput"/> only after packing succeeds. On any packing failure,
+    /// the destination and any existing incremental cache remain untouched.
+    /// </summary>
+    private async Task<(ObfuscationResult? Failure, string? PackedPath, int PackingWarnings)> SaveAndPackStagedAsync(
+        PipelineContext context,
+        string effectiveOutput,
+        ObfySettings settings,
+        string runtimeConfigSourcePath,
+        CancellationToken cancellationToken)
+    {
+        var effectiveFull = Path.GetFullPath(effectiveOutput);
+        var effectiveDir = Path.GetDirectoryName(effectiveFull);
+        var stagingParent = !string.IsNullOrEmpty(effectiveDir) && Directory.Exists(effectiveDir)
+            ? effectiveDir
+            : Path.GetTempPath();
+        var stagingDir = Path.Combine(stagingParent, $".obfy-pack-{Guid.NewGuid():N}");
+
+        try
+        {
+            Directory.CreateDirectory(stagingDir);
+            var stagedOutput = Path.Combine(stagingDir, Path.GetFileName(effectiveFull));
+            await _assemblyProcessor.SaveAsync(context, stagedOutput, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Obfuscation completed; output written");
+
+            string packedPath;
+            int packingWarnings;
+            try
+            {
+                packedPath = PackingApplicator.Pack(
+                    stagedOutput,
+                    settings,
+                    runtimeConfigSourcePath,
+                    context.Warnings,
+                    out packingWarnings,
+                    reportedAssemblyPath: effectiveOutput);
+                _logger.LogInformation("Packed output written");
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError("Packing failed ({ExceptionType})", ex.GetType().Name);
+                return (ObfuscationResult.Failed($"Packing failed: {ex.Message}", ex), null, 0);
+            }
+
+            if (!IncrementalCache.Invalidate(effectiveOutput))
+            {
+                context.Warnings.Add(
+                    "A stale incremental cache file could not be removed: delete '"
+                    + IncrementalCache.CachePath(effectiveOutput) + "' before relying on the cache again.");
+            }
+
+            var commitFiles = BuildPackedCommitList(stagedOutput, effectiveFull, settings.Packing);
+            TransactionalFileCommit.Commit(
+                commitFiles,
+                onRestoreError: ex => _logger.LogError(
+                    "Failed to restore packed output from backup ({ExceptionType})", ex.GetType().Name),
+                onBackupDeleteError: ex => _logger.LogWarning(
+                    "Failed to delete packed backup file ({ExceptionType})", ex.GetType().Name),
+                cancellationToken);
+
+            return (null, packedPath, packingWarnings);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError("Failed to save obfuscated output ({ExceptionType})", ex.GetType().Name);
+            var message = ex is TransactionalFileCommit.CommitException
+                ? ex.Message
+                : $"Failed to save output: {ex.Message}";
+            return (ObfuscationResult.Failed(message, ex), null, 0);
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(stagingDir))
+                    Directory.Delete(stagingDir, recursive: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                _logger.LogWarning("Failed to clean up packing staging directory ({ExceptionType})", ex.GetType().Name);
+            }
+        }
+    }
+
+    private static List<(string Source, string Destination)> BuildPackedCommitList(
+        string stagedOutput,
+        string effectiveFull,
+        PackingSettings packing)
+    {
+        var files = new List<(string Source, string Destination)>(3)
+        {
+            (stagedOutput, effectiveFull)
+        };
+
+        var stagedSidecars = PackingApplicator.SidecarPaths(stagedOutput, packing).ToList();
+        var destSidecars = PackingApplicator.SidecarPaths(effectiveFull, packing).ToList();
+        for (var i = 0; i < stagedSidecars.Count; i++)
+        {
+            if (File.Exists(stagedSidecars[i]))
+                files.Add((stagedSidecars[i], destSidecars[i]));
+        }
+
+        return files;
     }
 
     /// <summary>
@@ -725,20 +884,19 @@ public class ObfuscationService : IObfuscationService
         if (prepared is null)
             return settingsFailure!;
 
-        var gatedSettings = prepared.Clone();
-        var gatingWarnings = ApplyRuntimeProfileGating(gatedSettings, TargetType.Assembly);
+        var gatingWarnings = ApplyRuntimeProfileGating(prepared, TargetType.Assembly);
 
         string? mergeCacheKey = null;
         ObfySettings? keySettings = null;
         string? mergeCacheNote = null;
-        if (gatedSettings.Incremental.Enabled && inputList.Any(p => PathIdentity.SameFile(p, outputPath)))
+        if (prepared.Incremental.Enabled && inputList.Any(p => PathIdentity.SameFile(p, outputPath)))
         {
             mergeCacheNote = InPlaceCacheNote;
             _logger.LogInformation("Incremental cache not used: the output replaces an input");
         }
-        else if (gatedSettings.Incremental.Enabled)
+        else if (prepared.Incremental.Enabled)
         {
-            keySettings = gatedSettings.Clone();
+            keySettings = prepared.Clone();
             try
             {
                 mergeCacheKey = IncrementalCache.ComputeMergeKey(inputList, keySettings);
@@ -760,7 +918,7 @@ public class ObfuscationService : IObfuscationService
             else if (cached is not null)
             {
                 _logger.LogInformation("Incremental cache hit");
-                return ReuseCachedOutput(inputList[0], outputPath, gatedSettings, gatingWarnings, cached);
+                return ReuseCachedOutput(inputList[0], outputPath, prepared, gatingWarnings, cached);
             }
         }
 
@@ -795,14 +953,20 @@ public class ObfuscationService : IObfuscationService
             innerSettings.Incremental.Enabled = false;
             var dependencySearchDirs = IncrementalCache.BuildMergeDependencySearchDirectories(
                 inputList, prepared.AssemblyMerge);
+            var mergedTarget = ObfuscationTarget.ForFile(tempMergedPath, outputPath, isDirectory: false);
 
-            var obfuscationResult = await ObfuscateCoreAsync(
+            var outcome = await ObfuscatePreparedCoreAsync(
                 tempMergedPath,
                 outputPath,
+                mergedTarget,
+                isDirectory: false,
                 innerSettings,
+                gatingWarnings,
                 ObfuscationRunOptions.Default,
                 dependencySearchDirs,
+                runtimeConfigSourcePath: inputList[0],
                 cancellationToken).ConfigureAwait(false);
+            var obfuscationResult = outcome.Result;
 
             // Add merge info to the result
             if (obfuscationResult.Success)
@@ -824,21 +988,13 @@ public class ObfuscationService : IObfuscationService
 
                 if (mergeCacheKey is not null)
                 {
-                    var packingWarnings = 0;
-                    if (gatedSettings.Packing.Enabled && obfuscationResult.PackedLauncherPath is not null)
-                    {
-                        packingWarnings = gatedSettings.Packing.IsPortable
-                            ? 1
-                            : (string.Equals(Path.GetExtension(outputPath), ".dll", StringComparison.OrdinalIgnoreCase) ? 2 : 1);
-                    }
-
                     var runRecord = new CachedRun(
                         obfuscationResult.Statistics,
                         obfuscationResult.SymbolMap.Count,
                         obfuscationResult.SkippedItems.Count,
                         Math.Max(
                             0,
-                            obfuscationResult.Warnings.Count - gatingWarnings.Count - packingWarnings
+                            obfuscationResult.Warnings.Count - gatingWarnings.Count - outcome.PackingWarnings
                                 - (mergeCacheNote is null ? 0 : 1)));
                     WriteMergeIncrementalCache(
                         inputList,

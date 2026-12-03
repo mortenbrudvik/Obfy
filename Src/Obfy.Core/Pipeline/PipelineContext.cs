@@ -111,6 +111,12 @@ public class PipelineContext
     public List<ProcessingTimeEntry> ProcessingTimes { get; } = new();
 
     /// <summary>
+    /// Tracks whether <see cref="ObfuscationPipeline"/> has already warned about enabled obfuscators
+    /// that do not apply to <see cref="TargetType"/>, preventing duplicate warnings across phased runs.
+    /// </summary>
+    internal bool InapplicableTechniquesWarned { get; set; }
+
+    /// <summary>
     /// Creates a context for assembly obfuscation.
     /// </summary>
     public static PipelineContext ForAssembly(ModuleDef module, ObfySettings settings)

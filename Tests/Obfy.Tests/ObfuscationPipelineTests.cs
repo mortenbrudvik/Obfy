@@ -182,6 +182,54 @@ public class ObfuscationPipelineTests
         obfuscator.Verify(o => o.ObfuscateAsync(It.IsAny<PipelineContext>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    [Fact]
+    public async Task ExecutePhaseRangeAsync_RunsOnlyInclusiveMinToExclusiveMax_AndWarnsInapplicableOnce()
+    {
+        var pre = EnabledObfuscator("Pre", 10, ObfuscationResult.Successful(new ObfuscationStatistics { StringsEncrypted = 1 }));
+        var mid = EnabledObfuscator("Mid", 50, ObfuscationResult.Successful(new ObfuscationStatistics { TypesRenamed = 2 }));
+        var post = EnabledObfuscator("Post", 90, ObfuscationResult.Successful(new ObfuscationStatistics { MetadataItemsRemoved = 3 }));
+
+        var sourceCounterpart = new Mock<IObfuscator>();
+        sourceCounterpart.Setup(o => o.Name).Returns("SourceMid");
+        sourceCounterpart.Setup(o => o.Priority).Returns(50);
+        sourceCounterpart.Setup(o => o.SupportsTargetType(TargetType.Assembly)).Returns(false);
+        sourceCounterpart.Setup(o => o.IsEnabled(It.IsAny<ObfySettings>())).Returns(true);
+
+        var sourceOnly = new Mock<IObfuscator>();
+        sourceOnly.Setup(o => o.Name).Returns("SourceOnly");
+        sourceOnly.Setup(o => o.Priority).Returns(77);
+        sourceOnly.Setup(o => o.SupportsTargetType(TargetType.Assembly)).Returns(false);
+        sourceOnly.Setup(o => o.IsEnabled(It.IsAny<ObfySettings>())).Returns(true);
+
+        var pipeline = new ObfuscationPipeline(
+            [post.Object, sourceOnly.Object, mid.Object, sourceCounterpart.Object, pre.Object],
+            new Mock<ILogger<ObfuscationPipeline>>().Object);
+        var context = new PipelineContext
+        {
+            TargetType = TargetType.Assembly,
+            Settings = new ObfySettings()
+        };
+
+        var phase1 = await pipeline.ExecutePhaseRangeAsync(context, int.MinValue, 50);
+        phase1.Success.ShouldBeTrue();
+        pre.Verify(o => o.ObfuscateAsync(context, It.IsAny<CancellationToken>()), Times.Once);
+        mid.Verify(o => o.ObfuscateAsync(context, It.IsAny<CancellationToken>()), Times.Never);
+        post.Verify(o => o.ObfuscateAsync(context, It.IsAny<CancellationToken>()), Times.Never);
+
+        var phase3 = await pipeline.ExecutePhaseRangeAsync(context, 51, int.MaxValue);
+        phase3.Success.ShouldBeTrue();
+        post.Verify(o => o.ObfuscateAsync(context, It.IsAny<CancellationToken>()), Times.Once);
+        mid.Verify(o => o.ObfuscateAsync(context, It.IsAny<CancellationToken>()), Times.Never);
+
+        // SourceMid shares priority 50 with enabled assembly obfuscator Mid, so only SourceOnly warns, and only once.
+        context.Warnings.Count.ShouldBe(1);
+        context.Warnings[0].ShouldContain("SourceOnly");
+        context.Warnings[0].ShouldNotContain("SourceMid");
+        context.ProcessingTimes.Select(p => p.ObfuscatorName).ShouldBe(["Pre", "Post"]);
+        context.Statistics.StringsEncrypted.ShouldBe(1);
+        context.Statistics.MetadataItemsRemoved.ShouldBe(3);
+    }
+
     private static Mock<IObfuscator> EnabledObfuscator(string name, int priority, ObfuscationResult result)
     {
         var obfuscator = new Mock<IObfuscator>();

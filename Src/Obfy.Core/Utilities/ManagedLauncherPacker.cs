@@ -153,15 +153,15 @@ public static class ManagedLauncherPacker
     /// Emits <c>{name}.launcher.exe</c> and <c>{name}.launcher.runtimeconfig.json</c> beside
     /// <paramref name="assemblyPath"/>. The launcher is compiled against the Obfy process's runtime, so
     /// the runtimeconfig targets the newer of that runtime and the packed assembly's own target
-    /// (<c>TargetFrameworkAttribute</c> / the sibling JSON of <paramref name="inputPath"/>), and keeps
-    /// that JSON's other frameworks and <c>configProperties</c>.
+    /// (<c>TargetFrameworkAttribute</c> / the sibling JSON of <paramref name="runtimeConfigSourcePath"/>),
+    /// and keeps that JSON's other frameworks and <c>configProperties</c>.
     /// Throws <see cref="InvalidOperationException"/> when the module has no entry point or emit fails.
     /// Partial output files are deleted on failure.
     /// </summary>
-    public static string Pack(string assemblyPath, string? inputPath = null) =>
-        Pack(assemblyPath, inputPath, signingKey: null);
+    public static string Pack(string assemblyPath, string? runtimeConfigSourcePath = null) =>
+        Pack(assemblyPath, runtimeConfigSourcePath, signingKey: null);
 
-    internal static string Pack(string assemblyPath, string? inputPath, StrongNameKey? signingKey)
+    internal static string Pack(string assemblyPath, string? runtimeConfigSourcePath, StrongNameKey? signingKey)
     {
         if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
             throw new InvalidOperationException("Packing requires an existing assembly file.");
@@ -211,7 +211,7 @@ public static class ManagedLauncherPacker
                 launcherModule.Write(launcherPath, new ModuleWriterOptions(launcherModule) { StrongNameKey = signingKey });
             }
 
-            var configSource = inputPath ?? assemblyPath;
+            var configSource = runtimeConfigSourcePath ?? assemblyPath;
             File.WriteAllText(
                 runtimeConfigPath,
                 NativePacker.BuildRuntimeConfig(ResolveLauncherMajor(assemblyPath, configSource), configSource));

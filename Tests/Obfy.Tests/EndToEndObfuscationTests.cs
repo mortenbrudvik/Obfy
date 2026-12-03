@@ -782,7 +782,7 @@ public class EndToEndObfuscationTests
             result.Success.ShouldBeFalse();
             result.ErrorMessage!.ShouldContain("Packing failed");
             result.ErrorMessage!.ShouldContain("entry point");
-            File.Exists(output).ShouldBeTrue();
+            File.Exists(output).ShouldBeFalse();
             File.Exists(ManagedLauncherPacker.LauncherPathFor(output)).ShouldBeFalse();
         }
         finally

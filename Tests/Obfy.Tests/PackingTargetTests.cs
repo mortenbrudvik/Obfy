@@ -1,7 +1,12 @@
 using System.Text.Json;
+using Autofac;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Obfy.Core.DependencyInjection;
 using Obfy.Core.Models;
+using Obfy.Core.Services;
 using Obfy.Core.Utilities;
 using Shouldly;
 
@@ -27,7 +32,24 @@ public class PackingTargetTests
         try { Directory.Delete(dir, true); } catch { /* ignore */ }
     }
 
-    private static string CompileExe(string source, string dir, string name)
+    private static string CompileExe(string source, string dir, string name, params string[] referencePaths)
+    {
+        var tree = CSharpSyntaxTree.ParseText(source);
+        var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
+            .Split(Path.PathSeparator)
+            .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+            .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p));
+        foreach (var referencePath in referencePaths)
+            references = references.Append(MetadataReference.CreateFromFile(referencePath));
+        var compilation = CSharpCompilation.Create(
+            name, new[] { tree }, references, new CSharpCompilationOptions(OutputKind.ConsoleApplication));
+        var path = Path.Combine(dir, name + ".exe");
+        var emit = compilation.Emit(path);
+        emit.Success.ShouldBeTrue(string.Join("\n", emit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
+        return path;
+    }
+
+    private static string CompileLibrary(string source, string dir, string name)
     {
         var tree = CSharpSyntaxTree.ParseText(source);
         var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!)
@@ -35,11 +57,19 @@ public class PackingTargetTests
             .Where(p => p.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
             .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p));
         var compilation = CSharpCompilation.Create(
-            name, new[] { tree }, references, new CSharpCompilationOptions(OutputKind.ConsoleApplication));
-        var path = Path.Combine(dir, name + ".exe");
+            name, new[] { tree }, references, new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+        var path = Path.Combine(dir, name + ".dll");
         var emit = compilation.Emit(path);
         emit.Success.ShouldBeTrue(string.Join("\n", emit.Diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error)));
         return path;
+    }
+
+    private static IObfuscationService CreateService()
+    {
+        var builder = new ContainerBuilder();
+        builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
+        builder.RegisterModule<ObfuscationModule>();
+        return builder.Build().Resolve<IObfuscationService>();
     }
 
     private static string AppSource(string targetFramework) => $$"""
@@ -345,6 +375,327 @@ public class PackingTargetTests
             process.StandardOutput.ReadToEnd();
             process.WaitForExit(30000).ShouldBeTrue("launcher timed out");
             process.ExitCode.ShouldBe(9, stderr);
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    // ---- H3: Transactional single-file packing -------------------------------------------------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SingleFile_InPlacePackingFailure_LibraryWithoutEntryPoint_LeavesOriginalInputUntouched(bool portable)
+    {
+        var dir = NewDir("inplace-lib-fail");
+        try
+        {
+            var input = CompileLibrary(
+                "public static class Lib { public static string S() => \"secret-literal\"; }",
+                dir,
+                "InPlaceLib");
+            var originalBytes = await File.ReadAllBytesAsync(input);
+            var settings = portable ? PortableSettings() : NativeSettings();
+            settings.StringEncryption.Enabled = true;
+
+            var result = await CreateService().ObfuscateAsync(input, input, settings);
+
+            result.Success.ShouldBeFalse();
+            result.ErrorMessage!.ShouldContain("Packing failed");
+            result.ErrorMessage!.ShouldContain("entry point");
+            (await File.ReadAllBytesAsync(input)).ShouldBe(originalBytes);
+            Leftovers(dir, input).ShouldBeEmpty();
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SingleFile_InPlacePackingFailure_UnsupportedTfm_LeavesOriginalInputUntouched()
+    {
+        var dir = NewDir("inplace-tfm-fail");
+        try
+        {
+            var input = CompileExe(AppSource(".NETCoreApp,Version=v6.0"), dir, "LegacyApp");
+            var originalBytes = await File.ReadAllBytesAsync(input);
+            var settings = NativeSettings();
+            settings.StringEncryption.Enabled = true;
+
+            var result = await CreateService().ObfuscateAsync(input, input, settings);
+
+            result.Success.ShouldBeFalse();
+            result.ErrorMessage!.ShouldContain("Packing failed");
+            (await File.ReadAllBytesAsync(input)).ShouldBe(originalBytes);
+            Leftovers(dir, input).ShouldBeEmpty();
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SingleFile_PackingFailure_PreservesPreExistingOutputAndIncrementalCache()
+    {
+        var dir = NewDir("pack-fail-cache");
+        try
+        {
+            var input = CompileLibrary(
+                "public static class Lib { public static string S() => \"secret-literal\"; }",
+                dir,
+                "Lib");
+            var output = Path.Combine(dir, "Lib.obf.dll");
+            var service = CreateService();
+
+            var noPackSettings = new ObfySettings
+            {
+                Level = ObfuscationLevel.Custom,
+                StringEncryption = { Enabled = true },
+                Incremental = { Enabled = true }
+            };
+            var baseline = await service.ObfuscateAsync(input, output, noPackSettings);
+            baseline.Success.ShouldBeTrue(baseline.ErrorMessage);
+            var priorOutputBytes = await File.ReadAllBytesAsync(output);
+            var cachePath = IncrementalCache.CachePath(output);
+            File.Exists(cachePath).ShouldBeTrue();
+            var priorCacheBytes = await File.ReadAllBytesAsync(cachePath);
+
+            var packSettings = NativeSettings();
+            packSettings.StringEncryption.Enabled = true;
+            packSettings.Incremental.Enabled = true;
+
+            var failed = await service.ObfuscateAsync(input, output, packSettings);
+            failed.Success.ShouldBeFalse();
+            failed.ErrorMessage!.ShouldContain("Packing failed");
+            (await File.ReadAllBytesAsync(output)).ShouldBe(priorOutputBytes);
+            (await File.ReadAllBytesAsync(cachePath)).ShouldBe(priorCacheBytes);
+
+            // Previous valid cache still hits when packing is disabled again.
+            var hit = await service.ObfuscateAsync(input, output, noPackSettings);
+            hit.Success.ShouldBeTrue(hit.ErrorMessage);
+            hit.FromCache.ShouldBeTrue();
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SingleFile_InPlacePackingCommitFailure_RestoresOriginalExeAndRuntimeConfig()
+    {
+        var dir = NewDir("pack-commit-fail");
+        try
+        {
+            var input = CompileExe(AppSource(".NETCoreApp,Version=v8.0"), dir, "CommitApp");
+            var runtimeConfig = NativePacker.RuntimeConfigPathFor(input);
+            const string originalConfig = """{"runtimeOptions":{"tfm":"net8.0","framework":{"name":"Microsoft.NETCore.App","version":"8.0.0"}}}""";
+            await File.WriteAllTextAsync(runtimeConfig, originalConfig);
+            var originalBytes = await File.ReadAllBytesAsync(input);
+
+            File.SetAttributes(runtimeConfig, FileAttributes.ReadOnly);
+            try
+            {
+                var settings = NativeSettings();
+                settings.StringEncryption.Enabled = true;
+
+                var result = await CreateService().ObfuscateAsync(input, input, settings);
+
+                result.Success.ShouldBeFalse();
+                result.ErrorMessage!.ShouldContain("Failed to save output");
+                (await File.ReadAllBytesAsync(input)).ShouldBe(originalBytes);
+                (await File.ReadAllTextAsync(runtimeConfig)).ShouldBe(originalConfig);
+            }
+            finally
+            {
+                File.SetAttributes(runtimeConfig, FileAttributes.Normal);
+            }
+
+            Leftovers(dir, input, runtimeConfig).ShouldBeEmpty();
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    // ---- H2: MergeAndObfuscateAsync .runtimeconfig.json preservation & single gating ------------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MergeAndObfuscate_WithPacking_PreservesPrimaryRuntimeConfigAndConfigProperties(bool portable)
+    {
+        var dir = NewDir("merge-pack-cfg");
+        try
+        {
+            var inDir = Path.Combine(dir, "in");
+            var outDir = Path.Combine(dir, "out");
+            Directory.CreateDirectory(inDir);
+            Directory.CreateDirectory(outDir);
+
+            var lib = CompileLibrary(
+                "public static class Helper { public static int Add(int a, int b) => a + b; }",
+                inDir,
+                "MergeLib");
+            var app = CompileExe(
+                """
+                [assembly: System.Runtime.Versioning.TargetFramework(".NETCoreApp,Version=v8.0")]
+                public static class Program { public static int Main() => Helper.Add(19, 23); }
+                """,
+                inDir,
+                "MergeApp",
+                lib);
+
+            await File.WriteAllTextAsync(Path.ChangeExtension(app, ".runtimeconfig.json"), """
+                {
+                  "runtimeOptions": {
+                    "tfm": "net8.0",
+                    "frameworks": [
+                      { "name": "Microsoft.NETCore.App", "version": "8.0.0" },
+                      { "name": "Microsoft.WindowsDesktop.App", "version": "8.0.0" }
+                    ],
+                    "configProperties": {
+                      "System.GC.Server": true,
+                      "Custom.Switch": "enabled"
+                    }
+                  }
+                }
+                """);
+
+            var output = Path.Combine(outDir, "Combined.exe");
+            var settings = portable ? PortableSettings() : NativeSettings();
+            settings.StringEncryption.Enabled = true;
+
+            var result = await CreateService().MergeAndObfuscateAsync([app, lib], output, settings);
+            result.Success.ShouldBeTrue(result.ErrorMessage);
+
+            var outRuntimeConfig = portable
+                ? ManagedLauncherPacker.RuntimeConfigPathFor(output)
+                : NativePacker.RuntimeConfigPathFor(output);
+            File.Exists(outRuntimeConfig).ShouldBeTrue();
+
+            using var doc = JsonDocument.Parse(await File.ReadAllTextAsync(outRuntimeConfig));
+            var options = doc.RootElement.GetProperty("runtimeOptions");
+            var frameworks = options.GetProperty("frameworks").EnumerateArray()
+                .Select(f => f.GetProperty("name").GetString()).ToArray();
+            frameworks.ShouldContain("Microsoft.NETCore.App");
+            frameworks.ShouldContain("Microsoft.WindowsDesktop.App");
+            options.GetProperty("configProperties").GetProperty("System.GC.Server").GetBoolean().ShouldBeTrue();
+            options.GetProperty("configProperties").GetProperty("Custom.Switch").GetString().ShouldBe("enabled");
+
+            if (portable)
+            {
+                var launcher = ManagedLauncherPacker.LauncherPathFor(output);
+                var start = new System.Diagnostics.ProcessStartInfo("dotnet", $"\"{launcher}\"")
+                {
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false
+                };
+                using var proc = System.Diagnostics.Process.Start(start)!;
+                var stderr = await proc.StandardError.ReadToEndAsync();
+                await proc.StandardOutput.ReadToEndAsync();
+                proc.WaitForExit(30000).ShouldBeTrue("portable launcher timed out");
+                proc.ExitCode.ShouldBe(42, stderr);
+            }
+            else if (OperatingSystem.IsWindows())
+            {
+                var start = new System.Diagnostics.ProcessStartInfo(output)
+                {
+                    RedirectStandardError = true,
+                    RedirectStandardOutput = true,
+                    UseShellExecute = false
+                };
+                using var proc = System.Diagnostics.Process.Start(start)!;
+                var stderr = await proc.StandardError.ReadToEndAsync();
+                await proc.StandardOutput.ReadToEndAsync();
+                proc.WaitForExit(30000).ShouldBeTrue("native packed host timed out");
+                proc.ExitCode.ShouldBe(42, stderr);
+            }
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task MergeAndObfuscate_WithRuntimeGating_EmitsGatingWarningOnce()
+    {
+        var dir = NewDir("merge-single-gate");
+        try
+        {
+            var lib = CompileLibrary("public static class A { public static int One() => 1; }", dir, "LibA");
+            var app = CompileExe(
+                "public static class Program { public static int Main() => A.One(); }",
+                dir,
+                "AppB",
+                lib);
+            var output = Path.Combine(dir, "Merged.exe");
+
+            var settings = new ObfySettings
+            {
+                Level = ObfuscationLevel.Custom,
+                RuntimeProfile = RuntimeProfile.NativeAot,
+                StringEncryption = { Enabled = true },
+                Protection = { AntiTamper = { Enabled = true } }
+            };
+
+            var result = await CreateService().MergeAndObfuscateAsync([app, lib], output, settings);
+
+            result.Success.ShouldBeTrue(result.ErrorMessage);
+            result.Warnings.Count(w => w.Contains("Anti-tamper disabled for NativeAOT", StringComparison.Ordinal))
+                .ShouldBe(1);
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task MergeAndObfuscate_NativePackedDllWithIncremental_TracksExactPackingWarningsInCache()
+    {
+        var dir = NewDir("merge-pack-cache-warn");
+        try
+        {
+            var inDir = Path.Combine(dir, "in");
+            var outDir = Path.Combine(dir, "out");
+            Directory.CreateDirectory(inDir);
+            Directory.CreateDirectory(outDir);
+
+            var lib = CompileLibrary("public static class Helper { public static int V() => 7; }", inDir, "Lib");
+            var app = CompileExe(
+                """
+                [assembly: System.Runtime.Versioning.TargetFramework(".NETCoreApp,Version=v8.0")]
+                public static class Program { public static int Main() => Helper.V(); }
+                """,
+                inDir,
+                "App",
+                lib);
+            var output = Path.Combine(outDir, "Merged.dll");
+
+            var settings = NativeSettings();
+            settings.Incremental.Enabled = true;
+
+            var service = CreateService();
+            var first = await service.MergeAndObfuscateAsync([app, lib], output, settings);
+            first.Success.ShouldBeTrue(first.ErrorMessage);
+            first.Warnings.ShouldContain(PackingApplicator.DllExtensionWarning);
+
+            using (var doc = JsonDocument.Parse(await File.ReadAllBytesAsync(IncrementalCache.CachePath(output))))
+                doc.RootElement.GetProperty("warnings").GetInt32().ShouldBe(0);
+
+            var second = await service.MergeAndObfuscateAsync([app, lib], output, settings);
+            second.Success.ShouldBeTrue(second.ErrorMessage);
+            second.FromCache.ShouldBeTrue();
+            second.Warnings.ShouldContain(PackingApplicator.DllExtensionWarning);
+            second.Warnings.ShouldNotContain(w => w.StartsWith("The run that produced this output raised", StringComparison.Ordinal));
         }
         finally
         {

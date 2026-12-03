@@ -3,6 +3,7 @@ using dnlib.DotNet;
 using Microsoft.Extensions.Logging;
 using Obfy.Core.Models;
 using Obfy.Core.Models.Solution;
+using Obfy.Core.Obfuscators;
 using Obfy.Core.Obfuscators.Assembly;
 using Obfy.Core.Pipeline;
 using Obfy.Core.Utilities;
@@ -104,7 +105,6 @@ public class ClosedSetProcessor : IClosedSetProcessor
             var hasEntryPoint = loaded.Any(static m => HasEntryPoint(m.Module));
             var referencedByExe = FindAssembliesReferencedByEntryPoints(loaded);
 
-            var renamePairs = new List<(ModuleDef Module, ObfySettings Settings)>(loaded.Count);
             var jobs = new List<ModuleJob>(loaded.Count);
             var relativeOutputs = AssignRelativeOutputPaths(loaded);
 
@@ -125,10 +125,6 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 }
             }
 
-            var sessionContext = PipelineContext.ForAssembly(loaded[0].Module, baseSettings.Clone());
-            sessionContext.InputPath = loaded[0].Input.AssemblyPath;
-
-            var staging = new List<(LoadedModule Item, ObfySettings Settings, List<string> GatingWarnings)>(loaded.Count);
             HashSet<string>? closedSetXamlTypes = null;
 
             for (var i = 0; i < loaded.Count; i++)
@@ -137,12 +133,20 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 var settings = CloneModuleSettings(
                     baseSettings, item, hasEntryPoint, referencedByExe, forcePreservePublic);
 
-                var gatingContext = PipelineContext.ForAssembly(item.Module, settings);
-                gatingContext.InputPath = item.Input.AssemblyPath;
-                RuntimeProfileGating.Apply(settings, gatingContext);
+                var context = PipelineContext.ForAssembly(item.Module, settings);
+                context.InputPath = item.Input.AssemblyPath;
+                context.OutputPath = relativeOutputs[i];
+                RuntimeProfileGating.Apply(settings, context);
                 // Gating warnings are fixed texts without user data.
-                foreach (var warning in gatingContext.Warnings)
+                foreach (var warning in context.Warnings)
                     _logger.LogWarning("{Warning}", warning);
+
+                // The cache covers a single assembly or a merge only. One note per run, so on the first module.
+                if (i == 0 && baseSettings.Incremental.Enabled)
+                {
+                    context.Warnings.Add(ObfuscationWarnings.ClosedSetCacheNote);
+                    _logger.LogInformation("Incremental cache not used: a closed set is never cached");
+                }
 
                 if (settings.SymbolRenaming.PreserveXaml && item.Input.Hints.XamlTypes is { Count: > 0 })
                 {
@@ -150,101 +154,102 @@ public class ClosedSetProcessor : IClosedSetProcessor
                     closedSetXamlTypes.UnionWith(item.Input.Hints.XamlTypes);
                 }
 
-                staging.Add((item, settings, [.. gatingContext.Warnings]));
+                jobs.Add(new ModuleJob(item, settings, relativeOutputs[i], context));
             }
 
             if (closedSetXamlTypes is { Count: > 0 })
             {
-                foreach (var (_, settings, _) in staging)
+                foreach (var job in jobs)
                 {
-                    settings.Exclusions.Types ??= new List<string>();
-                    SolutionHintApplier.AddUnique(settings.Exclusions.Types, closedSetXamlTypes);
+                    job.Settings.Exclusions.Types ??= new List<string>();
+                    SolutionHintApplier.AddUnique(job.Settings.Exclusions.Types, closedSetXamlTypes);
                 }
             }
 
-            for (var i = 0; i < staging.Count; i++)
+            // Phase 1: Pre-rename passes (< SymbolRenaming) across all modules while original names apply
+            // and so each module's PipelineContext records its injected runtime helpers.
+            for (var i = 0; i < jobs.Count; i++)
             {
-                var (item, settings, gatingWarnings) = staging[i];
-                renamePairs.Add((item.Module, settings));
+                cancellationToken.ThrowIfCancellationRequested();
+                var job = jobs[i];
+                var phase1Result = await _pipeline.ExecutePhaseRangeAsync(
+                    job.Context,
+                    int.MinValue,
+                    (int)ObfuscationPhase.SymbolRenaming,
+                    cancellationToken).ConfigureAwait(false);
+                if (!phase1Result.Success)
+                {
+                    // The error text can name symbols or paths from the input, so it is not logged.
+                    _logger.LogError("Closed-set pipeline failed for module {Index} of {Count}", i + 1, jobs.Count);
+                    return ClosedSetResult.Failed(
+                        phase1Result.ErrorMessage ?? "Pipeline failed.",
+                        loadFailures,
+                        BuildPartialModuleResults(jobs, i, phase1Result),
+                        BuildCombinedSymbolMap(jobs));
+                }
 
-                var pipelineSettings = settings.Clone();
-                pipelineSettings.SymbolRenaming.Enabled = false;
-                jobs.Add(new ModuleJob(item, pipelineSettings, relativeOutputs[i], gatingWarnings));
+                job.Elapsed += phase1Result.ElapsedTime;
             }
 
-            if (baseSettings.SymbolRenaming.Enabled)
+            // Phase 2: Closed-set symbol renaming across all modules using each module's own context.
+            if (jobs.Any(static j => j.Settings.SymbolRenaming.Enabled))
             {
                 try
                 {
-                    _renamer.RenameClosedSet(renamePairs, sessionContext, cancellationToken);
+                    var renameInputs = jobs
+                        .Select(static j => (Module: (ModuleDef)j.Loaded.Module, j.Settings, j.Context))
+                        .ToList();
+                    _renamer.RenameClosedSet(renameInputs, cancellationToken);
+                    foreach (var job in jobs)
+                    {
+                        var renameEntry = job.Context.ProcessingTimes.LastOrDefault(
+                            e => string.Equals(e.ObfuscatorName, _renamer.Name, StringComparison.Ordinal));
+                        if (renameEntry is not null)
+                            job.Elapsed += renameEntry.Duration;
+                    }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _logger.LogError("Closed-set symbol renaming failed ({ExceptionType})", ex.GetType().Name);
                     return ClosedSetResult.Failed(
                         $"Closed-set symbol renaming failed: {ex.Message}",
-                        loadFailures);
+                        loadFailures,
+                        symbolMap: BuildCombinedSymbolMap(jobs));
                 }
             }
 
-            var symbolMap = new Dictionary<string, string>(sessionContext.SymbolMap);
-            var moduleResults = new List<ObfuscationResult>(jobs.Count);
-
+            // Phase 3: Post-rename passes (> SymbolRenaming) across all modules.
             for (var i = 0; i < jobs.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var job = jobs[i];
-
-                var context = PipelineContext.ForAssembly(job.Loaded.Module, job.PipelineSettings);
-                context.InputPath = job.Loaded.Input.AssemblyPath;
-                context.OutputPath = job.RelativeOutput;
-                foreach (var warning in job.GatingWarnings)
-                    context.Warnings.Add(warning);
-                if (i == 0)
-                {
-                    foreach (var warning in sessionContext.Warnings)
-                        context.Warnings.Add(warning);
-                    foreach (var pair in sessionContext.SymbolMap)
-                        context.SymbolMap[pair.Key] = pair.Value;
-                    context.Statistics.Merge(sessionContext.Statistics);
-                    context.SkippedItems.AddRange(sessionContext.SkippedItems);
-
-                    // The cache covers a single assembly or a merge only. One note per run, so on the first module.
-                    if (baseSettings.Incremental.Enabled)
-                    {
-                        context.Warnings.Add(ObfuscationWarnings.ClosedSetCacheNote);
-                        _logger.LogInformation("Incremental cache not used: a closed set is never cached");
-                    }
-                }
-
-                var result = await _pipeline.ExecuteAsync(context, cancellationToken).ConfigureAwait(false);
-                if (!result.Success)
+                var phase3Result = await _pipeline.ExecutePhaseRangeAsync(
+                    job.Context,
+                    (int)ObfuscationPhase.SymbolRenaming + 1,
+                    int.MaxValue,
+                    cancellationToken).ConfigureAwait(false);
+                if (!phase3Result.Success)
                 {
                     // The error text can name symbols or paths from the input, so it is not logged.
                     _logger.LogError("Closed-set pipeline failed for module {Index} of {Count}", i + 1, jobs.Count);
-                    moduleResults.Add(result);
                     return ClosedSetResult.Failed(
-                        result.ErrorMessage ?? "Pipeline failed.",
+                        phase3Result.ErrorMessage ?? "Pipeline failed.",
                         loadFailures,
-                        moduleResults,
-                        symbolMap);
+                        BuildPartialModuleResults(jobs, i, phase3Result),
+                        BuildCombinedSymbolMap(jobs));
                 }
 
-                foreach (var pair in context.SymbolMap)
-                    symbolMap[pair.Key] = pair.Value;
-
-                job.Context = context;
-                job.Elapsed = result.ElapsedTime;
-                moduleResults.Add(ToSuccessfulModuleResult(job, outputPath: null, packedLauncherPath: null));
+                job.Elapsed += phase3Result.ElapsedTime;
             }
 
-            if (jobs.Sum(static j => j.Context!.Statistics.TotalTransformations) == 0)
+            if (jobs.Sum(static j => j.Context.Statistics.TotalTransformations) == 0)
             {
-                // Renaming runs once for the whole set and is counted on the first module, so only the total says
-                // whether anything happened.
                 foreach (var job in jobs)
-                    job.Context!.Warnings.Add(ObfuscationWarnings.NoTransformations);
+                    job.Context.Warnings.Add(ObfuscationWarnings.NoTransformations);
             }
+
+            var symbolMap = BuildCombinedSymbolMap(jobs);
+            var moduleResults = jobs.ConvertAll(static j => ToSuccessfulModuleResult(j, outputPath: null, packedLauncherPath: null));
 
             tempDir = Path.Combine(Path.GetTempPath(), $"obfy-closed-{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
@@ -254,7 +259,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 var job = jobs[jobIndex];
                 cancellationToken.ThrowIfCancellationRequested();
                 var tempPath = Path.Combine(tempDir, job.RelativeOutput);
-                job.Context!.OutputPath = tempPath;
+                job.Context.OutputPath = tempPath;
                 // SaveAsync disposes and nulls job.Context.Module, so inspect the entry point beforehand.
                 var jobHasEntryPoint = HasEntryPoint(job.Loaded.Module);
                 try
@@ -274,7 +279,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
                         symbolMap);
                 }
 
-                if (!job.PipelineSettings.Packing.Enabled)
+                if (!job.Settings.Packing.Enabled)
                     continue;
 
                 if (!jobHasEntryPoint)
@@ -285,11 +290,14 @@ public class ClosedSetProcessor : IClosedSetProcessor
 
                 try
                 {
+                    var finalDestPath = Path.Combine(outputDirectory, job.RelativeOutput);
                     job.PackedPath = PackingApplicator.Pack(
                         tempPath,
-                        job.PipelineSettings,
+                        job.Settings,
                         job.Loaded.Input.AssemblyPath,
-                        job.Context.Warnings);
+                        job.Context.Warnings,
+                        out _,
+                        reportedAssemblyPath: finalDestPath);
                     _logger.LogInformation("Packed closed-set module {Index} of {Count}", jobIndex + 1, jobs.Count);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -510,6 +518,69 @@ public class ClosedSetProcessor : IClosedSetProcessor
         return referenced;
     }
 
+    private static List<ObfuscationResult> BuildPartialModuleResults(
+        List<ModuleJob> jobs,
+        int failedIndex,
+        ObfuscationResult failedResult)
+    {
+        var results = new List<ObfuscationResult>(failedIndex + 1);
+        for (var i = 0; i < failedIndex; i++)
+            results.Add(ToSuccessfulModuleResult(jobs[i], outputPath: null, packedLauncherPath: null));
+        results.Add(failedResult);
+        return results;
+    }
+
+    private static Dictionary<string, string> BuildCombinedSymbolMap(List<ModuleJob> jobs)
+    {
+        var targetsByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        var collidingKeys = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var job in jobs)
+        {
+            foreach (var (key, target) in job.Context.SymbolMap)
+            {
+                if (collidingKeys.Contains(key))
+                    continue;
+
+                if (targetsByKey.TryGetValue(key, out var existing))
+                {
+                    if (!string.Equals(existing, target, StringComparison.Ordinal))
+                        collidingKeys.Add(key);
+                }
+                else
+                {
+                    targetsByKey[key] = target;
+                }
+            }
+        }
+
+        var combined = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var job in jobs)
+        {
+            foreach (var (key, target) in job.Context.SymbolMap)
+            {
+                if (!collidingKeys.Contains(key))
+                {
+                    combined[key] = target;
+                    continue;
+                }
+
+                combined[DisambiguateSymbolMapKey(key, job.RelativeOutput)] = target;
+            }
+        }
+
+        return combined;
+    }
+
+    private static string DisambiguateSymbolMapKey(string key, string moduleLabel)
+    {
+        var colon = key.IndexOf(':');
+        if (colon > 0 && colon < key.Length - 1)
+            return $"{key[..(colon + 1)]}[{moduleLabel}] {key[(colon + 1)..]}";
+
+        return $"{key} [{moduleLabel}]";
+    }
+
     private ClosedSetResult CommitTempOutput(
         string outputDirectory,
         string tempDir,
@@ -519,50 +590,46 @@ public class ClosedSetProcessor : IClosedSetProcessor
         Dictionary<string, string> symbolMap,
         CancellationToken cancellationToken)
     {
-        Directory.CreateDirectory(outputDirectory);
-        var stashes = new List<(string Dest, string Backup)>(jobs.Count);
-        var placed = new List<string>(jobs.Count);
+        var filesToCommit = new List<(string Source, string Destination)>(jobs.Count * 2);
+        foreach (var job in jobs)
+        {
+            var source = Path.Combine(tempDir, job.RelativeOutput);
+            var dest = Path.Combine(outputDirectory, job.RelativeOutput);
+            filesToCommit.Add((source, dest));
+            foreach (var sidecar in PackingApplicator.SidecarPaths(source, job.Settings.Packing))
+            {
+                if (!File.Exists(sidecar))
+                    continue;
+                var destSidecar = Path.Combine(
+                    Path.GetDirectoryName(dest) ?? outputDirectory,
+                    Path.GetFileName(sidecar));
+                filesToCommit.Add((sidecar, destSidecar));
+            }
+        }
 
         try
         {
-            foreach (var job in jobs)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var source = Path.Combine(tempDir, job.RelativeOutput);
-                var dest = Path.Combine(outputDirectory, job.RelativeOutput);
-                PlaceFile(source, dest, outputDirectory, stashes, placed);
-                foreach (var sidecar in PackingApplicator.SidecarPaths(source, job.PipelineSettings.Packing))
-                {
-                    if (!File.Exists(sidecar))
-                        continue;
-                    var destSidecar = Path.Combine(
-                        Path.GetDirectoryName(dest) ?? outputDirectory,
-                        Path.GetFileName(sidecar));
-                    PlaceFile(sidecar, destSidecar, outputDirectory, stashes, placed);
-                }
-            }
+            Directory.CreateDirectory(outputDirectory);
+            TransactionalFileCommit.Commit(
+                filesToCommit,
+                onRestoreError: ex => _logger.LogError(
+                    "Failed to restore a closed-set output from its backup ({ExceptionType})", ex.GetType().Name),
+                onBackupDeleteError: ex => _logger.LogWarning(
+                    "Failed to delete a closed-set backup file ({ExceptionType})", ex.GetType().Name),
+                cancellationToken);
         }
-        catch (OperationCanceledException)
+        catch (TransactionalFileCommit.CommitException ex)
         {
-            RestoreCommit(placed, stashes);
-            throw;
+            _logger.LogError(
+                "Failed to commit closed-set output ({ExceptionType})",
+                (ex.InnerException ?? ex).GetType().Name);
+            return ClosedSetResult.Failed(ex.Message, loadFailures, moduleResults, symbolMap);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError("Failed to commit closed-set output ({ExceptionType})", ex.GetType().Name);
-            var restoreErrors = RestoreCommit(placed, stashes);
-            var message = $"Failed to save output: {ex.Message}";
-            if (restoreErrors.Count > 0)
-            {
-                message += ". Restore also failed; backups left as *.obfyprev: "
-                    + string.Join("; ", restoreErrors);
-            }
-
-            return ClosedSetResult.Failed(message, loadFailures, moduleResults, symbolMap);
+            return ClosedSetResult.Failed($"Failed to save output: {ex.Message}", loadFailures, moduleResults, symbolMap);
         }
-
-        foreach (var (_, backup) in stashes)
-            DeleteFile(backup);
 
         var finalResults = new List<ObfuscationResult>(jobs.Count);
         foreach (var job in jobs)
@@ -574,85 +641,11 @@ public class ClosedSetProcessor : IClosedSetProcessor
         return ClosedSetResult.Succeeded(finalResults, loadFailures, symbolMap);
     }
 
-    private List<string> RestoreCommit(List<string> placed, List<(string Dest, string Backup)> stashes)
-    {
-        var errors = new List<string>();
-
-        foreach (var path in placed)
-        {
-            if (stashes.Exists(s => string.Equals(s.Dest, path, StringComparison.OrdinalIgnoreCase)))
-                continue;
-            DeleteFile(path);
-        }
-
-        foreach (var (dest, backup) in stashes)
-        {
-            try
-            {
-                if (File.Exists(backup))
-                {
-                    File.Copy(backup, dest, overwrite: true);
-                    // Restored: the backup has done its job. A backup that could not be restored stays for the user.
-                    DeleteFile(backup);
-                }
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError("Failed to restore a closed-set output from its backup ({ExceptionType})", ex.GetType().Name);
-                errors.Add($"{dest} (backup: {backup}): {ex.Message}");
-            }
-        }
-
-        return errors;
-    }
-
-    private static void PlaceFile(
-        string source,
-        string dest,
-        string outputDirectory,
-        List<(string Dest, string Backup)> stashes,
-        List<string> placed)
-    {
-        var destDir = Path.GetDirectoryName(dest);
-        if (!string.IsNullOrEmpty(destDir))
-            Directory.CreateDirectory(destDir);
-
-        if (File.Exists(dest))
-        {
-            var backup = Path.Combine(
-                destDir ?? outputDirectory,
-                $".{Path.GetFileName(dest)}.{Guid.NewGuid():N}.obfyprev");
-            try
-            {
-                File.Copy(dest, backup, overwrite: true);
-            }
-            catch
-            {
-                // A half-written backup must not be left behind, and must never be restored over the output.
-                try
-                {
-                    File.Delete(backup);
-                }
-                catch (Exception)
-                {
-                    // Best effort: the original failure is the one to report.
-                }
-
-                throw;
-            }
-
-            stashes.Add((dest, backup));
-        }
-
-        File.Copy(source, dest, overwrite: true);
-        placed.Add(dest);
-    }
-
     private static string? PackedPathForCommit(ModuleJob job, string dest)
     {
         if (job.PackedPath is null)
             return null;
-        return job.PipelineSettings.Packing.IsPortable
+        return job.Settings.Packing.IsPortable
             ? ManagedLauncherPacker.LauncherPathFor(dest)
             : dest;
     }
@@ -660,7 +653,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
     private static ObfuscationResult ToSuccessfulModuleResult(
         ModuleJob job, string? outputPath, string? packedLauncherPath)
     {
-        var context = job.Context!;
+        var context = job.Context;
         return ObfuscationResult.Successful(
             context.Statistics,
             inputPath: job.Loaded.Input.AssemblyPath,
@@ -752,19 +745,6 @@ public class ClosedSetProcessor : IClosedSetProcessor
         }
     }
 
-    private void DeleteFile(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-                File.Delete(path);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning("Failed to delete a closed-set backup file ({ExceptionType})", ex.GetType().Name);
-        }
-    }
-
     private sealed class LoadedModule(ClosedSetInput input, ModuleDefMD module)
     {
         public ClosedSetInput Input { get; } = input;
@@ -774,15 +754,14 @@ public class ClosedSetProcessor : IClosedSetProcessor
 
     private sealed class ModuleJob(
         LoadedModule loaded,
-        ObfySettings pipelineSettings,
+        ObfySettings settings,
         string relativeOutput,
-        List<string> gatingWarnings)
+        PipelineContext context)
     {
         public LoadedModule Loaded { get; } = loaded;
-        public ObfySettings PipelineSettings { get; } = pipelineSettings;
+        public ObfySettings Settings { get; } = settings;
         public string RelativeOutput { get; } = relativeOutput;
-        public List<string> GatingWarnings { get; } = gatingWarnings;
-        public PipelineContext? Context { get; set; }
+        public PipelineContext Context { get; } = context;
         public TimeSpan Elapsed { get; set; }
         public string? PackedPath { get; set; }
     }

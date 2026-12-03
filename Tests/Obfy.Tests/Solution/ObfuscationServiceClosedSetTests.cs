@@ -184,6 +184,66 @@ public class ObfuscationServiceClosedSetTests : IDisposable
         InvokeProgramRun(outApp, outLib).ShouldBe("hi");
     }
 
+    [Fact]
+    public async Task ObfuscateBatchAsync_PreservePublicApiTrue_KeepsReferencedLibPublicTypes()
+    {
+        var libPath = CompileLibrary("Lib", """
+            namespace Lib.Api;
+            public class Greeter
+            {
+                public static string Hello() => "hi";
+            }
+            """);
+        var appPath = CompileExe("App", """
+            using Lib.Api;
+            public static class Program
+            {
+                public static void Main() { }
+                public static string Run() => Greeter.Hello();
+            }
+            """, libPath);
+        var outputDir = Path.Combine(_tempDirectory, "batch-preserve-public");
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            StringEncryption = { Enabled = false },
+            ControlFlow = { Enabled = false },
+            ConstantEncryption = { Enabled = false },
+            ResourceEncryption = { Enabled = false },
+            SymbolRenaming =
+            {
+                Enabled = true,
+                Mode = NamingMode.Sequential,
+                PreservePublicApi = true,
+                RenameTypes = true,
+                RenameMethods = true
+            },
+            Metadata = { RemoveDebugInfo = false, RemoveAttributes = false, StripDocumentation = false },
+            Protection =
+            {
+                AntiDebug = false,
+                AntiTamper = { Enabled = false },
+                AntiDecompiler = { Enabled = false },
+                AntiDump = false,
+                ReferenceProxy = false,
+                MethodEncryption = false
+            }
+        };
+
+        using var container = BuildContainer();
+        var service = container.Resolve<IObfuscationService>();
+        var results = await service.ObfuscateBatchAsync([libPath, appPath], outputDir, settings);
+
+        results.Count.ShouldBe(2);
+        results.ShouldAllBe(r => r.Success, string.Join("; ", results.Select(r => r.ErrorMessage)));
+        var outLib = Path.Combine(outputDir, "Lib.dll");
+        var outApp = Path.Combine(outputDir, "App.exe");
+        using (var libModule = ModuleDefMD.Load(outLib))
+            libModule.GetTypes().ShouldContain(t => t.Name == "Greeter");
+
+        InvokeProgramRun(outApp, outLib).ShouldBe("hi");
+    }
+
     private static List<string> MethodNames(string path)
     {
         using var module = ModuleDefMD.Load(path);

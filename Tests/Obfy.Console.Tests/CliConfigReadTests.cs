@@ -87,6 +87,8 @@ public class CliConfigReadTests : IDisposable
 
         settings.Level.ShouldBe(ObfuscationLevel.Custom);
         settings.StringEncryption.Enabled.ShouldBeFalse();
+        settings.ControlFlow.Enabled.ShouldBeTrue();
+        settings.Protection.AntiDebug.ShouldBeTrue();
     }
 
     [Fact]
@@ -197,5 +199,113 @@ public class CliConfigReadTests : IDisposable
         exitCode.ShouldBe(0);
         using var module = dnlib.DotNet.ModuleDefMD.Load(Path.Combine(outputDir, "Pascal.dll"));
         module.Types.ShouldContain(t => t.Name == "KeepMeType");
+    }
+
+    [Fact]
+    public async Task PresetOnlyAggressiveConfig_AppliesAggressivePresetFlags_AndKeepsLevel()
+    {
+        var path = WriteConfig("""{ "level": "Aggressive" }""");
+
+        var settings = await BuildFromConfigAsync(path);
+
+        settings.Level.ShouldBe(ObfuscationLevel.Aggressive);
+        settings.StringEncryption.Enabled.ShouldBeTrue();
+        settings.ControlFlow.Enabled.ShouldBeTrue();
+        settings.ControlFlow.Intensity.ShouldBe(80);
+        settings.Protection.AntiDebug.ShouldBeTrue();
+        settings.Protection.AntiTamper.Enabled.ShouldBeTrue();
+        settings.Protection.AntiDecompiler.Enabled.ShouldBeTrue();
+        settings.Protection.AntiDump.ShouldBeTrue();
+        settings.Protection.ReferenceProxy.ShouldBeTrue();
+        settings.Protection.MethodEncryption.ShouldBeTrue();
+        settings.ResourceEncryption.Enabled.ShouldBeTrue();
+        settings.ConstantEncryption.Enabled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task PresetOnlyAggressiveConfig_WithCliOverride_AppliesOverrideAndSetsCustom()
+    {
+        var path = WriteConfig("""{ "level": "Aggressive" }""");
+
+        var settings = await Program.BuildSettingsAsync(
+            new FileInfo(path), "standard",
+            stringEncrypt: false, controlFlow: false, rename: false, antiDebug: false,
+            stripMetadata: false, encryptResources: false, preservePublic: false,
+            noControlFlow: true);
+
+        settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        settings.ControlFlow.Enabled.ShouldBeFalse();
+        settings.Protection.AntiDebug.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task RunWithPresetOnlyAggressiveConfig_AppliesAggressiveProtectionsToOutput()
+    {
+        var input = ConsoleTestAssembly.Create(_root, "Agg.dll", typeName: "AggTarget");
+        var config = WriteConfig("""{ "level": "Aggressive" }""");
+        var outputDir = Path.Combine(_root, "agg-out");
+
+        using var capture = new AnsiConsoleCapture();
+        var exitCode = await CommandLineTestHelpers.InvokeAsync(
+            Program.CreateRootCommand(), $"\"{input}\" -c \"{config}\" -o \"{outputDir}\" --no-logo");
+
+        exitCode.ShouldBe(0, capture.Text);
+        capture.Text.ShouldContain("Protections");
+        capture.Text.ShouldContain("Control Flow");
+        File.Exists(Path.Combine(outputDir, "Agg.dll")).ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task PartialMinimalConfig_WithPreservePublicApi_InheritsMinimalAndKeepsPresetLevel()
+    {
+        var path = WriteConfig("""{ "level": "Minimal", "symbolRenaming": { "preservePublicApi": true } }""");
+
+        var settings = await BuildFromConfigAsync(path);
+
+        settings.Level.ShouldBe(ObfuscationLevel.Minimal);
+        settings.StringEncryption.Enabled.ShouldBeFalse();
+        settings.Metadata.RemoveAttributes.ShouldBeFalse();
+        settings.SymbolRenaming.Enabled.ShouldBeTrue();
+        settings.SymbolRenaming.PreservePublicApi.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task PartialAggressiveConfig_WithNonPresetPropertiesOnly_InheritsAggressiveAndKeepsPresetLevel()
+    {
+        var path = WriteConfig("""
+            {
+              "level": "Aggressive",
+              "packing": { "rid": "portable" },
+              "stringEncryption": { "algorithm": "Xor" }
+            }
+            """);
+
+        var settings = await BuildFromConfigAsync(path);
+
+        settings.Level.ShouldBe(ObfuscationLevel.Aggressive);
+        settings.ControlFlow.Enabled.ShouldBeTrue();
+        settings.Protection.AntiDebug.ShouldBeTrue();
+        settings.Packing.Rid.ShouldBe("portable");
+        settings.StringEncryption.Algorithm.ShouldBe(EncryptionAlgorithm.Xor);
+    }
+
+    [Theory]
+    [InlineData("""{ "level": "Minimal", "LEVEL": "Standard" }""")]
+    [InlineData("""{ "protection": { "antiDebug": true, "AntiDebug": false } }""")]
+    [InlineData("""{ "protection": { "antiTamper": { "enabled": true, "Enabled": false } } }""")]
+    public async Task DuplicateKeys_CaseInsensitiveAndNested_AreRejected(string json)
+    {
+        var path = WriteConfig(json);
+
+        await Should.ThrowAsync<ArgumentException>(() => BuildFromConfigAsync(path));
+
+        var input = ConsoleTestAssembly.Create(_root, "Dup.dll");
+        var outputDir = Path.Combine(_root, "dup-out");
+        using var capture = new AnsiConsoleCapture();
+        var exitCode = await CommandLineTestHelpers.InvokeAsync(
+            Program.CreateRootCommand(), $"\"{input}\" -c \"{path}\" -o \"{outputDir}\" --no-logo");
+
+        exitCode.ShouldBe(1);
+        Directory.Exists(outputDir).ShouldBeFalse();
     }
 }

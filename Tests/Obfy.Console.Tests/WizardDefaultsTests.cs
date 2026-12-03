@@ -148,4 +148,101 @@ public class WizardDefaultsTests
             try { Directory.Delete(dir, recursive: true); } catch { /* ignore */ }
         }
     }
+
+    [Fact]
+    public async Task RunStepsAsync_AdvancedTechniqueCustomization_MarksLevelCustom()
+    {
+        var wizard = new ConfigurationWizard();
+        var context = new WizardContext { IsQuickMode = false };
+
+        var exitCode = await wizard.RunStepsAsync(context, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.ControlFlow.Enabled = true)
+        ]);
+
+        exitCode.ShouldBe(0);
+        context.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        context.Settings.ControlFlow.Enabled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task RunStepsAsync_AdvancedOptionDeltaOnly_MarksLevelCustom()
+    {
+        var wizard = new ConfigurationWizard();
+        var context = new WizardContext { IsQuickMode = false };
+
+        var exitCode = await wizard.RunStepsAsync(context, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.StringEncryption.Algorithm = EncryptionAlgorithm.Xor)
+        ]);
+
+        exitCode.ShouldBe(0);
+        context.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        context.Settings.StringEncryption.Algorithm.ShouldBe(EncryptionAlgorithm.Xor);
+    }
+
+    [Fact]
+    public async Task RunStepsAsync_AdvancedUnmodifiedPreset_KeepsPresetLevel()
+    {
+        var wizard = new ConfigurationWizard();
+        var context = new WizardContext { IsQuickMode = false };
+
+        var exitCode = await wizard.RunStepsAsync(context, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Aggressive),
+            new FakeTechniqueEditStep(_ => { })
+        ]);
+
+        exitCode.ShouldBe(0);
+        context.Settings.Level.ShouldBe(ObfuscationLevel.Aggressive);
+    }
+
+    [Fact]
+    public async Task GenerateConfigAsync_WithContradictoryPresetLevel_WritesLevelCustom()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "obfy-wiz-custom-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "obfy.json");
+        try
+        {
+            var settings = ObfySettings.ForLevel(ObfuscationLevel.Standard);
+            settings.ControlFlow.Enabled = true;
+            var context = new WizardContext
+            {
+                UseCase = "Console Application",
+                Settings = settings,
+                OutputFile = new FileInfo(path)
+            };
+
+            using var capture = new AnsiConsoleCapture();
+            (await ConfigurationWizard.GenerateConfigAsync(context)).ShouldBeTrue();
+
+            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path));
+            document.RootElement.GetProperty("level").GetString().ShouldBe("Custom");
+            document.RootElement.GetProperty("controlFlow").GetProperty("enabled").GetBoolean().ShouldBeTrue();
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch { /* ignore */ }
+        }
+    }
+
+    private sealed class FakeProtectionLevelStep(ObfuscationLevel level) : Obfy.Console.Wizard.Steps.ProtectionLevelStep
+    {
+        public override Task ExecuteAsync(WizardContext context)
+        {
+            context.Settings = ObfySettings.ForLevel(level);
+            return Task.CompletedTask;
+        }
+    }
+
+    private sealed class FakeTechniqueEditStep(Action<ObfySettings> mutate) : WizardStep
+    {
+        public override string Title => "Fake Edit";
+
+        public override Task ExecuteAsync(WizardContext context)
+        {
+            mutate(context.Settings);
+            return Task.CompletedTask;
+        }
+    }
 }

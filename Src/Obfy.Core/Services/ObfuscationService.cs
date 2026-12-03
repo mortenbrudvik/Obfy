@@ -541,7 +541,7 @@ public class ObfuscationService : IObfuscationService
                 assemblies.Select(path => ClosedSetInput.From(path)).ToList(),
                 outputDirectory,
                 settings,
-                forcePreservePublic: false,
+                forcePreservePublic: settings.SymbolRenaming.PreservePublicApi,
                 cancellationToken).ConfigureAwait(false);
 
             if (closed.Success && closed.ModuleResults.Count == assemblies.Count)

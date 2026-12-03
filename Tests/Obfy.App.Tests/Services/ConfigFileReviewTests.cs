@@ -165,4 +165,47 @@ public sealed class ConfigFileReviewTests : IDisposable
         settings.ControlFlow.Enabled.ShouldBeTrue();
         settings.Protection.AntiDebug.ShouldBeTrue();
     }
+
+    [Fact]
+    public async Task Load_PartialAggressiveConfig_InheritsAggressivePresetForOmittedSections()
+    {
+        var path = PathOf("obfy.json");
+        await File.WriteAllTextAsync(path, """{ "level": "Aggressive", "stringEncryption": { "enabled": false } }""");
+
+        var settings = await ConfigFile.LoadAsync(path);
+
+        settings.StringEncryption.Enabled.ShouldBeFalse();
+        settings.ControlFlow.Enabled.ShouldBeTrue();
+        settings.ControlFlow.Intensity.ShouldBe(80);
+        settings.Protection.AntiDebug.ShouldBeTrue();
+        settings.Protection.AntiTamper.Enabled.ShouldBeTrue();
+    }
+
+    [Fact]
+    public async Task Load_PartialMinimalConfigWithPreservePublicApi_InheritsMinimalPreset()
+    {
+        var path = PathOf("obfy.json");
+        await File.WriteAllTextAsync(path, """{ "level": "Minimal", "symbolRenaming": { "preservePublicApi": true } }""");
+
+        var settings = await ConfigFile.LoadAsync(path);
+
+        settings.Level.ShouldBe(ObfuscationLevel.Minimal);
+        settings.StringEncryption.Enabled.ShouldBeFalse();
+        settings.Metadata.RemoveAttributes.ShouldBeFalse();
+        settings.SymbolRenaming.PreservePublicApi.ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData("""{ "level": "Minimal", "LEVEL": "Standard" }""")]
+    [InlineData("""{ "protection": { "antiDebug": true, "AntiDebug": false } }""")]
+    [InlineData("""{ "protection": { "antiTamper": { "enabled": true, "Enabled": false } } }""")]
+    public async Task Load_RejectsCaseInsensitiveAndNestedDuplicateKeys(string json)
+    {
+        var path = PathOf("dup.json");
+        await File.WriteAllTextAsync(path, json);
+
+        var ex = await Should.ThrowAsync<ObfyApiException>(async () => await ConfigFile.LoadAsync(path));
+
+        ex.Code.ShouldBe("settings.configInvalid");
+    }
 }

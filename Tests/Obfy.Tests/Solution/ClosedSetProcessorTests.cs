@@ -769,6 +769,29 @@ public class ClosedSetProcessorTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_BaseSettingsPreservePublicApiTrue_WithoutForcePreservePublic_KeepsReferencedLibPublicNames()
+    {
+        using var fixture = new ClosedSetEmit();
+        var (libPath, appPath) = fixture.CompileClosedSet();
+        var outputDir = Path.Combine(fixture.Root, "base-preserve");
+
+        var processor = CreateProcessor();
+        var result = await processor.ExecuteAsync(
+            [
+                new ClosedSetInput { AssemblyPath = libPath, Hints = new ProjectSettingsHints { PreservePublicApi = false } },
+                new ClosedSetInput { AssemblyPath = appPath, Hints = new ProjectSettingsHints() }
+            ],
+            outputDir,
+            ClosedSetRenameSettings(preservePublicApi: true),
+            forcePreservePublic: false);
+
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+        using var libModule = ModuleDefMD.Load(await File.ReadAllBytesAsync(Path.Combine(outputDir, "Lib.dll")));
+        libModule.GetTypes().ShouldContain(t => t.Name == "Greeter");
+        InvokeProgramRun(Path.Combine(outputDir, "App.exe"), Path.Combine(outputDir, "Lib.dll")).ShouldBe("hi");
+    }
+
+    [Fact]
     public async Task ExecuteAsync_CorruptExe_FailsTheRun_AndWritesNothing()
     {
         using var fixture = new ClosedSetEmit();

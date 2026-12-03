@@ -1,7 +1,5 @@
-using System.Text.Json;
-using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 using Obfy.Core.Models;
+using Obfy.Core.Utilities;
 
 namespace Obfy.Console;
 
@@ -12,21 +10,8 @@ namespace Obfy.Console;
 /// </summary>
 internal static class ConfigFileFormat
 {
-    internal const string SchemaUrl = "https://raw.githubusercontent.com/mortenbrudvik/Obfy/main/schemas/obfy.schema.json";
+    internal const string SchemaUrl = ObfyConfigSerializer.SchemaUrl;
 
-    private static readonly JsonSerializerOptions WriteOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter() }
-    };
-
-    public static string Serialize(ObfySettings settings)
-    {
-        var json = JsonSerializer.Serialize(settings, WriteOptions);
-        var node = JsonNode.Parse(json)!.AsObject();
-        node.Insert(0, "$schema", SchemaUrl);
-        return node.ToJsonString(WriteOptions);
-    }
+    public static string Serialize(ObfySettings settings) =>
+        ObfyConfigSerializer.Serialize(settings, includeSchema: true);
 }

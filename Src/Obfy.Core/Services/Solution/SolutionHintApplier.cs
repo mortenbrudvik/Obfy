@@ -23,10 +23,10 @@ public static class SolutionHintApplier
 
     /// <summary>
     /// Applies XAML / runtime / exclusion / public-API hints in place. Does not overwrite a non-Default
-    /// <see cref="ObfySettings.RuntimeProfile"/>. <paramref name="forcePreservePublic"/> forces
-    /// <see cref="SymbolRenamingSettings.PreservePublicApi"/> to true. When false, public API is
-    /// assigned from <see cref="ProjectSettingsHints.PreservePublicApi"/> (closed-set processors
-    /// may overwrite that again from AssemblyRef).
+    /// <see cref="ObfySettings.RuntimeProfile"/>. <see cref="SymbolRenamingSettings.PreservePublicApi"/> is
+    /// additive: it stays true when already set on <paramref name="settings"/>, or becomes true when
+    /// <paramref name="forcePreservePublic"/> or <see cref="ProjectSettingsHints.PreservePublicApi"/> is true
+    /// (closed-set processors may still adjust it based on AssemblyRef).
     /// </summary>
     public static void Apply(ObfySettings settings, ProjectSettingsHints hints, bool forcePreservePublic)
     {
@@ -51,7 +51,7 @@ public static class SolutionHintApplier
             AddUnique(settings.Exclusions.Types, hints.XamlTypes);
         }
 
-        settings.SymbolRenaming.PreservePublicApi = forcePreservePublic || hints.PreservePublicApi;
+        settings.SymbolRenaming.PreservePublicApi |= forcePreservePublic || hints.PreservePublicApi;
     }
 
     internal static void AddUnique(List<string> target, IEnumerable<string> items)

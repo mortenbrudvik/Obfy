@@ -236,4 +236,20 @@ public class PathIdentityTests : IDisposable
 
         Should.NotThrow(() => PathIdentity.SameFile(a, file));
     }
+
+    [Fact]
+    public void HasAlternateDataStream_DetectsWindowsAdsPaths_AndAcceptsRegularPaths()
+    {
+        PathIdentity.HasAlternateDataStream(null).ShouldBeFalse();
+        PathIdentity.HasAlternateDataStream("   ").ShouldBeFalse();
+        PathIdentity.HasAlternateDataStream(Path.Combine(_root, "plain.json")).ShouldBeFalse();
+
+        var adsPath = Path.Combine(_root, "app.dll") + ":hidden";
+        PathIdentity.HasAlternateDataStream(adsPath).ShouldBe(OperatingSystem.IsWindows());
+        PathIdentity.HasAlternateDataStream(Path.Combine(_root, "app.dll") + "::$DATA")
+            .ShouldBe(OperatingSystem.IsWindows());
+
+        if (OperatingSystem.IsWindows())
+            PathIdentity.HasAlternateDataStream(@"\\?\" + Path.Combine(_root, "plain.json")).ShouldBeFalse();
+    }
 }

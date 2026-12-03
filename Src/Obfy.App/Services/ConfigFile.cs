@@ -1,7 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
-using Obfy.Common;
 using Obfy.Core.Models;
 using Obfy.Core.Utilities;
 
@@ -18,33 +16,6 @@ public static class ConfigFile
 {
     /// <summary>The Win32 filter the open and save pickers use.</summary>
     public const string DialogFilter = "JSON Files (*.json)|*.json|All Files (*.*)|*.*";
-
-    private const string SchemaKey = "$schema";
-
-    private static readonly JsonSerializerOptions WriteOptions = new(JsonUtils.Options)
-    {
-        WriteIndented = true,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
-    /// <summary>Like <see cref="WriteOptions"/> but nulls are written: lists every property the typed settings know.</summary>
-    private static readonly JsonSerializerOptions KnownOptions = new(JsonUtils.Options)
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.Never
-    };
-
-    /// <summary>The top-level names an Obfy configuration may hold.</summary>
-    private static readonly HashSet<string> KnownKeys = new(
-        typeof(ObfySettings).GetProperties().Select(static p => p.Name).Append(SchemaKey), StringComparer.OrdinalIgnoreCase);
-
-    /// <summary>The sections a level preset governs. A file that holds none of them has only a level to say about them.</summary>
-    private static readonly HashSet<string> PresetSections = new(
-    [
-        nameof(ObfySettings.StringEncryption), nameof(ObfySettings.ControlFlow), nameof(ObfySettings.SymbolRenaming),
-        nameof(ObfySettings.Protection), nameof(ObfySettings.Metadata), nameof(ObfySettings.ResourceEncryption),
-        nameof(ObfySettings.ConstantEncryption), nameof(ObfySettings.Virtualization), nameof(ObfySettings.Packing),
-        nameof(ObfySettings.Incremental)
-    ], StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Reads a configuration. A JSON file that is not an Obfy configuration (an object with none of its names, or not an
@@ -65,30 +36,18 @@ public static class ConfigFile
 
         try
         {
-            var json = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-            if (JsonNode.Parse(json) is not JsonObject root)
-                throw new ObfyApiException("settings.configInvalid", $"{path} does not hold a configuration.");
-
-            if (root.Count > 0 && !root.Any(static p => KnownKeys.Contains(p.Key)))
-                throw new ObfyApiException("settings.configInvalid", $"{path} is not an Obfy configuration: it has none of the settings an Obfy configuration holds.");
-
-            var settings = root.Deserialize<ObfySettings>(JsonUtils.Options)
-                ?? throw new ObfyApiException("settings.configInvalid", $"{path} does not hold a configuration.");
-
-            // A file that names only a level means that preset. The engine would apply it on every run, so the settings
-            // read from the file hold the preset's flags: what the Protection screen shows is then what runs.
-            if (settings.Level != ObfuscationLevel.Custom && !root.Any(static p => PresetSections.Contains(p.Key)))
-                settings.ApplyLevel();
-
-            var unknownKeys = ConfigKeyValidator.FindUnknownKeys(json);
-            return new ConfigLoadResult(settings, unknownKeys);
+            var loaded = await ObfyConfigLoader.LoadFromFileAsync(
+                path,
+                requireKnownKey: true,
+                cancellationToken: cancellationToken).ConfigureAwait(false);
+            return new ConfigLoadResult(loaded.Settings, loaded.UnknownKeys);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
             // ArgumentException: JsonNode.Parse refuses an object that repeats a name.
             throw new ObfyApiException("settings.configInvalid", $"{path} is not a valid configuration: {ex.Message}");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
             throw new ObfyApiException("settings.configUnreadable", $"The configuration could not be read: {ex.Message}");
         }
@@ -147,7 +106,7 @@ public static class ConfigFile
 
     private static async Task<string> BuildJsonAsync(ObfySettings settings, string fullPath, bool preserveExisting, CancellationToken cancellationToken)
     {
-        var fresh = JsonSerializer.SerializeToNode(settings, WriteOptions)!.AsObject();
+        var fresh = JsonSerializer.SerializeToNode(settings, ObfyConfigSerializer.WriteOptions)!.AsObject();
         if (preserveExisting && File.Exists(fullPath))
         {
             try
@@ -155,7 +114,7 @@ public static class ConfigFile
                 var text = await File.ReadAllTextAsync(fullPath, cancellationToken).ConfigureAwait(false);
                 if (JsonNode.Parse(text) is JsonObject existing)
                 {
-                    var known = JsonSerializer.SerializeToNode(settings, KnownOptions)!.AsObject();
+                    var known = JsonSerializer.SerializeToNode(settings, ObfyConfigSerializer.KnownOptions)!.AsObject();
                     Merge(existing, fresh, known);
                     fresh = existing;
                 }
@@ -166,7 +125,7 @@ public static class ConfigFile
             }
         }
 
-        return fresh.ToJsonString(WriteOptions);
+        return fresh.ToJsonString(ObfyConfigSerializer.WriteOptions);
     }
 
     /// <summary>

@@ -370,14 +370,15 @@ public class ClosedSetProcessor : IClosedSetProcessor
         HashSet<string> referencedByExe,
         bool forcePreservePublic)
     {
-        var settings = SolutionHintApplier.Overlay(baseSettings, item.Input.Hints, forcePreservePublic);
+        var preservePublic = forcePreservePublic || baseSettings.SymbolRenaming.PreservePublicApi;
+        var settings = SolutionHintApplier.Overlay(baseSettings, item.Input.Hints, preservePublic);
 
         if (!hasEntryPoint)
             settings.SymbolRenaming.PreservePublicApi = true;
         else if (item.Module.Assembly?.Name?.String is { } assemblyName
                  && referencedByExe.Contains(assemblyName))
         {
-            settings.SymbolRenaming.PreservePublicApi = forcePreservePublic;
+            settings.SymbolRenaming.PreservePublicApi = preservePublic;
         }
         else if (!HasEntryPoint(item.Module))
         {

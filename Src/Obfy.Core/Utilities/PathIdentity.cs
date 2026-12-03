@@ -1,3 +1,5 @@
+using System.Security;
+
 namespace Obfy.Core.Utilities;
 
 /// <summary>
@@ -71,7 +73,7 @@ public static class PathIdentity
     /// </summary>
     private static string ResolveEntry(string path, ref int depth)
     {
-        if (depth >= MaxLinkDepth || ResolveLink(path) is not { } target)
+        if (depth >= MaxLinkDepth || ResolveLinkTarget(path) is not { } target)
             return path;
 
         depth++;
@@ -80,7 +82,11 @@ public static class PathIdentity
         return resolved;
     }
 
-    private static FileSystemInfo? ResolveLink(string path)
+    /// <summary>
+    /// Resolves the final link target when <paramref name="path"/> is a symbolic link or junction, or returns
+    /// <see langword="null"/> when it is not a link, is missing, or cannot be queried. Never throws.
+    /// </summary>
+    public static FileSystemInfo? ResolveLinkTarget(string path)
     {
         try
         {
@@ -92,13 +98,40 @@ public static class PathIdentity
             FileSystemInfo info = attributes.HasFlag(FileAttributes.Directory) ? new DirectoryInfo(path) : new FileInfo(path);
             return info.ResolveLinkTarget(returnFinalTarget: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
         {
             return null;
         }
     }
 
-    internal static string Normalize(string path)
+    /// <summary>
+    /// True when <paramref name="path"/> names an NTFS alternate data stream on Windows (a colon after the drive or
+    /// share). Elsewhere, a colon is an ordinary file-name character and this returns <see langword="false"/>. Never throws.
+    /// </summary>
+    public static bool HasAlternateDataStream(string? path)
+    {
+        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path))
+            return false;
+
+        string full;
+        try
+        {
+            full = Path.GetFullPath(path);
+        }
+        catch (Exception ex) when (ex is PathTooLongException or IOException or ArgumentException or NotSupportedException or SecurityException)
+        {
+            full = path;
+        }
+
+        var root = Path.GetPathRoot(full) ?? string.Empty;
+        return full.AsSpan(root.Length).Contains(':');
+    }
+
+    /// <summary>
+    /// Returns an absolute, normalized path with <c>\\?\</c> and <c>\\?\UNC\</c> prefixes stripped and trailing
+    /// separators trimmed. Never throws.
+    /// </summary>
+    public static string Normalize(string path)
     {
         string full;
         try

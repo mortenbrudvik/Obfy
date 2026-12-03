@@ -34,7 +34,7 @@ public class ProtectionLevelStep : WizardStep
                 .AddChoices([
                     "Minimal    - Symbols + debug info removed (fastest builds)",
                     "Standard   - Strings + symbols (recommended for most apps)",
-                    "Aggressive - Maximum protection (all features enabled)"
+                    "Aggressive - Maximum core protection (Virtualization/Packing/Incremental opt-in)"
                 ]));
 
         var parsedLevel = level switch
@@ -75,8 +75,10 @@ public class ProtectionLevelStep : WizardStep
                 break;
 
             case ObfuscationLevel.Aggressive:
-                table.AddRow("[dim]Enabled:[/]", "All protections (strings, control flow, symbols,");
-                table.AddRow("", "anti-debug, anti-tamper, anti-decompiler, resources, constants)");
+                table.AddRow("[dim]Enabled:[/]", "Core protections (strings, control flow, symbols, anti-debug,");
+                table.AddRow("", "anti-tamper, anti-decompiler, anti-dump, reference proxy,");
+                table.AddRow("", "method/resource/constant encryption)");
+                table.AddRow("[dim]Opt-in:[/]", "Virtualization, Packing, Incremental");
                 break;
         }
 

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Security;
+using Obfy.Core.Utilities;
 
 namespace Obfy.App.Services;
 
@@ -27,23 +28,7 @@ public interface IPathProbe
 /// <summary>The real file system's answer to <see cref="IPathProbe.ResolveLinkTarget"/>.</summary>
 internal static class FileLinks
 {
-    public static FileSystemInfo? Resolve(string path)
-    {
-        try
-        {
-            // One attribute read tells a plain file or folder (nearly always) from a link; a missing entry reads as -1.
-            var attributes = new FileInfo(path).Attributes;
-            if ((int)attributes == -1 || !attributes.HasFlag(FileAttributes.ReparsePoint))
-                return null;
-
-            FileSystemInfo info = attributes.HasFlag(FileAttributes.Directory) ? new DirectoryInfo(path) : new FileInfo(path);
-            return info.ResolveLinkTarget(returnFinalTarget: true);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
-        {
-            return null;
-        }
-    }
+    public static FileSystemInfo? Resolve(string path) => PathIdentity.ResolveLinkTarget(path);
 }
 
 /// <summary>

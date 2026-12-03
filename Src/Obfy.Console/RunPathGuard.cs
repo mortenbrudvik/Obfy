@@ -100,8 +100,8 @@ internal static class RunPathGuard
 
         // A stream of a file (App.dll::$DATA is App.dll) is never a place for a map or a report, and no comparison of
         // spellings can tell it from the file it belongs to, so it is refused outright.
-        var mapStream = HasAlternateStream(map);
-        var reportStream = HasAlternateStream(report);
+        var mapStream = PathIdentity.HasAlternateDataStream(map?.FullName);
+        var reportStream = PathIdentity.HasAlternateDataStream(report?.FullName);
         if (mapStream)
             found.Add(StreamCollision(MapOption, "symbol map", map!));
         if (reportStream)
@@ -157,20 +157,6 @@ internal static class RunPathGuard
     /// </summary>
     public static IEnumerable<string> PackingReads(IEnumerable<string> assemblyPaths, ObfySettings settings) =>
         settings.Packing.Enabled ? assemblyPaths.Select(NativePacker.RuntimeConfigPathFor) : [];
-
-    /// <summary>
-    /// True when the path names a stream of a file on Windows: a colon after the drive or share. (Elsewhere a colon is an
-    /// ordinary character in a file name.)
-    /// </summary>
-    private static bool HasAlternateStream(FileInfo? file)
-    {
-        if (file is null || !OperatingSystem.IsWindows())
-            return false;
-
-        var full = file.FullName;
-        var root = Path.GetPathRoot(full) ?? string.Empty;
-        return full.AsSpan(root.Length).Contains(':');
-    }
 
     private static PathCollision StreamCollision(string option, string noun, FileInfo file) => new(
         option,

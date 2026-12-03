@@ -571,6 +571,17 @@ public class SolutionHintApplierTests
         overlaidEnabled.Exclusions.Types.ShouldBe(["WpfApp.MainWindow"]);
         callerEnabled.Exclusions.Types.ShouldBeEmpty();
     }
+
+    [Fact]
+    public void Apply_PreservesExistingTruePreservePublicApi_WhenHintAndForceAreFalse()
+    {
+        var settings = new ObfySettings { SymbolRenaming = { PreservePublicApi = true } };
+        var hints = new ProjectSettingsHints { PreservePublicApi = false };
+
+        SolutionHintApplier.Apply(settings, hints, forcePreservePublic: false);
+
+        settings.SymbolRenaming.PreservePublicApi.ShouldBeTrue();
+    }
 }
 
 internal sealed class TempDir : IDisposable

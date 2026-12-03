@@ -1,4 +1,5 @@
 using Obfy.App.Services;
+using Obfy.Core.Utilities;
 
 namespace Obfy.App.Sessions;
 
@@ -56,7 +57,7 @@ public static class OutputCollisions
     private static OutputCollision? FindSymbolMapHit(
         List<(string Path, string Key)> listed, OutputPlan plan, string symbolMapPath, PathResolver paths)
     {
-        if (HasAlternateStream(symbolMapPath))
+        if (PathIdentity.HasAlternateDataStream(symbolMapPath))
         {
             return new OutputCollision(
                 symbolMapPath, symbolMapPath,
@@ -86,28 +87,6 @@ public static class OutputCollisions
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// True when the path names an NTFS alternate data stream on Windows: a colon after the drive or share.
-    /// </summary>
-    private static bool HasAlternateStream(string path)
-    {
-        if (!OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(path))
-            return false;
-
-        string full;
-        try
-        {
-            full = Path.GetFullPath(path);
-        }
-        catch (Exception ex) when (ex is PathTooLongException or IOException or ArgumentException or NotSupportedException)
-        {
-            full = path;
-        }
-
-        var root = Path.GetPathRoot(full) ?? string.Empty;
-        return full.AsSpan(root.Length).Contains(':');
     }
 
     private static (string InputPath, string OutputPath)? FindHit(
@@ -244,25 +223,6 @@ public static class OutputCollisions
             return resolved;
         }
 
-        private static string Normalize(string path)
-        {
-            string full;
-            try
-            {
-                full = Path.GetFullPath(path);
-            }
-            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or IOException)
-            {
-                full = path;
-            }
-
-            // \\?\UNC\server\share\x and \\server\share\x name the same file, and so do \\?\C:\x and C:\x.
-            if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-                full = @"\\" + full[8..];
-            else if (full.StartsWith(@"\\?\", StringComparison.Ordinal) && full.Length > 6 && full[5] == ':')
-                full = full[4..];
-
-            return Path.TrimEndingDirectorySeparator(full);
-        }
+        private static string Normalize(string path) => PathIdentity.Normalize(path);
     }
 }

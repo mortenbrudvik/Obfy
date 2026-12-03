@@ -69,8 +69,18 @@ public class ConfigurationWizard
         }
 
         // Execute steps
+        return await RunStepsAsync(context, steps).ConfigureAwait(false);
+    }
+
+    internal async Task<int> RunStepsAsync(WizardContext context, IReadOnlyList<WizardStep> steps)
+    {
+        ObfySettings? presetBaseline = null;
+
         foreach (var step in steps)
         {
+            if (step is OutputStep && presetBaseline is not null && !context.IsQuickMode)
+                MarkCustomIfTechniqueChanged(presetBaseline, context.Settings);
+
             await step.ExecuteAsync(context).ConfigureAwait(false);
 
             if (context.Cancelled)
@@ -78,7 +88,13 @@ public class ConfigurationWizard
                 AnsiConsole.MarkupLine("[yellow]Wizard cancelled.[/]");
                 return 1;
             }
+
+            if (step is ProtectionLevelStep)
+                presetBaseline = context.Settings.Clone();
         }
+
+        if (presetBaseline is not null && !context.IsQuickMode)
+            MarkCustomIfTechniqueChanged(presetBaseline, context.Settings);
 
         return 0;
     }
@@ -102,6 +118,7 @@ public class ConfigurationWizard
     {
         // Apply use case defaults
         ApplyUseCaseDefaults(context);
+        EnsureConsistentLevel(context.Settings);
 
         // Check for existing file
         while (context.OutputFile.Exists)
@@ -163,6 +180,8 @@ public class ConfigurationWizard
     /// </summary>
     public static void DisplaySummary(WizardContext context)
     {
+        EnsureConsistentLevel(context.Settings);
+
         AnsiConsole.WriteLine();
         AnsiConsole.Write(new Rule("[cyan]Configuration Summary[/]").LeftJustified());
         AnsiConsole.WriteLine();
@@ -244,4 +263,77 @@ public class ConfigurationWizard
             context.Settings.SymbolRenaming.PreservePublicApi = true;
         }
     }
+
+    /// <summary>
+    /// Marks <see cref="ObfySettings.Level"/> as <see cref="ObfuscationLevel.Custom"/> whenever any
+    /// technique option changed from the chosen <paramref name="baseline"/> preset during advanced wizard steps.
+    /// </summary>
+    internal static void MarkCustomIfTechniqueChanged(ObfySettings baseline, ObfySettings current)
+    {
+        ArgumentNullException.ThrowIfNull(baseline);
+        ArgumentNullException.ThrowIfNull(current);
+
+        if (current.Level == ObfuscationLevel.Custom)
+            return;
+
+        if (ObfyConfigLoader.DiffersFromPreset(current) || HasAdvancedTechniqueOptionDelta(baseline, current))
+            current.Level = ObfuscationLevel.Custom;
+    }
+
+    private static void EnsureConsistentLevel(ObfySettings settings)
+    {
+        if (ObfyConfigLoader.DiffersFromPreset(settings))
+            settings.Level = ObfuscationLevel.Custom;
+    }
+
+    private static bool HasAdvancedTechniqueOptionDelta(ObfySettings a, ObfySettings b) =>
+        a.StringEncryption.Enabled != b.StringEncryption.Enabled
+        || a.StringEncryption.Algorithm != b.StringEncryption.Algorithm
+        || a.StringEncryption.EncryptConstantStrings != b.StringEncryption.EncryptConstantStrings
+        || a.StringEncryption.EncryptResourceStrings != b.StringEncryption.EncryptResourceStrings
+        || a.StringEncryption.MinStringLength != b.StringEncryption.MinStringLength
+        || a.ControlFlow.Enabled != b.ControlFlow.Enabled
+        || a.ControlFlow.Mode != b.ControlFlow.Mode
+        || a.ControlFlow.Intensity != b.ControlFlow.Intensity
+        || a.SymbolRenaming.Enabled != b.SymbolRenaming.Enabled
+        || a.SymbolRenaming.Mode != b.SymbolRenaming.Mode
+        || a.SymbolRenaming.RenameTypes != b.SymbolRenaming.RenameTypes
+        || a.SymbolRenaming.RenameMethods != b.SymbolRenaming.RenameMethods
+        || a.SymbolRenaming.RenameProperties != b.SymbolRenaming.RenameProperties
+        || a.SymbolRenaming.RenameFields != b.SymbolRenaming.RenameFields
+        || a.SymbolRenaming.RenameParameters != b.SymbolRenaming.RenameParameters
+        || a.SymbolRenaming.RenameEvents != b.SymbolRenaming.RenameEvents
+        || a.SymbolRenaming.RenameNamespaces != b.SymbolRenaming.RenameNamespaces
+        || a.Protection.AntiDebug != b.Protection.AntiDebug
+        || a.Protection.AntiTamper.Enabled != b.Protection.AntiTamper.Enabled
+        || a.Protection.AntiTamper.CheckEntryPoint != b.Protection.AntiTamper.CheckEntryPoint
+        || a.Protection.AntiTamper.CheckModuleInitializer != b.Protection.AntiTamper.CheckModuleInitializer
+        || a.Protection.AntiDecompiler.Enabled != b.Protection.AntiDecompiler.Enabled
+        || a.Protection.AntiDecompiler.InjectJunkTypes != b.Protection.AntiDecompiler.InjectJunkTypes
+        || a.Protection.AntiDecompiler.AddSuppressIldasmAttribute != b.Protection.AntiDecompiler.AddSuppressIldasmAttribute
+        || a.Protection.AntiDecompiler.AddDecoyAttributes != b.Protection.AntiDecompiler.AddDecoyAttributes
+        || a.Protection.AntiDecompiler.JunkTypeCount != b.Protection.AntiDecompiler.JunkTypeCount
+        || a.Protection.AntiDecompiler.JunkMethodsPerType != b.Protection.AntiDecompiler.JunkMethodsPerType
+        || a.Protection.AntiDump != b.Protection.AntiDump
+        || a.Protection.ReferenceProxy != b.Protection.ReferenceProxy
+        || a.Protection.ProxyExternalCalls != b.Protection.ProxyExternalCalls
+        || a.Protection.MethodEncryption != b.Protection.MethodEncryption
+        || a.Metadata.RemoveDebugInfo != b.Metadata.RemoveDebugInfo
+        || a.Metadata.RemoveAttributes != b.Metadata.RemoveAttributes
+        || a.Metadata.StripDocumentation != b.Metadata.StripDocumentation
+        || a.ResourceEncryption.Enabled != b.ResourceEncryption.Enabled
+        || a.ResourceEncryption.Algorithm != b.ResourceEncryption.Algorithm
+        || a.ConstantEncryption.Enabled != b.ConstantEncryption.Enabled
+        || a.ConstantEncryption.Algorithm != b.ConstantEncryption.Algorithm
+        || a.ConstantEncryption.EncryptIntegers != b.ConstantEncryption.EncryptIntegers
+        || a.ConstantEncryption.EncryptLongs != b.ConstantEncryption.EncryptLongs
+        || a.ConstantEncryption.EncryptFloats != b.ConstantEncryption.EncryptFloats
+        || a.ConstantEncryption.EncryptDoubles != b.ConstantEncryption.EncryptDoubles
+        || a.ConstantEncryption.IntegerThreshold != b.ConstantEncryption.IntegerThreshold
+        || a.ConstantEncryption.LongThreshold != b.ConstantEncryption.LongThreshold
+        || a.ConstantEncryption.SkipCommonFloats != b.ConstantEncryption.SkipCommonFloats
+        || a.ConstantEncryption.SkipCommonDoubles != b.ConstantEncryption.SkipCommonDoubles
+        || a.Virtualization.Enabled != b.Virtualization.Enabled
+        || a.Packing.Enabled != b.Packing.Enabled
+        || a.Incremental.Enabled != b.Incremental.Enabled;
 }

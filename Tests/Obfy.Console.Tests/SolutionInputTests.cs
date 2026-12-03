@@ -664,6 +664,160 @@ public class SolutionInputTests : IDisposable
         ShouldBeOneErrorLine(problems, sln, "Invalid settings:", text);
     }
 
+    [Fact]
+    public void Invoke_TwoAssemblies_ConfigPreservePublicApiWithoutFlag_KeepsGreeterNameAndPrintsYes()
+    {
+        var (libPath, appPath) = ConsoleTestAssembly.CreateClosedSetPair(_tempDirectory);
+        var config = WriteConfig("""
+            {
+              "level": "minimal",
+              "symbolRenaming": { "enabled": true, "preservePublicApi": true }
+            }
+            """);
+        var outputDir = Path.Combine(_tempDirectory, "cfg-preserve-loose");
+
+        var (exitCode, text, _) = RunCapturing(
+            $"\"{appPath}\" \"{libPath}\" -c \"{config}\" -o \"{outputDir}\" --no-logo");
+
+        exitCode.ShouldBe(0, text);
+        text.ShouldContain("Yes");
+        using var libModule = ModuleDefMD.Load(File.ReadAllBytes(Path.Combine(outputDir, "Lib.dll")));
+        libModule.GetTypes().ShouldContain(t => t.Name == "Greeter");
+        ConsoleTestAssembly.InvokeProgramRun(
+            Path.Combine(outputDir, "App.exe"),
+            Path.Combine(outputDir, "Lib.dll")).ShouldBe("hi");
+    }
+
+    [Fact]
+    public void Invoke_SolutionWithReferencedLib_ConfigPreservePublicApiWithoutFlag_KeepsLibPublicApi()
+    {
+        var sln = WriteAppAndLibSolutionWithBuiltOutputs();
+        var config = WriteConfig("""
+            {
+              "level": "minimal",
+              "symbolRenaming": { "enabled": true, "preservePublicApi": true }
+            }
+            """);
+        var outputDir = Path.Combine(_tempDirectory, "cfg-preserve-sln");
+
+        var (exitCode, text, _) = RunCapturing(
+            $"\"{sln}\" -c \"{config}\" -o \"{outputDir}\" --no-logo");
+
+        exitCode.ShouldBe(0, text);
+        var outLib = Path.Combine(outputDir, "Lib.dll");
+        var outApp = Path.Combine(outputDir, "App.exe");
+        using (var libModule = ModuleDefMD.Load(File.ReadAllBytes(outLib)))
+            libModule.GetTypes().ShouldContain(t => t.Name == "Greeter");
+        ConsoleTestAssembly.InvokeProgramRun(outApp, outLib).ShouldBe("hi");
+    }
+
+    [Fact]
+    public void Invoke_TwoAssemblies_ConfigMinimalWithPreservePublicApi_DoesNotEncryptStringsAndKeepsPublicTypes()
+    {
+        var a = ConsoleTestAssembly.Create(_tempDirectory, "Alpha.dll", "Alpha");
+        var b = ConsoleTestAssembly.Create(_tempDirectory, "Beta.dll", "Beta");
+        var config = WriteConfig("""
+            {
+              "level": "minimal",
+              "symbolRenaming": { "preservePublicApi": true }
+            }
+            """);
+        var outputDir = Path.Combine(_tempDirectory, "cfg-minimal-preserve");
+
+        var (exitCode, text, _) = RunCapturing(
+            $"\"{a}\" \"{b}\" -c \"{config}\" -o \"{outputDir}\" --no-logo");
+
+        exitCode.ShouldBe(0, text);
+        using var module = ModuleDefMD.Load(File.ReadAllBytes(Path.Combine(outputDir, "Alpha.dll")));
+        var alpha = module.GetTypes().Single(t => t.Name == "Alpha");
+        var testMethod = alpha.Methods.Single(m => m.Name == "TestMethod");
+        testMethod.Body.Instructions.ShouldContain(i => i.Operand as string == "Hello, World!");
+    }
+
+    [Fact]
+    public void Invoke_SolutionWithLibBeforeApp_WithMerge_PicksEntryPointAsPrimary()
+    {
+        var sln = WriteAppAndLibSolutionWithBuiltOutputs();
+        var outputDir = Path.Combine(_tempDirectory, "sln-merge-primary");
+
+        var (exitCode, text, _) = RunCapturing(
+            $"\"{sln}\" --merge -l minimal -o \"{outputDir}\" --no-logo");
+
+        exitCode.ShouldBe(0, text);
+        var mergedExe = Path.Combine(outputDir, "App.exe");
+        File.Exists(mergedExe).ShouldBeTrue();
+        File.Exists(Path.Combine(outputDir, "Lib.dll")).ShouldBeFalse();
+
+        using (var mergedModule = ModuleDefMD.Load(File.ReadAllBytes(mergedExe)))
+        {
+            mergedModule.EntryPoint.ShouldNotBeNull();
+            mergedModule.Kind.ShouldBe(ModuleKind.Console);
+        }
+
+        var alc = new System.Runtime.Loader.AssemblyLoadContext($"sln-merge-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            var asm = alc.LoadFromAssemblyPath(mergedExe);
+            asm.EntryPoint.ShouldNotBeNull();
+            var stringGetters = asm.GetTypes()
+                .SelectMany(static t => t.GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static))
+                .Where(static m => m.IsStatic && m.ReturnType == typeof(string) && m.GetParameters().Length == 0)
+                .ToList();
+            stringGetters.Count.ShouldBe(2);
+            stringGetters.ShouldAllBe(m => (string)m.Invoke(null, null)! == "hi");
+        }
+        finally
+        {
+            alc.Unload();
+        }
+    }
+
+    private string WriteAppAndLibSolutionWithBuiltOutputs()
+    {
+        var slnDir = Path.Combine(_tempDirectory, "AppAndLib");
+        var libDir = Path.Combine(slnDir, "Lib");
+        var appDir = Path.Combine(slnDir, "App");
+        var libOutDir = Path.Combine(libDir, "bin", "Release", "net8.0");
+        var appOutDir = Path.Combine(appDir, "bin", "Release", "net8.0");
+        Directory.CreateDirectory(libOutDir);
+        Directory.CreateDirectory(appOutDir);
+
+        File.WriteAllText(Path.Combine(libDir, "Lib.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <TargetFramework>net8.0</TargetFramework>
+              </PropertyGroup>
+            </Project>
+            """);
+        File.WriteAllText(Path.Combine(appDir, "App.csproj"), """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <OutputType>Exe</OutputType>
+                <TargetFramework>net8.0</TargetFramework>
+              </PropertyGroup>
+              <ItemGroup>
+                <ProjectReference Include="..\Lib\Lib.csproj" />
+              </ItemGroup>
+            </Project>
+            """);
+
+        var pairDir = Path.Combine(slnDir, "pair-stage");
+        var (builtLib, builtApp) = ConsoleTestAssembly.CreateClosedSetPair(pairDir);
+        File.Copy(builtLib, Path.Combine(libOutDir, "Lib.dll"), overwrite: true);
+        File.Copy(builtApp, Path.Combine(appOutDir, "App.exe"), overwrite: true);
+
+        // Deliberately list Lib before App so closed-set merge must select App.exe rather than index 0.
+        var sln = Path.Combine(slnDir, "AppAndLib.sln");
+        File.WriteAllText(sln, """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lib", "Lib\Lib.csproj", "{22222222-2222-2222-2222-222222222222}"
+            EndProject
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "App", "App\App.csproj", "{33333333-3333-3333-3333-333333333333}"
+            EndProject
+            """);
+        return sln;
+    }
+
     private string WriteConfig(string json)
     {
         var path = Path.Combine(_tempDirectory, "obfy.json");

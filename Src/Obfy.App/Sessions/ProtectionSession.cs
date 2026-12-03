@@ -1,6 +1,7 @@
 using Obfy.App.Models;
 using Obfy.App.Services;
 using Obfy.Core.Models;
+using Obfy.Core.Utilities;
 
 namespace Obfy.App.Sessions;
 
@@ -350,7 +351,7 @@ public sealed class ProtectionSession
     private void ApplyLoadedLocked(ObfySettings settings, string? configPath)
     {
         var loaded = settings.Clone();
-        Normalize(loaded);
+        ObfyConfigLoader.Normalize(loaded);
         var preset = loaded.Level;
 
         // The engine re-applies a non-Custom level on every run, overwriting every preset-governed option (packing,
@@ -479,52 +480,6 @@ public sealed class ProtectionSession
             var value = property.GetValue(from);
             property.SetValue(to, value is List<string> list ? new List<string>(list) : value);
         }
-    }
-
-    /// <summary>
-    /// Gives every section a hand-edited file set to <c>null</c> its default. System.Text.Json assigns <c>"watermark": null</c>
-    /// to the init-only property, and everything after reads <c>settings.Watermark.Enabled</c>.
-    /// </summary>
-    private static void FillNullSections(object instance)
-    {
-        foreach (var property in instance.GetType().GetProperties())
-        {
-            var type = property.PropertyType;
-            if (!property.CanRead || !property.CanWrite || property.GetIndexParameters().Length != 0)
-                continue;
-
-            var isList = type == typeof(List<string>);
-            var isSection = type.IsClass && type != typeof(string) && !isList
-                && !typeof(System.Collections.IEnumerable).IsAssignableFrom(type) && type.GetConstructor(Type.EmptyTypes) is not null;
-            if (!isList && !isSection)
-                continue;
-
-            var value = property.GetValue(instance);
-            if (value is null)
-            {
-                value = Activator.CreateInstance(type);
-                property.SetValue(instance, value);
-            }
-
-            if (isSection)
-                FillNullSections(value!);
-        }
-    }
-
-    /// <summary>Fills what a hand-edited file may leave null or blank, so the options always read a value.</summary>
-    private static void Normalize(ObfySettings settings)
-    {
-        FillNullSections(settings);
-        settings.Exclusions.Namespaces ??= [];
-        settings.Exclusions.Types ??= [];
-        settings.Exclusions.Methods ??= [];
-        settings.Inclusions.Namespaces ??= [];
-        settings.Inclusions.Types ??= [];
-        settings.Inclusions.Methods ??= [];
-        settings.DependencyEmbedding.IncludePatterns ??= [];
-        settings.DependencyEmbedding.ExcludePatterns ??= [];
-        if (string.IsNullOrWhiteSpace(settings.Packing.Rid))
-            settings.Packing.Rid = "win-x64";
     }
 
     /// <summary>The settings with <paramref name="preset"/> applied: what a run of that level would use.</summary>

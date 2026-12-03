@@ -323,4 +323,15 @@ public class RunPathGuardTests : IDisposable
         merged.ShouldBe([P("out", "A.dll"), P("out", "A.dll.obfycache")]);
         Program.PlanClosedSetOutputs([], outDir, merged: false, settings).ShouldBeEmpty();
     }
+
+    [Fact]
+    public void PlanClosedSetOutputs_MergedWithEntryPoint_UsesEntryPointNameWhenNotFirst()
+    {
+        var (libPath, appPath) = ConsoleTestAssembly.CreateClosedSetPair(P("pair"));
+        var outDir = P("out");
+
+        var merged = Program.PlanClosedSetOutputs([libPath, appPath], outDir, merged: true, new ObfySettings());
+
+        merged.ShouldBe([P("out", "App.exe"), P("out", "App.exe.obfycache")]);
+    }
 }

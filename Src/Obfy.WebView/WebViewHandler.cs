@@ -40,7 +40,7 @@ public enum ProcessFailureResponse
 /// <item><description>Lifecycle revocation: <see cref="HostObjectOriginGuard"/> reconciles attachment on <c>NavigationStarting</c>, <c>SourceChanged</c>, and <c>ContentLoading</c>, calling <c>RemoveHostObjectFromScript</c> immediately if the WebView ever lands on <c>about:blank</c>, an error page, or any non-allowed origin.</description></item>
 /// <item><description>Network filter: <c>WebResourceRequested</c> answers any request outside <see cref="AllowedOrigins"/> with HTTP 403 before reaching the network.</description></item>
 /// <item><description>Web message check: <c>WebMessageReceived</c> ignores any message whose <c>args.Source</c> is outside <see cref="AllowedOrigins"/>.</description></item>
-/// <item><description>Release CSP: the bundled frontend enforces <c>default-src 'self'</c>, <c>script-src 'self'</c>, <c>style-src 'self'</c>, <c>object-src 'none'</c>, <c>base-uri 'none'</c>, and <c>form-action 'none'</c>.</description></item>
+/// <item><description>Release CSP: the bundled frontend enforces <c>default-src 'self'</c>, <c>script-src 'self'</c>, <c>style-src 'self'</c>, <c>connect-src 'none'</c>, <c>object-src 'none'</c>, <c>base-uri 'none'</c>, and <c>form-action 'none'</c>.</description></item>
 /// </list>
 /// </para>
 /// </remarks>
@@ -61,6 +61,7 @@ public class WebViewHandler
     private readonly ILogger _logger;
     private readonly ReloadBudget _reloads = new();
     private Task? _start;
+    private HostObjectOriginGuard? _hostObjectGuard;
 
     public WebViewHandler(WebView2 webview, string initialUrl, string? environmentFolderPath = null, ILogger? logger = null)
     {
@@ -133,6 +134,9 @@ public class WebViewHandler
 
     /// <summary>The colour the web area shows before the page paints, instead of white. Read once, as WebView2 is initialized.</summary>
     public System.Drawing.Color? DefaultBackgroundColor { get; init; }
+
+    /// <summary>Whether the active top-level page is currently on an allowed, non-error origin.</summary>
+    public bool IsCurrentOriginAllowed => _hostObjectGuard?.IsAllowed ?? false;
 
     /// <summary>
     /// Whether a right-click shows the browser's context menu when DevTools are off. Text fields keep it for
@@ -283,12 +287,50 @@ public class WebViewHandler
         settings.AreHostObjectsAllowed = HostObject != null;
     }
 
-    private void OnProcessFailed(CoreWebView2ProcessFailedKind kind, CoreWebView2ProcessFailedReason reason, int exitCode)
+    internal enum ProcessFailureRecoveryAction
+    {
+        None,
+        Reload,
+        NavigateToInitial,
+        GiveUp,
+    }
+
+    internal static ProcessFailureRecoveryAction DecideRecoveryAction(
+        CoreWebView2ProcessFailedKind kind,
+        int reloadsSoFar,
+        string? currentSource,
+        string? initialUrl,
+        IReadOnlySet<string> allowedOrigins) => RespondTo(kind, reloadsSoFar) switch
+    {
+        ProcessFailureResponse.None => ProcessFailureRecoveryAction.None,
+        ProcessFailureResponse.GiveUp => ProcessFailureRecoveryAction.GiveUp,
+        ProcessFailureResponse.Reload => IsAllowedOriginCore(currentSource, allowedOrigins)
+            ? ProcessFailureRecoveryAction.Reload
+            : !string.IsNullOrEmpty(initialUrl) && IsAllowedOriginCore(initialUrl, allowedOrigins)
+                ? ProcessFailureRecoveryAction.NavigateToInitial
+                : ProcessFailureRecoveryAction.GiveUp,
+        _ => ProcessFailureRecoveryAction.GiveUp,
+    };
+
+    private void OnProcessFailed(
+        CoreWebView2 core,
+        HostObjectOriginGuard hostObjectGuard,
+        IReadOnlySet<string> allowedOrigins,
+        CoreWebView2ProcessFailedKind kind,
+        CoreWebView2ProcessFailedReason reason,
+        int exitCode)
     {
         _logger.LogError("WebView2 process failed: {Kind} ({Reason}, exit code {ExitCode})", kind, reason, exitCode);
-        switch (RespondTo(kind, _reloads.Used))
+        string? currentSource = null;
+        TryWebViewInterop(() => currentSource = core.Source, "read source after process failure");
+
+        var action = DecideRecoveryAction(kind, _reloads.Used, currentSource, InitialUrl, allowedOrigins);
+        if (action != ProcessFailureRecoveryAction.None)
+            hostObjectGuard.ReconcileForUri(currentSource, allowedOrigins, isErrorPage: true);
+
+        switch (action)
         {
-            case ProcessFailureResponse.Reload:
+            case ProcessFailureRecoveryAction.Reload:
                 _reloads.Record();
                 _logger.LogInformation("Reloading the page ({Reload} of at most {MaxReloads})", _reloads.Used, MaxReloads);
                 try
@@ -302,7 +344,25 @@ public class WebViewHandler
                 }
 
                 break;
-            case ProcessFailureResponse.GiveUp:
+            case ProcessFailureRecoveryAction.NavigateToInitial:
+                _reloads.Record();
+                _logger.LogInformation("Navigating to the initial page ({Reload} of at most {MaxReloads})", _reloads.Used, MaxReloads);
+                try
+                {
+                    var target = new Uri(InitialUrl);
+                    if (Equals(WebView.Source, target))
+                        core.Navigate(InitialUrl);
+                    else
+                        WebView.Source = target;
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError("Could not navigate to the initial page ({ExceptionType})", ex.GetType().Name);
+                    RaiseSafely(() => Unrecoverable?.Invoke(), nameof(Unrecoverable));
+                }
+
+                break;
+            case ProcessFailureRecoveryAction.GiveUp:
                 _logger.LogError("The page cannot be recovered in this window; a restart brings it back");
                 RaiseSafely(() => Unrecoverable?.Invoke(), nameof(Unrecoverable));
                 break;
@@ -349,16 +409,20 @@ public class WebViewHandler
 
             var allowedOrigins = NormalizeAllowedOrigins(AllowedOrigins);
             var hostObjectGuard = CreateHostObjectGuard(core);
+            _hostObjectGuard = hostObjectGuard;
+
+            if (WebView is WebViewControl control)
+            {
+                control.OriginGate = source =>
+                    hostObjectGuard.IsAllowed && IsAllowedOriginCore(source, allowedOrigins);
+            }
 
             InstallRequestFilter(core, allowedOrigins);
             InstallNavigationGuards(core, hostObjectGuard, allowedOrigins);
             InstallDefaultDenials(core);
             core.WebMessageReceived += (_, args) => OnWebMessage(args, allowedOrigins);
-            core.ProcessFailed += (_, args) => OnProcessFailed(args.ProcessFailedKind, args.Reason, args.ExitCode);
-
-            // Top-level CoreWebView2 has no AddHostObjectToScriptWithOrigins API (only CoreWebView2Frame does), so
-            // attach HostObject only when InitialUrl is permitted.
-            hostObjectGuard?.ReconcileForUri(InitialUrl, allowedOrigins);
+            core.ProcessFailed += (_, args) => OnProcessFailed(
+                core, hostObjectGuard, allowedOrigins, args.ProcessFailedKind, args.Reason, args.ExitCode);
 
             if (!IsAllowedOriginCore(InitialUrl, allowedOrigins))
             {
@@ -376,10 +440,10 @@ public class WebViewHandler
         }
     }
 
-    private HostObjectOriginGuard? CreateHostObjectGuard(CoreWebView2 core)
+    private HostObjectOriginGuard CreateHostObjectGuard(CoreWebView2 core)
     {
         if (HostObject is not { } hostObject)
-            return null;
+            return new HostObjectOriginGuard();
 
         return new HostObjectOriginGuard(
             attach: () => core.AddHostObjectToScript(HostObjectName, hostObject),
@@ -475,7 +539,11 @@ public class WebViewHandler
     /// </summary>
     private void InstallRequestFilter(CoreWebView2 core, IReadOnlySet<string> allowedOrigins)
     {
-        core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
+        AddRequestFilterWithFallback(
+            () => core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All),
+            () => core.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All),
+            _logger);
+
         core.WebResourceRequested += (_, args) =>
         {
             if (IsAllowedOriginCore(args.Request.Uri, allowedOrigins))
@@ -485,15 +553,55 @@ public class WebViewHandler
         };
     }
 
+    internal static void AddRequestFilterWithFallback(Action addWithSourceKinds, Action addLegacy, ILogger? logger = null)
+    {
+        if (!TryWebViewInterop(addWithSourceKinds, "add web resource request filter with source kinds", logger))
+            addLegacy();
+    }
+
+    internal static bool HandleNavigationCompleted(
+        bool isSuccess,
+        CoreWebView2WebErrorStatus webErrorStatus,
+        int httpStatusCode,
+        string? source,
+        HostObjectOriginGuard? hostObjectGuard,
+        IReadOnlySet<string> allowedOrigins)
+    {
+        var loadFailed = IsLoadFailure(isSuccess, webErrorStatus, httpStatusCode);
+        if (loadFailed)
+            hostObjectGuard?.ReconcileForUri(source, allowedOrigins, isErrorPage: true);
+        else if (isSuccess)
+            hostObjectGuard?.ReconcileForUri(source, allowedOrigins, isErrorPage: false);
+
+        return loadFailed;
+    }
+
+    internal static void HandleSourceChanged(
+        bool isNewDocument,
+        string? source,
+        HostObjectOriginGuard? hostObjectGuard,
+        IReadOnlySet<string> allowedOrigins)
+    {
+        if (hostObjectGuard is null)
+            return;
+
+        // Same-document source changes (e.g. history.replaceState on an error page) must not re-attach a revoked guard.
+        if (!isNewDocument && !hostObjectGuard.IsAllowed)
+            return;
+
+        hostObjectGuard.ReconcileForUri(source, allowedOrigins);
+    }
+
     /// <summary>
     /// The page and its frames navigate only within the allowed origins, and never open a window. The initial
     /// about:blank is navigated while the control is created, before these handlers exist.
     /// </summary>
-    private void InstallNavigationGuards(CoreWebView2 core, HostObjectOriginGuard? hostObjectGuard, IReadOnlySet<string> allowedOrigins)
+    private void InstallNavigationGuards(CoreWebView2 core, HostObjectOriginGuard hostObjectGuard, IReadOnlySet<string> allowedOrigins)
     {
         core.NavigationCompleted += (_, args) =>
         {
-            if (IsLoadFailure(args.IsSuccess, args.WebErrorStatus, args.HttpStatusCode))
+            if (HandleNavigationCompleted(
+                args.IsSuccess, args.WebErrorStatus, args.HttpStatusCode, core.Source, hostObjectGuard, allowedOrigins))
             {
                 _logger.LogWarning("Navigation failed: {WebErrorStatus}, HTTP status {HttpStatusCode}", args.WebErrorStatus, args.HttpStatusCode);
                 RaiseSafely(() => LoadFailed?.Invoke(), nameof(LoadFailed));
@@ -520,13 +628,13 @@ public class WebViewHandler
             }
 
             // Re-attach before an allowed page loads if the host object was previously revoked.
-            hostObjectGuard?.ReconcileForUri(args.Uri, allowedOrigins);
+            hostObjectGuard.ReconcileForUri(args.Uri, allowedOrigins);
         };
 
         // Immediately revoke the top-level host object if the WebView ever lands on about:blank, an error page, or
         // any non-allowed origin (top-level CoreWebView2 lacks AddHostObjectToScriptWithOrigins).
-        core.SourceChanged += (_, _) => hostObjectGuard?.ReconcileForUri(core.Source, allowedOrigins);
-        core.ContentLoading += (_, args) => hostObjectGuard?.ReconcileForUri(core.Source, allowedOrigins, isErrorPage: args.IsErrorPage);
+        core.SourceChanged += (_, args) => HandleSourceChanged(args.IsNewDocument, core.Source, hostObjectGuard, allowedOrigins);
+        core.ContentLoading += (_, args) => hostObjectGuard.ReconcileForUri(core.Source, allowedOrigins, isErrorPage: args.IsErrorPage);
 
         core.FrameNavigationStarting += (_, args) =>
         {
@@ -577,15 +685,20 @@ public class WebViewHandler
     /// Runs a WebView2 COM/event operation, logging and ignoring interop or disposal failures so older WebView2 runtimes
     /// and teardown races do not surface as unhandled exceptions.
     /// </summary>
-    private void TryWebViewInterop(Action action, string operation)
+    private bool TryWebViewInterop(Action action, string operation) =>
+        TryWebViewInterop(action, operation, _logger);
+
+    private static bool TryWebViewInterop(Action action, string operation, ILogger? logger)
     {
         try
         {
             action();
+            return true;
         }
         catch (Exception ex) when (ex is ObjectDisposedException or InvalidOperationException or COMException or NotImplementedException or InvalidCastException)
         {
-            _logger.LogDebug("Could not {Operation} ({ExceptionType})", operation, ex.GetType().Name);
+            logger?.LogDebug("Could not {Operation} ({ExceptionType})", operation, ex.GetType().Name);
+            return false;
         }
     }
 

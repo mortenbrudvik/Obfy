@@ -1372,27 +1372,45 @@ public sealed class InputSessionTests : IDisposable
     }
 
     [Fact]
-    public async Task ApplyStartupAsync_PublishesTheConfigLoadOnTheCallersContext()
+    public async Task ApplyStartupAsync_IsQuietAndDoesNotPublishBeforeUiMounts()
     {
-        // The startup publish is what builds the web view, and it must happen on the UI thread. The intake therefore
-        // resumes on the caller's SynchronizationContext after reading the file; a ConfigureAwait(false) on that path
-        // would resume on a pool thread and fail this test.
-        using var pump = new PumpContext();
         var events = new FakeEvents();
-        var publishedOn = new List<int>();
-        events.OnPublish = () => { lock (publishedOn) publishedOn.Add(Environment.CurrentManagedThreadId); };
-        var input = Create();
+        var input = Create(events: events);
         var protection = new ProtectionSession(events);
-        // Padding makes the read genuinely asynchronous, so there is a continuation to resume.
-        var config = await WriteConfigAsync("big.json", AggressiveConfigJson + new string(' ', 4_000_000));
+        var config = await WriteConfigAsync("big.json", AggressiveConfigJson + new string(' ', 1024));
+        var dll = CreateTestFile("a.dll");
         var intake = new InputIntake(input, protection, IdleRun.For(input, protection), NullLogger<InputIntake>.Instance);
 
-        await pump.RunAsync(() => intake.ApplyStartupAsync([config, CreateTestFile("a.dll")]));
+        await intake.ApplyStartupAsync([config, dll]);
 
         protection.Level.ShouldBe(ObfuscationLevel.Aggressive);
-        pump.Posts.ShouldBeGreaterThan(0, "the read should have been asynchronous, resuming through the context");
-        publishedOn.ShouldNotBeEmpty();
-        publishedOn.ShouldAllBe(id => id == pump.ThreadId);
+        input.GetSnapshot().Files.Count.ShouldBe(1);
+        events.Published.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task ApplyStartupAsync_OffloadsSolutionExpansionFromCallersThread()
+    {
+        using var pump = new PumpContext();
+        var analyzeThreadId = 0;
+        var analyzer = new FakeAnalyzer
+        {
+            Entries = _ =>
+            {
+                analyzeThreadId = Environment.CurrentManagedThreadId;
+                return [];
+            }
+        };
+        var input = Create(analyzer: analyzer);
+        var protection = new ProtectionSession();
+        var sln = Path.Combine(_tempDirectory, "app.sln");
+        File.WriteAllText(sln, string.Empty);
+        var intake = new InputIntake(input, protection, IdleRun.For(input, protection), NullLogger<InputIntake>.Instance);
+
+        await pump.RunAsync(() => intake.ApplyStartupAsync([sln]));
+
+        analyzeThreadId.ShouldNotBe(0);
+        analyzeThreadId.ShouldNotBe(pump.ThreadId);
     }
 
     /// <summary>A single-thread message pump standing in for the UI thread's SynchronizationContext.</summary>
@@ -1490,5 +1508,85 @@ public sealed class InputSessionTests : IDisposable
         snapshot.SymbolMapPath.Length.ShouldBe(20_000);
         snapshot.ResolvedSymbolMapPath.ShouldBe(Path.Combine(longFolder, "symbolmap.json"));
         Should.NotThrow(session.ResolveSymbolMapPath);
+    }
+
+    [Fact]
+    public void Dispose_CancelsAndDisposesPendingDebounceSafely()
+    {
+        var session = Create(delay: TimeSpan.FromSeconds(10));
+        var outDir = Path.Combine(_tempDirectory, "out-dispose");
+        Directory.CreateDirectory(outDir);
+
+        session.SetOutputFolder(outDir);
+        session.SetWriteSymbolMap(true); // Supersedes the first CancellationTokenSource.
+
+        Should.NotThrow(() =>
+        {
+            session.Dispose();
+            session.Dispose();
+        });
+    }
+
+    [Fact]
+    public async Task RapidPreferenceChanges_WithRealSettingsService_SavesConsistentLatestSnapshot()
+    {
+        var prefsPath = Path.Combine(_tempDirectory, "ui-prefs.json");
+        var settings = new SettingsService(NullLogger<SettingsService>.Instance, prefsPath);
+        using var session = Create(settings: settings, delay: TimeSpan.FromMilliseconds(15));
+        var outA = Path.Combine(_tempDirectory, "out-a");
+        var outB = Path.Combine(_tempDirectory, "out-b");
+        Directory.CreateDirectory(outA);
+        Directory.CreateDirectory(outB);
+
+        var workers = Enumerable.Range(0, 8).Select(i => Task.Run(() =>
+        {
+            session.SetOutputFolder(i % 2 == 0 ? outA : outB);
+            session.SetWriteSymbolMap(i % 2 == 0);
+        }));
+        await Task.WhenAll(workers);
+        await session.PersistPreferencesAsync();
+
+        var reloaded = new SettingsService(NullLogger<SettingsService>.Instance, prefsPath);
+        await reloaded.LoadPreferencesAsync();
+        var current = session.GetSnapshot();
+        reloaded.LastOutputDirectory.ShouldBe(current.OutputFolder);
+        reloaded.GenerateSymbolMap.ShouldBe(current.WriteSymbolMap);
+    }
+
+    [Fact]
+    public async Task SlowPublish_NeverLetsOlderFilesSnapshotOvertakeNewerOne()
+    {
+        var events = new HookedEvents();
+        using var session = Create(events: events);
+        var a = CreateTestFile("a.dll");
+        var b = CreateTestFile("b.dll");
+
+        using var atGate = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var held = 0;
+        events.Before = (_, _) =>
+        {
+            if (Interlocked.Exchange(ref held, 1) == 0)
+            {
+                atGate.Set();
+                release.Wait(TimeSpan.FromSeconds(10));
+            }
+        };
+
+        var first = Task.Run(() => session.AddPaths([a]));
+        atGate.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+
+        var second = Task.Run(() => session.AddPaths([b]));
+        await Task.WhenAny(second, Task.Delay(250));
+        release.Set();
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(10));
+
+        var revisions = events.Published
+            .Where(e => e.Name == AppEvents.FilesChanged)
+            .Select(e => ((InputSnapshot)e.Data!).Revision)
+            .ToList();
+        revisions.Count.ShouldBe(2);
+        revisions.ShouldBe(revisions.OrderBy(r => r));
+        session.GetSnapshot().Revision.ShouldBe(revisions.Last());
     }
 }

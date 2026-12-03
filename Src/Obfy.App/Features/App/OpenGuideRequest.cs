@@ -7,7 +7,7 @@ namespace Obfy.App.Features.App;
 /// Opens the online guide in the default browser (<c>app.openGuide</c>). <paramref name="Topic"/> is an id from
 /// <see cref="GuideLinks.Topics"/>; an unknown or missing one opens the guide's start. The page never supplies an address.
 /// </summary>
-public record OpenGuideRequest(string? Topic) : IRequest<Unit>;
+public record OpenGuideRequest(string? Topic = null) : IRequest<Unit>;
 
 public class OpenGuideRequestHandler(IShellLauncher shell) : IRequestHandler<OpenGuideRequest, Unit>
 {

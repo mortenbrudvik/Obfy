@@ -172,15 +172,22 @@ public static class OutputCollisions
     private sealed class PathResolver(IPathProbe? probe)
     {
         private readonly Dictionary<string, string> _folders = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, string> _files = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, FileSystemInfo?> _links = new(StringComparer.OrdinalIgnoreCase);
         private int _depth;
 
         public string ResolveFile(string path)
         {
             var full = Normalize(path);
+            if (_files.TryGetValue(full, out var cached))
+                return cached;
+
             var folder = Path.GetDirectoryName(full);
-            return folder is null
+            var resolved = folder is null
                 ? full
                 : ResolveEntry(Path.Combine(ResolveFolder(folder), Path.GetFileName(full)));
+            _files[full] = resolved;
+            return resolved;
         }
 
         /// <summary>A folder's own path, resolved: what <see cref="ResolveDirectoryOf"/> gives for a file inside it.</summary>
@@ -227,7 +234,15 @@ public static class OutputCollisions
             }
         }
 
-        private FileSystemInfo? ResolveLink(string path) => probe is null ? FileLinks.Resolve(path) : probe.ResolveLinkTarget(path);
+        private FileSystemInfo? ResolveLink(string path)
+        {
+            if (_links.TryGetValue(path, out var cached))
+                return cached;
+
+            var resolved = probe is null ? FileLinks.Resolve(path) : probe.ResolveLinkTarget(path);
+            _links[path] = resolved;
+            return resolved;
+        }
 
         private static string Normalize(string path)
         {

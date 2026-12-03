@@ -7,7 +7,7 @@ namespace Obfy.App.Features.App;
 /// Records an unhandled page render error reported by the frontend ErrorBoundary (<c>app.reportError</c>).
 /// Only short sanitized screen and error-type identifiers are accepted and logged; never messages, stacks, or paths.
 /// </summary>
-public sealed record ReportPageErrorRequest(string? Screen, string? ErrorType) : IRequest<Unit>;
+public sealed record ReportPageErrorRequest(string? Screen = null, string? ErrorType = null) : IRequest<Unit>;
 
 public sealed class ReportPageErrorRequestHandler(ILogger<ReportPageErrorRequestHandler> logger)
     : IRequestHandler<ReportPageErrorRequest, Unit>

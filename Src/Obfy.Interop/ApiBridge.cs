@@ -34,6 +34,12 @@ public class ApiBridge(IMediator mediator, ApiRegistry registry, IpcLogger logge
     /// <summary>The longest name of a page-supplied service or method the log keeps.</summary>
     private const int MaxLoggedNameLength = 64;
 
+    private static readonly JsonSerializerOptions RequestOptions = new(JsonUtils.Options)
+    {
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true
+    };
+
     public async Task<string> InvokeMethod(string serviceName, string methodName, string jsonParams)
     {
         // The names come from the page. A registered one is plain; one that is not may hold anything (a line break would
@@ -55,7 +61,7 @@ public class ApiBridge(IMediator mediator, ApiRegistry registry, IpcLogger logge
             object? request;
             try
             {
-                request = JsonUtils.Deserialize(jsonParams, requestType);
+                request = JsonSerializer.Deserialize(jsonParams, requestType, RequestOptions);
             }
             catch (Exception ex) when (ex is JsonException or ArgumentException)
             {

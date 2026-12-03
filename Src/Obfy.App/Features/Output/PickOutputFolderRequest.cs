@@ -19,7 +19,10 @@ public class PickOutputFolderRequestHandler(InputSession session, IFileDialogs d
         run.EnsureNotRunning();
         var folder = await dialogs.PickFolderAsync("Select Output Directory").ConfigureAwait(false);
         if (!string.IsNullOrEmpty(folder))
-            run.WhileIdle(() => session.SetOutputFolder(folder));
+        {
+            var prepared = session.PrepareOutputFolder(folder);
+            run.WhileIdle(() => session.CommitOutputFolder(prepared));
+        }
 
         return session.GetSnapshot();
     }

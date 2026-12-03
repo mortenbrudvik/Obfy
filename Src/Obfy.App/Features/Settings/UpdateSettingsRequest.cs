@@ -18,14 +18,12 @@ public class UpdateSettingsRequestHandler(ProtectionSession session, RunCoordina
         if (request.Patch is null)
             throw new ObfyApiException("settings.invalidPatch", "Settings patch must be an object.");
 
-        run.WhileIdle(() =>
-        {
-            var patch = new Dictionary<string, object?>(request.Patch.Count);
-            foreach (var (key, value) in request.Patch)
-                patch[key] = ToValue(key, value);
+        run.EnsureNotRunning();
+        var patch = new Dictionary<string, object?>(request.Patch.Count);
+        foreach (var (key, value) in request.Patch)
+            patch[key] = ToValue(key, value);
 
-            session.Update(patch);
-        });
+        run.WhileIdle(() => session.Update(patch));
         return new ValueTask<SettingsSnapshot>(session.GetSnapshot());
     }
 

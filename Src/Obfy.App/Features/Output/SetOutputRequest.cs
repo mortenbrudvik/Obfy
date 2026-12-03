@@ -16,7 +16,8 @@ public class SetOutputRequestHandler(InputSession session, RunCoordinator run) :
     public ValueTask<InputSnapshot> Handle(SetOutputRequest request, CancellationToken cancellationToken)
     {
         run.EnsureNotRunning();
-        session.SetOutputFolder(request.Folder);
+        var prepared = session.PrepareOutputFolder(request.Folder);
+        run.WhileIdle(() => session.CommitOutputFolder(prepared));
         return new ValueTask<InputSnapshot>(session.GetSnapshot());
     }
 }

@@ -21,6 +21,8 @@ public class SettingsService : ISettingsService
 
     private readonly ILogger<SettingsService> _logger;
     private readonly SemaphoreSlim _preferencesGate = new(1, 1);
+    private readonly object _stateGate = new();
+    private UiPreferences _preferences = new(null, false);
 
     public SettingsService(ILogger<SettingsService> logger)
         : this(logger, ResolvePreferencesPath())
@@ -45,8 +47,33 @@ public class SettingsService : ISettingsService
             "ui-preferences.json");
     }
 
-    public string? LastOutputDirectory { get; set; }
-    public bool GenerateSymbolMap { get; set; }
+    public string? LastOutputDirectory
+    {
+        get
+        {
+            lock (_stateGate)
+                return _preferences.LastOutputDirectory;
+        }
+        set
+        {
+            lock (_stateGate)
+                _preferences = _preferences with { LastOutputDirectory = value };
+        }
+    }
+
+    public bool GenerateSymbolMap
+    {
+        get
+        {
+            lock (_stateGate)
+                return _preferences.GenerateSymbolMap;
+        }
+        set
+        {
+            lock (_stateGate)
+                _preferences = _preferences with { GenerateSymbolMap = value };
+        }
+    }
 
     public async Task SaveSettingsAsync(ObfySettings settings, string filePath)
     {
@@ -71,8 +98,19 @@ public class SettingsService : ISettingsService
         return JsonSerializer.Deserialize<ObfySettings>(json, _jsonOptions);
     }
 
-    public async Task SavePreferencesAsync()
+    public Task SavePreferencesAsync()
     {
+        UiPreferences snapshot;
+        lock (_stateGate)
+            snapshot = _preferences;
+
+        return SavePreferencesAsync(snapshot);
+    }
+
+    public async Task SavePreferencesAsync(UiPreferences preferences)
+    {
+        ArgumentNullException.ThrowIfNull(preferences);
+
         string? tempPath = null;
         await _preferencesGate.WaitAsync().ConfigureAwait(false);
         try
@@ -82,12 +120,6 @@ public class SettingsService : ISettingsService
             {
                 Directory.CreateDirectory(directory);
             }
-
-            var preferences = new UiPreferences
-            {
-                LastOutputDirectory = LastOutputDirectory,
-                GenerateSymbolMap = GenerateSymbolMap
-            };
 
             var json = JsonSerializer.Serialize(preferences, _jsonOptions);
             tempPath = $"{_preferencesPath}.{Guid.NewGuid():N}.tmp";
@@ -123,19 +155,20 @@ public class SettingsService : ISettingsService
 
     public async Task LoadPreferencesAsync()
     {
-        if (!File.Exists(_preferencesPath))
-        {
-            return;
-        }
-
+        await _preferencesGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            var json = await File.ReadAllTextAsync(_preferencesPath);
+            if (!File.Exists(_preferencesPath))
+            {
+                return;
+            }
+
+            var json = await File.ReadAllTextAsync(_preferencesPath).ConfigureAwait(false);
             var preferences = JsonSerializer.Deserialize<UiPreferences>(json, _jsonOptions);
             if (preferences != null)
             {
-                LastOutputDirectory = preferences.LastOutputDirectory;
-                GenerateSymbolMap = preferences.GenerateSymbolMap;
+                lock (_stateGate)
+                    _preferences = preferences;
             }
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
@@ -143,11 +176,11 @@ public class SettingsService : ISettingsService
             // An unreadable file costs the saved preferences, not the start (the start-up files and -o folder come after).
             _logger.LogWarning("Failed to load UI preferences ({ExceptionType})", ex.GetType().Name);
         }
+        finally
+        {
+            _preferencesGate.Release();
+        }
     }
 
-    private class UiPreferences
-    {
-        public string? LastOutputDirectory { get; set; }
-        public bool GenerateSymbolMap { get; set; }
-    }
+    public sealed record UiPreferences(string? LastOutputDirectory, bool GenerateSymbolMap);
 }

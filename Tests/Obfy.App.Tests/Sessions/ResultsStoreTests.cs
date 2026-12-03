@@ -873,4 +873,49 @@ public class ResultsStoreTests : IDisposable
 
         public ObfuscationReport BuildCombinedReport(IReadOnlyList<ObfuscationResult> results, ObfySettings settings) => throw new NotSupportedException();
     }
+
+    [Fact]
+    public async Task LoadResultsAsync_WithReportAndPreviewPaths_CommitsAtomicallyInOnePublish()
+    {
+        var report = new ObfuscationReport();
+        await _store.LoadResultsAsync(
+            new Dictionary<string, string> { ["Ns.T"] = "a" },
+            new ObfuscationStatistics { TypesRenamed = 1 },
+            TimeSpan.FromMilliseconds(250),
+            report,
+            [@"C:\out\a.dll", @"C:\out\a.dll", @"C:\out\b.dll"]);
+
+        var published = _events.Published.Where(e => e.Name == AppEvents.ResultsChanged).ToList();
+        var snapshot = published.ShouldHaveSingleItem().Data.ShouldBeOfType<ResultsSnapshot>();
+        snapshot.State.ShouldBe(ResultsState.Finished);
+        snapshot.HasReport.ShouldBeTrue();
+        snapshot.PreviewPaths.ShouldBe([@"C:\out\a.dll", @"C:\out\b.dll"]);
+        snapshot.SymbolsGeneration.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task SymbolsGeneration_AdvancesOnlyOnResetAndSymbolLoad()
+    {
+        var store = new ResultsStore(_events, new FakeDecompiler(_ => "class A {}"));
+
+        store.GetSnapshot().SymbolsGeneration.ShouldBe(0);
+
+        store.BeginRun();
+        store.GetSnapshot().SymbolsGeneration.ShouldBe(1);
+
+        await store.LoadResultsAsync(
+            new Dictionary<string, string> { ["Ns.A"] = "x" },
+            new ObfuscationStatistics { TypesRenamed = 1 },
+            TimeSpan.FromSeconds(1));
+        var genAfterLoad = store.GetSnapshot().SymbolsGeneration;
+        genAfterLoad.ShouldBe(2);
+
+        store.SetReport(new ObfuscationReport());
+        store.SetPreviewPaths([@"C:\out\a.dll"]);
+        await store.LoadPreviewAsync(@"C:\out\a.dll");
+        store.GetSnapshot().SymbolsGeneration.ShouldBe(genAfterLoad);
+
+        store.Clear();
+        store.GetSnapshot().SymbolsGeneration.ShouldBe(genAfterLoad + 1);
+    }
 }

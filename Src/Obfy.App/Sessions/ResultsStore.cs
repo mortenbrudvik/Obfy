@@ -32,8 +32,10 @@ public sealed class ResultsStore
     private readonly Action? _onParse;
 
     private long _revision;
+    private long _lastPublishedRevision = -1;
     private ResultsState _state = ResultsState.NotRun;
     private int _generation;
+    private int _symbolsGeneration;
     private int _previewVersion;
 
     private Dictionary<string, string> _symbolMap = [];
@@ -101,6 +103,7 @@ public sealed class ResultsStore
         lock (_gate)
         {
             _generation++;
+            _symbolsGeneration++;
             _previewVersion++;
             _symbolMap = [];
             _index = SymbolIndex.Empty;
@@ -119,13 +122,25 @@ public sealed class ResultsStore
     }
 
     /// <summary>
-    /// Loads the results of a run: copies the map, parses its keys into the tree off the calling thread, then switches to
+    /// Loads the results of a run: copies the map, parses its keys into the tree off the calling thread, then atomically
+    /// commits the symbols, statistics, optional report, and optional preview paths while switching to
     /// <see cref="ResultsState.Finished"/>. Nothing is stored when the store was cleared or restarted meanwhile.
     /// </summary>
-    public async Task LoadResultsAsync(IReadOnlyDictionary<string, string> symbolMap, ObfuscationStatistics? statistics, TimeSpan elapsedTime)
+    public async Task LoadResultsAsync(
+        IReadOnlyDictionary<string, string> symbolMap,
+        ObfuscationStatistics? statistics,
+        TimeSpan elapsedTime,
+        ObfuscationReport? report = null,
+        IEnumerable<string>? previewPaths = null)
     {
         // Copied here so the caller may reuse its dictionary at once; the copy is cheap next to the parse.
         var map = new Dictionary<string, string>(symbolMap);
+        var distinctPreviewPaths = previewPaths is null
+            ? []
+            : previewPaths
+                .Where(static path => !string.IsNullOrWhiteSpace(path))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
         int generation;
         lock (_gate)
             generation = ++_generation;
@@ -141,10 +156,17 @@ public sealed class ResultsStore
             if (generation != _generation)
                 return;
 
+            _symbolsGeneration++;
+            _previewVersion++;
             _symbolMap = map;
             _index = index;
             _groups = groups;
             _elapsedMs = (long)elapsedTime.TotalMilliseconds;
+            _report = report;
+            _previewPaths = distinctPreviewPaths;
+            _selectedPreviewPath = null;
+            _previewText = string.Empty;
+            _previewError = null;
             _state = ResultsState.Finished;
             _revision++;
         }
@@ -379,14 +401,25 @@ public sealed class ResultsStore
         HasPreview: _previewError is null && _previewText.Length > 0,
         PreviewPaths: _previewPaths.ToList(),
         _selectedPreviewPath,
-        _previewError);
+        _previewError,
+        _symbolsGeneration);
 
     private void Publish()
     {
         // The snapshot is taken inside the lock that orders the pushes: one taken before waiting for it could be pushed
         // after a newer one.
-        lock (_publishGate)
-            _events?.Publish(AppEvents.ResultsChanged, GetSnapshot());
+        if (_events is { } events)
+        {
+            lock (_publishGate)
+            {
+                var snapshot = GetSnapshot();
+                if (snapshot.Revision > _lastPublishedRevision)
+                {
+                    _lastPublishedRevision = snapshot.Revision;
+                    events.Publish(AppEvents.ResultsChanged, snapshot);
+                }
+            }
+        }
 
         Changed?.Invoke();
     }

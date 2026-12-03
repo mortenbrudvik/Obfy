@@ -35,7 +35,7 @@ export const defaultMockHandlers: MockHandlers = {
   "settings.confirmConfigDrop": defaultSettings,
   "settings.cancelConfigDrop": defaultSettings,
   "results.summary": (): ResultsSnapshot => ({
-    revision: 1, state: "NotRun", groups: [], elapsedMs: 0, symbolCount: 0, hasReport: false, hasPreview: false,
+    revision: 1, symbolsGeneration: 0, state: "NotRun", groups: [], elapsedMs: 0, symbolCount: 0, hasReport: false, hasPreview: false,
     previewPaths: [], selectedPreviewPath: null, previewError: null,
   }),
 };

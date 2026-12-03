@@ -188,11 +188,24 @@ describe("ResultsPage", () => {
     await screen.findByText("Foo");
     const before = calls("results", "symbols").length;
 
-    // The report arrived: a new revision, the same state and the same symbols.
+    // The report arrived: a new revision, the same state and the same symbolsGeneration.
     h.push("results.changed", { ...finishedResults, revision: 9 });
     await screen.findByText("Foo");
 
     expect(calls("results", "symbols")).toHaveLength(before);
+  });
+
+  it("refetchesSymbols_whenSymbolsGenerationAdvances", async () => {
+    const h = host({ "results.symbols": () => page([node({ id: "n1", originalName: "Foo", obfuscatedName: "a" })]) });
+
+    render(<ResultsPage />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Symbols" }));
+    await screen.findByText("Foo");
+    const before = calls("results", "symbols").length;
+
+    h.push("results.changed", { ...finishedResults, revision: 9, symbolsGeneration: finishedResults.symbolsGeneration + 1 });
+
+    await waitFor(() => expect(calls("results", "symbols").length).toBeGreaterThan(before));
   });
 
   it("refetchesSymbols_whenANewRunReloadsTheResults", async () => {
@@ -203,9 +216,9 @@ describe("ResultsPage", () => {
     await screen.findByText("Foo");
     const before = calls("results", "symbols").length;
 
-    h.push("results.changed", { ...finishedResults, revision: 10, state: "Running" });
+    h.push("results.changed", { ...finishedResults, revision: 10, state: "Running", symbolsGeneration: 2 });
     await screen.findByRole("heading", { name: "Running" });
-    h.push("results.changed", { ...finishedResults, revision: 11 });
+    h.push("results.changed", { ...finishedResults, revision: 11, symbolsGeneration: 3 });
     fireEvent.click(await screen.findByRole("tab", { name: "Symbols" }));
 
     await waitFor(() => expect(calls("results", "symbols").length).toBeGreaterThan(before));

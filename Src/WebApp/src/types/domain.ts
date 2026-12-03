@@ -162,6 +162,7 @@ export interface StatisticGroup {
 /** Everything but the symbol tree and the decompiled text (ResultsSnapshot). */
 export interface ResultsSnapshot {
   revision: number;
+  symbolsGeneration: number;
   state: ResultsState;
   groups: StatisticGroup[];
   elapsedMs: number;

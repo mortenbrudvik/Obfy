@@ -25,8 +25,9 @@ public class SaveConfigRequestHandler(ProtectionSession session, IFileDialogs di
         {
             // Over the file the settings came from (or were last saved to), what the typed settings do not hold is kept.
             var preserve = string.Equals(path, session.ConfigPath, StringComparison.OrdinalIgnoreCase);
-            await ConfigFile.SaveAsync(session.ToObfySettings(), path, cancellationToken, preserve).ConfigureAwait(false);
-            session.MarkSaved(path);
+            var (settings, expectedRevision) = session.CaptureSettings();
+            await ConfigFile.SaveAsync(settings, path, cancellationToken, preserve).ConfigureAwait(false);
+            session.MarkSaved(path, expectedRevision);
         }
 
         return session.GetSnapshot();

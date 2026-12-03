@@ -12,14 +12,13 @@ public class ApplyLevelRequestHandler(ProtectionSession session, RunCoordinator 
 {
     public ValueTask<SettingsSnapshot> Handle(ApplyLevelRequest request, CancellationToken cancellationToken)
     {
-        run.WhileIdle(() =>
-        {
-            var name = Enum.GetNames<ObfuscationLevel>()
-                .FirstOrDefault(n => n.Equals(request.Level?.Trim(), StringComparison.OrdinalIgnoreCase))
-                ?? throw new ObfyApiException("settings.invalidValue", $"Unknown level: {request.Level}");
+        run.EnsureNotRunning();
+        var name = Enum.GetNames<ObfuscationLevel>()
+            .FirstOrDefault(n => n.Equals(request.Level?.Trim(), StringComparison.OrdinalIgnoreCase))
+            ?? throw new ObfyApiException("settings.invalidValue", $"Unknown level: {request.Level}");
+        var level = Enum.Parse<ObfuscationLevel>(name);
 
-            session.ApplyLevel(Enum.Parse<ObfuscationLevel>(name));
-        });
+        run.WhileIdle(() => session.ApplyLevel(level));
         return new ValueTask<SettingsSnapshot>(session.GetSnapshot());
     }
 }

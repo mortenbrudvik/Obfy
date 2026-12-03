@@ -59,6 +59,7 @@ export const standardSettings: SettingsSnapshot = {
 
 export const notRunResults: ResultsSnapshot = {
   revision: 1,
+  symbolsGeneration: 0,
   state: "NotRun",
   groups: [],
   elapsedMs: 0,

@@ -8,10 +8,25 @@ namespace Obfy.WebView;
 /// <summary>The WebView2 host control, and the <see cref="IWebViewInterop"/> the bridge pushes events through.</summary>
 public class WebViewControl : WebView2, IWebViewInterop
 {
+    internal enum DeliveryDropReason
+    {
+        None,
+        NotInitialized,
+        OriginRejected,
+    }
+
     private readonly ILogger _logger;
 
     /// <summary>Whether the page has been found unreachable since the last message that reached it. UI thread only.</summary>
     private bool _unreachableLogged;
+
+    /// <summary>Why the most recent <see cref="PostToPage"/> call declined to post. UI thread only.</summary>
+    private DeliveryDropReason _lastDropReason;
+
+    /// <summary>
+    /// Installed by <see cref="WebViewHandler"/> to gate posting to allowed, non-error origins only. Fails closed when unset.
+    /// </summary>
+    internal Func<string?, bool>? OriginGate { get; set; }
 
     public WebViewControl() : this((ILogger)NullLogger.Instance)
     {
@@ -39,13 +54,17 @@ public class WebViewControl : WebView2, IWebViewInterop
     /// browser process exits (or the control is disposed) every post fails: the first failure is logged, the rest are
     /// dropped quietly until a message gets through again.
     /// </summary>
-    private void Deliver(string message)
+    internal void Deliver(string message)
     {
         try
         {
+            _lastDropReason = DeliveryDropReason.None;
             if (!PostToPage(message))
             {
-                _logger.LogDebug("Message dropped: CoreWebView2 not initialized");
+                _logger.LogDebug(
+                    _lastDropReason == DeliveryDropReason.OriginRejected
+                        ? "Message dropped: OriginGate rejected posting"
+                        : "Message dropped: CoreWebView2 not initialized");
                 return;
             }
 
@@ -64,16 +83,33 @@ public class WebViewControl : WebView2, IWebViewInterop
     }
 
     /// <summary>
-    /// Posts <paramref name="message"/> to the page; false while the core is not initialized. Throws what the core throws
-    /// once it cannot be reached (its getter as well as the post). Overridable so a test can stand in for a WebView2.
+    /// Posts <paramref name="message"/> to the page; false while the core is not initialized or the active document is not
+    /// on an allowed non-error origin. Throws what the core throws once it cannot be reached (its getter as well as the post).
+    /// Overridable so a test can stand in for a WebView2.
     /// </summary>
     protected virtual bool PostToPage(string message)
     {
         var core = CoreWebView2;
-        if (core == null)
-            return false;
+        return TryPostToCore(core?.Source, core is not null ? core.PostWebMessageAsJson : null, message);
+    }
 
-        core.PostWebMessageAsJson(message);
+    internal bool TryPostToCore(string? source, Action<string>? postToCore, string message)
+    {
+        if (postToCore is null)
+        {
+            _lastDropReason = DeliveryDropReason.NotInitialized;
+            return false;
+        }
+
+        if (!CanPostToSource(source))
+        {
+            _lastDropReason = DeliveryDropReason.OriginRejected;
+            return false;
+        }
+
+        postToCore(message);
         return true;
     }
+
+    internal bool CanPostToSource(string? source) => OriginGate?.Invoke(source) == true;
 }

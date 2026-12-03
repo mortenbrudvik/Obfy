@@ -46,6 +46,7 @@ public sealed class ProtectionSession
 
     private readonly object _gate = new();
     private readonly object _publishGate = new();
+    private readonly DeferredPublishState _deferPublish = new();
     private ObfySettings _settings = new();
     private ObfySettings? _customSnapshot;
     private ObfuscationLevel _basePreset = ObfuscationLevel.Standard;
@@ -53,30 +54,49 @@ public sealed class ProtectionSession
     private bool _dirty;
     private PendingConfigDropState? _pendingConfigDrop;
     private long _revision;
+    private long _lastPublishedRevision = -1;
     private readonly IEventPublisher? _events;
     private readonly Func<string, bool> _fileExists;
 
     /// <param name="events">Where <c>settings.changed</c> goes after every change; null for a session nobody listens to.</param>
-    /// <param name="fileExists">Whether the signing key file exists; null uses <see cref="File.Exists(string)"/>. A seam for tests.</param>
-    public ProtectionSession(IEventPublisher? events = null, Func<string, bool>? fileExists = null)
+    /// <param name="fileExists">Whether the signing key file exists; null uses a bounded <see cref="IPathProbe"/>. A seam for tests.</param>
+    /// <param name="pathProbe">Bounded file-system probe used when <paramref name="fileExists"/> is null.</param>
+    public ProtectionSession(IEventPublisher? events = null, Func<string, bool>? fileExists = null, IPathProbe? pathProbe = null)
     {
         _events = events;
-        _fileExists = fileExists ?? File.Exists;
+        _fileExists = fileExists ?? (pathProbe ?? new BoundedPathProbe()).FileExists;
     }
 
     /// <summary>Raised once after any change, on the thread that made it, outside the session's lock.</summary>
     public event Action? Changed;
 
+    internal void BeginDeferPublish() => _deferPublish.Begin();
+
+    internal bool EndDeferPublish() => _deferPublish.End();
+
+    internal void PublishDeferred() => RaiseChanged();
+
     /// <summary>
-    /// After a change: pushes <c>settings.changed</c> with the new snapshot, then raises <see cref="Changed"/>.
-    /// Always outside the lock.
+    /// After a change: builds the snapshot outside the publish lock (so key-file probes do not stall other publishers),
+    /// pushes <c>settings.changed</c> in monotonic revision order, then raises <see cref="Changed"/>. Always outside the lock.
     /// </summary>
     private void RaiseChanged()
     {
-        // Snapshot and push under one lock, so pushes leave in revision order: a thread taking its snapshot first could
-        // otherwise push it after a newer one.
-        lock (_publishGate)
-            _events?.Publish(AppEvents.SettingsChanged, GetSnapshot());
+        if (_deferPublish.TryDefer())
+            return;
+
+        if (_events is { } events)
+        {
+            var snapshot = GetSnapshot();
+            lock (_publishGate)
+            {
+                if (snapshot.Revision > _lastPublishedRevision)
+                {
+                    _lastPublishedRevision = snapshot.Revision;
+                    events.Publish(AppEvents.SettingsChanged, snapshot);
+                }
+            }
+        }
 
         Changed?.Invoke();
     }
@@ -236,7 +256,10 @@ public sealed class ProtectionSession
     /// Atomically applies a dropped configuration when the session has no unsaved changes, or stages it for user
     /// confirmation when dirty. Returns <c>true</c> if applied immediately, <c>false</c> if staged.
     /// </summary>
-    public bool ApplyOrStageConfigDrop(ObfySettings settings, string path, IReadOnlyList<string> unknownKeys)
+    public bool ApplyOrStageConfigDrop(ObfySettings settings, string path, IReadOnlyList<string> unknownKeys) =>
+        ApplyOrStageConfigDrop(settings, path, unknownKeys, publish: true);
+
+    internal bool ApplyOrStageConfigDrop(ObfySettings settings, string path, IReadOnlyList<string> unknownKeys, bool publish)
     {
         bool applied;
         lock (_gate)
@@ -256,7 +279,8 @@ public sealed class ProtectionSession
             _revision++;
         }
 
-        RaiseChanged();
+        if (publish)
+            RaiseChanged();
         return applied;
     }
 
@@ -299,10 +323,21 @@ public sealed class ProtectionSession
     }
 
     /// <summary>Records that the current settings were written to <paramref name="configPath"/>.</summary>
-    public void MarkSaved(string configPath)
+    public void MarkSaved(string configPath) => MarkSavedCore(configPath, expectedRevision: null);
+
+    /// <summary>
+    /// Records that the settings captured at <paramref name="expectedRevision"/> were written to
+    /// <paramref name="configPath"/>. If the settings changed meanwhile, <c>Dirty</c> and <c>ConfigPath</c> stay untouched.
+    /// </summary>
+    public void MarkSaved(string configPath, long expectedRevision) => MarkSavedCore(configPath, expectedRevision);
+
+    private void MarkSavedCore(string configPath, long? expectedRevision)
     {
         lock (_gate)
         {
+            if (expectedRevision is { } expected && _revision != expected)
+                return;
+
             _configPath = configPath;
             _dirty = false;
             _pendingConfigDrop = null;

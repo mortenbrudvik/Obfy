@@ -78,11 +78,10 @@ public partial class App : Application
     }
 
     /// <summary>
-    /// The last session's preferences, then the files and <c>-o</c> folder the process was started with. Runs on the UI
-    /// thread (the awaits resume here) before the shell exists: the file list changes without publishing, and a
-    /// configuration among the arguments publishes <c>settings.changed</c> from this thread, so the web view is first
-    /// built on the UI thread, as the shell would build it. A failure in either step costs that step's state, not the
-    /// start or the other step, and says so as a notice on the file list (see <see cref="StartupState.ApplyAsync"/>).
+    /// The last session's preferences, then the files and <c>-o</c> folder the process was started with. Runs before
+    /// the shell exists: every state change is quiet (the page reads the initial snapshots when it mounts), so no
+    /// publish touches the web view before the shell builds it. A failure in either step costs that step's state, not
+    /// the start or the other step, and says so quietly as a notice on the file list (see <see cref="StartupState.ApplyAsync"/>).
     /// </summary>
     private async Task ApplyStartupStateAsync(string[] args)
     {
@@ -96,7 +95,7 @@ public partial class App : Application
         await StartupState.ApplyAsync(
             input.InitializeAsync,
             () => intake.ApplyStartupAsync(args),
-            (title, message) => input.Notify(NoticeLevel.Warning, title, message),
+            (title, message) => input.AddNotice(NoticeLevel.Warning, title, message, publish: false),
             services.GetRequiredService<ILogger<App>>());
     }
 
@@ -190,31 +189,8 @@ public partial class App : Application
         if (_host is not null)
         {
             var host = _host;
-            var stopped = false;
-            try
-            {
-                stopped = Task.Run(() => host.StopAsync()).Wait(HostStopTimeout);
-                if (!stopped)
-                    TryLog(new TimeoutException($"No stop within {HostStopTimeout.TotalSeconds:0} s"), "The host did not stop in time; exiting anyway");
-            }
-            catch (Exception ex)
-            {
-                TryLog(ex, "Failed to stop host");
-            }
-
-            if (stopped)
-            {
-                try
-                {
-                    host.Dispose();
-                }
-                catch (Exception ex)
-                {
-                    TryLog(ex, "Failed to dispose host");
-                }
-            }
-
             _host = null;
+            ShutdownHost(host, HostStopTimeout, TryLog);
         }
 
         try
@@ -227,5 +203,30 @@ public partial class App : Application
         }
 
         base.OnExit(e);
+    }
+
+    internal static void ShutdownHost(IHost host, TimeSpan stopTimeout, Action<Exception, string> log)
+    {
+        try
+        {
+            using var cts = new CancellationTokenSource(stopTimeout);
+            var token = cts.Token;
+            var stopped = Task.Run(() => host.StopAsync(token)).Wait(stopTimeout);
+            if (!stopped)
+                log(new TimeoutException($"No stop within {stopTimeout.TotalSeconds:0} s"), "The host did not stop in time; exiting anyway");
+        }
+        catch (Exception ex)
+        {
+            log(ex, "Failed to stop host");
+        }
+
+        try
+        {
+            host.Dispose();
+        }
+        catch (Exception ex)
+        {
+            log(ex, "Failed to dispose host");
+        }
     }
 }

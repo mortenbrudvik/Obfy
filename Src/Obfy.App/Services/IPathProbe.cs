@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Security;
+
 namespace Obfy.App.Services;
 
 /// <summary>
@@ -36,7 +39,7 @@ internal static class FileLinks
             FileSystemInfo info = attributes.HasFlag(FileAttributes.Directory) ? new DirectoryInfo(path) : new FileInfo(path);
             return info.ResolveLinkTarget(returnFinalTarget: true);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
         {
             return null;
         }
@@ -44,22 +47,163 @@ internal static class FileLinks
 }
 
 /// <summary>
-/// The real file system, with a limit on how long <see cref="FileExists"/> and <see cref="DirectoryExists"/> may take: a
-/// path that does not answer (an unreachable share) is reported as not there instead of holding the caller. The question
-/// keeps running on a pool thread until the system gives up. <see cref="IPathProbe.ResolveLinkTarget"/> is not limited: it
-/// is the interface's default, which asks the real file system and waits for the answer.
+/// The real file system, with a time limit on <see cref="FileExists"/>, <see cref="DirectoryExists"/>, and
+/// <see cref="ResolveLinkTarget"/>: a path that does not answer (an unreachable share) returns its safe fallback instead
+/// of holding the caller. Concurrent and repeated probes against a recently timed-out path share the in-flight probe or
+/// honor a short cooldown so dead shares do not flood the thread pool.
 /// </summary>
-internal sealed class BoundedPathProbe(TimeSpan? timeout = null) : IPathProbe
+public sealed class BoundedPathProbe : IPathProbe
 {
-    private readonly TimeSpan _timeout = timeout ?? TimeSpan.FromSeconds(2);
+    private const int MaxTrackedEntries = 1024;
 
-    public bool FileExists(string path) => Bounded(() => File.Exists(path));
-
-    public bool DirectoryExists(string path) => Bounded(() => Directory.Exists(path));
-
-    private bool Bounded(Func<bool> probe)
+    private enum ProbeKind
     {
-        var task = Task.Run(probe);
-        return task.Wait(_timeout) && task.Result;
+        FileExists,
+        DirectoryExists,
+        ResolveLinkTarget
+    }
+
+    private readonly record struct ProbeKey(ProbeKind Kind, string Path);
+
+    private sealed class ProbeKeyComparer : IEqualityComparer<ProbeKey>
+    {
+        public static readonly ProbeKeyComparer Instance = new();
+
+        public bool Equals(ProbeKey x, ProbeKey y) =>
+            x.Kind == y.Kind && string.Equals(x.Path, y.Path, StringComparison.OrdinalIgnoreCase);
+
+        public int GetHashCode(ProbeKey obj) =>
+            HashCode.Combine(obj.Kind, StringComparer.OrdinalIgnoreCase.GetHashCode(obj.Path));
+    }
+
+    private sealed class ProbeEntry
+    {
+        public Task? ActiveTask;
+        public DateTimeOffset TimedOutUntil;
+    }
+
+    private readonly TimeSpan _timeout;
+    private readonly TimeSpan _timedOutCooldown;
+    private readonly TimeProvider _timeProvider;
+    private readonly Func<string, bool> _fileExists;
+    private readonly Func<string, bool> _directoryExists;
+    private readonly Func<string, FileSystemInfo?> _resolveLink;
+    private readonly ConcurrentDictionary<ProbeKey, ProbeEntry> _probes = new(ProbeKeyComparer.Instance);
+
+    public BoundedPathProbe(TimeSpan? timeout = null)
+        : this(timeout, timedOutCooldown: null, timeProvider: null, fileExists: null, directoryExists: null, resolveLink: null)
+    {
+    }
+
+    internal BoundedPathProbe(
+        TimeSpan? timeout,
+        TimeSpan? timedOutCooldown,
+        TimeProvider? timeProvider = null,
+        Func<string, bool>? fileExists = null,
+        Func<string, bool>? directoryExists = null,
+        Func<string, FileSystemInfo?>? resolveLink = null)
+    {
+        _timeout = timeout ?? TimeSpan.FromSeconds(2);
+        _timedOutCooldown = timedOutCooldown ?? TimeSpan.FromSeconds(30);
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _fileExists = fileExists ?? File.Exists;
+        _directoryExists = directoryExists ?? Directory.Exists;
+        _resolveLink = resolveLink ?? FileLinks.Resolve;
+    }
+
+    public bool FileExists(string path) =>
+        RunBounded(ProbeKind.FileExists, path, () => _fileExists(path), fallback: false);
+
+    public bool DirectoryExists(string path) =>
+        RunBounded(ProbeKind.DirectoryExists, path, () => _directoryExists(path), fallback: false);
+
+    public FileSystemInfo? ResolveLinkTarget(string path) =>
+        RunBounded(ProbeKind.ResolveLinkTarget, path, () => _resolveLink(path), fallback: null);
+
+    private T RunBounded<T>(ProbeKind kind, string path, Func<T> probe, T fallback)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return fallback;
+
+        TrimIfOversized();
+
+        var key = new ProbeKey(kind, path);
+        ProbeEntry entry;
+        Task<T> task;
+
+        while (true)
+        {
+            entry = _probes.GetOrAdd(key, static _ => new ProbeEntry());
+            lock (entry)
+            {
+                if (!_probes.TryGetValue(key, out var current) || !ReferenceEquals(current, entry))
+                    continue;
+
+                var now = _timeProvider.GetUtcNow();
+                if (entry.TimedOutUntil > now)
+                    return fallback;
+
+                if (entry.ActiveTask is Task<T> active && !active.IsCompleted)
+                {
+                    task = active;
+                }
+                else
+                {
+                    task = Task.Run(() => SafeInvoke(probe, fallback));
+                    entry.ActiveTask = task;
+                }
+
+                break;
+            }
+        }
+
+        if (task.Wait(_timeout))
+        {
+            lock (entry)
+            {
+                if (ReferenceEquals(entry.ActiveTask, task))
+                    entry.ActiveTask = null;
+                if (entry.ActiveTask is not { IsCompleted: false } && entry.TimedOutUntil <= _timeProvider.GetUtcNow())
+                    _probes.TryRemove(new KeyValuePair<ProbeKey, ProbeEntry>(key, entry));
+            }
+
+            return task.Result;
+        }
+
+        lock (entry)
+        {
+            if (_probes.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
+                entry.TimedOutUntil = _timeProvider.GetUtcNow() + _timedOutCooldown;
+        }
+
+        return fallback;
+    }
+
+    private void TrimIfOversized()
+    {
+        if (_probes.Count <= MaxTrackedEntries)
+            return;
+
+        var now = _timeProvider.GetUtcNow();
+        foreach (var pair in _probes)
+        {
+            lock (pair.Value)
+            {
+                if (pair.Value.ActiveTask is not { IsCompleted: false } && pair.Value.TimedOutUntil <= now)
+                    _probes.TryRemove(pair);
+            }
+        }
+    }
+
+    private static T SafeInvoke<T>(Func<T> probe, T fallback)
+    {
+        try
+        {
+            return probe();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
+        {
+            return fallback;
+        }
     }
 }

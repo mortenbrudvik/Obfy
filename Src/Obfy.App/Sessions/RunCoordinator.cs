@@ -169,12 +169,22 @@ public sealed class RunCoordinator : IDisposable
     public T WhileIdle<T>(Func<T> func)
     {
         ArgumentNullException.ThrowIfNull(func);
-        var publish = false;
+        var publishRun = false;
+        var publishInput = false;
+        var publishProtection = false;
+        var entered = false;
         try
         {
             lock (_gate)
             {
                 EnsureNotRunningLocked();
+                if (_whileIdleDepth == 0)
+                {
+                    _input?.BeginDeferPublish();
+                    _protection?.BeginDeferPublish();
+                    entered = true;
+                }
+
                 _whileIdleDepth++;
                 try
                 {
@@ -183,15 +193,26 @@ public sealed class RunCoordinator : IDisposable
                 finally
                 {
                     _whileIdleDepth--;
-                    publish = _whileIdleDepth == 0 && _deferredDependencyChange;
-                    if (publish)
+                    if (_whileIdleDepth == 0)
+                    {
+                        publishRun = _deferredDependencyChange;
                         _deferredDependencyChange = false;
+                        if (entered)
+                        {
+                            publishInput = _input?.EndDeferPublish() == true;
+                            publishProtection = _protection?.EndDeferPublish() == true;
+                        }
+                    }
                 }
             }
         }
         finally
         {
-            if (publish)
+            if (publishProtection)
+                _protection?.PublishDeferred();
+            if (publishInput)
+                _input?.PublishDeferred();
+            if (publishRun)
                 PublishChanged();
         }
     }
@@ -534,6 +555,12 @@ public sealed class RunCoordinator : IDisposable
             _revision++;
         }
 
+        CancelSafely(cts);
+        PublishChanged();
+    }
+
+    private void CancelSafely(CancellationTokenSource cts)
+    {
         try
         {
             cts.Cancel();
@@ -542,8 +569,12 @@ public sealed class RunCoordinator : IDisposable
         {
             // The run ended between the check and the cancel; there is nothing left to stop.
         }
-
-        PublishChanged();
+        catch (AggregateException ex)
+        {
+            _logger?.LogWarning(
+                "A cancellation callback failed ({ExceptionType})",
+                ex.InnerExceptions.FirstOrDefault()?.GetType().Name ?? nameof(AggregateException));
+        }
     }
 
     private void OnDependencyChanged()
@@ -606,16 +637,20 @@ public sealed class RunCoordinator : IDisposable
 
             stopwatch.Stop();
 
-            await _results.LoadResultsAsync(outcome.Symbols, outcome.Statistics, stopwatch.Elapsed).ConfigureAwait(false);
+            ObfuscationReport? report = null;
+            List<string>? previewPaths = null;
             if (outcome.Successful.Count > 0)
             {
                 var combined = CombineResults(outcome, stopwatch.Elapsed);
-                _results.SetReport(_reports.BuildReport(combined, run.Settings));
-                _results.SetPreviewPaths(outcome.Successful
+                report = _reports.BuildReport(combined, run.Settings);
+                previewPaths = outcome.Successful
                     .Select(static r => r.OutputPath)
                     .Where(static p => p is not null && File.Exists(p) && IsAssemblyFile(p))
-                    .Cast<string>());
+                    .Cast<string>()
+                    .ToList();
             }
+
+            await _results.LoadResultsAsync(outcome.Symbols, outcome.Statistics, stopwatch.Elapsed, report, previewPaths).ConfigureAwait(false);
 
             // The map is the only way to read a stack trace from the protected build, so a run that was asked for one and did
             // not write it says so. The outputs are written by now: it is a warning, never a failed run.
@@ -721,9 +756,8 @@ public sealed class RunCoordinator : IDisposable
             {
                 _lastPublishedRevision = snapshot.Revision;
                 _events?.Publish(AppEvents.RunChanged, snapshot);
+                _events?.Publish(AppEvents.RunCompleted, snapshot);
             }
-
-            _events?.Publish(AppEvents.RunCompleted, snapshot);
         }
 
         Changed?.Invoke();
@@ -1160,24 +1194,36 @@ public sealed class RunCoordinator : IDisposable
     public void Dispose()
     {
         CancellationTokenSource? cts;
+        Task runTask;
         lock (_gate)
         {
             if (_disposed)
                 return;
             _disposed = true;
             cts = _cts;
+            _cts = null;
+            runTask = _runTask;
         }
 
         _protection.Changed -= _onDependencyChanged;
         _input.Changed -= _onDependencyChanged;
 
-        try
+        if (cts is null)
+            return;
+
+        CancelSafely(cts);
+        if (runTask.IsCompleted)
         {
-            cts?.Cancel();
+            cts.Dispose();
         }
-        catch (ObjectDisposedException)
+        else
         {
-            // The run already ended and disposed it.
+            _ = runTask.ContinueWith(
+                static (_, state) => ((CancellationTokenSource)state!).Dispose(),
+                cts,
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
     }
 }

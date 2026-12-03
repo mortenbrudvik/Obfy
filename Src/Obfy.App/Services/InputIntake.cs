@@ -9,11 +9,6 @@ namespace Obfy.App.Services;
 /// Where paths that arrive from outside (a native drop, the file picker, the command line) go. It is the one place that
 /// knows two sessions are involved: the files go to <see cref="InputSession"/>, and a configuration among them is loaded
 /// into <see cref="ProtectionSession"/>. A singleton; the sessions do not know each other.
-/// <para>
-/// Nothing here uses <c>ConfigureAwait(false)</c>: after the configuration has been read, the load (which publishes
-/// <c>settings.changed</c>) continues on the caller's context. At startup the caller is the UI thread, which is where the
-/// event publisher should build the web view if this is its first publish.
-/// </para>
 /// </summary>
 public sealed class InputIntake(InputSession input, ProtectionSession protection, RunCoordinator run, ILogger<InputIntake> logger)
 {
@@ -46,10 +41,11 @@ public sealed class InputIntake(InputSession input, ProtectionSession protection
         }
 
         logger.LogDebug("Adding {Count} path(s)", paths.Count);
+        var prepared = input.PreparePaths(paths);
         AddPathsResult result;
         try
         {
-            result = run.WhileIdle(() => input.AddPaths(paths));
+            result = run.WhileIdle(() => input.CommitPreparedPaths(prepared));
         }
         catch (ObfyApiException ex) when (!throwIfRunning && ex.Code == "run.blocked")
         {
@@ -58,21 +54,41 @@ public sealed class InputIntake(InputSession input, ProtectionSession protection
             return;
         }
 
-        await LoadConfigAsync(result.ConfigPath, throwIfRunning, cancellationToken);
+        await LoadConfigAsync(result.ConfigPath, throwIfRunning, publish: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
-    /// Applies the process-start arguments. Call on the UI thread before the shell is built: the file list changes quietly,
-    /// but loading a configuration publishes <c>settings.changed</c>, and the first publish builds the web view on the
-    /// thread it runs on.
+    /// Applies the process-start arguments quietly before the shell mounts: the page fetches the initial snapshots when
+    /// it loads. Solution/project expansion and output probing run off the calling thread.
     /// </summary>
     public async Task ApplyStartupAsync(IReadOnlyList<string> args, CancellationToken cancellationToken = default)
     {
-        var result = input.ApplyStartup(args);
-        await LoadConfigAsync(result.ConfigPath, throwIfRunning: false, cancellationToken);
+        var parsed = StartupArguments.Parse(args);
+        var (prepared, preparedOutput, outputError) = await Task.Run(() =>
+        {
+            var preparedPaths = input.PreparePaths(parsed.Files);
+            InputSession.PreparedOutputFolder? folder = null;
+            string? error = null;
+            if (!string.IsNullOrWhiteSpace(parsed.OutputDirectory))
+            {
+                try
+                {
+                    folder = input.PrepareOutputFolder(parsed.OutputDirectory);
+                }
+                catch (ObfyApiException ex)
+                {
+                    error = ex.Message;
+                }
+            }
+
+            return (preparedPaths, folder, error);
+        }, cancellationToken).ConfigureAwait(false);
+
+        var result = input.CommitStartup(prepared, preparedOutput, outputError);
+        await LoadConfigAsync(result.ConfigPath, throwIfRunning: false, publish: false, cancellationToken).ConfigureAwait(false);
     }
 
-    private async Task LoadConfigAsync(string? path, bool throwIfRunning, CancellationToken cancellationToken)
+    private async Task LoadConfigAsync(string? path, bool throwIfRunning, bool publish, CancellationToken cancellationToken)
     {
         if (path is null)
             return;
@@ -80,7 +96,7 @@ public sealed class InputIntake(InputSession input, ProtectionSession protection
         ConfigLoadResult loaded;
         try
         {
-            loaded = await ConfigFile.LoadWithUnknownKeysAsync(path, cancellationToken);
+            loaded = await ConfigFile.LoadWithUnknownKeysAsync(path, cancellationToken).ConfigureAwait(false);
         }
         catch (ObfyApiException ex)
         {
@@ -89,7 +105,8 @@ public sealed class InputIntake(InputSession input, ProtectionSession protection
                 ConfigFile.ConfigLoadErrorNoticePrefix,
                 NoticeLevel.Error,
                 ConfigFile.ConfigLoadErrorNoticePrefix,
-                ex.Message);
+                ex.Message,
+                publish);
             return;
         }
 
@@ -97,17 +114,18 @@ public sealed class InputIntake(InputSession input, ProtectionSession protection
         {
             run.WhileIdle(() =>
             {
-                if (protection.ApplyOrStageConfigDrop(loaded.Settings, path, loaded.UnknownKeys))
+                if (protection.ApplyOrStageConfigDrop(loaded.Settings, path, loaded.UnknownKeys, publish))
                 {
-                    OpenConfigRequestHandler.ClearConfigLoadErrorNotice(input);
-                    OpenConfigRequestHandler.ApplyUnknownKeysNotice(input, loaded.UnknownKeys);
+                    OpenConfigRequestHandler.ClearConfigLoadErrorNotice(input, publish);
+                    OpenConfigRequestHandler.ApplyUnknownKeysNotice(input, loaded.UnknownKeys, publish);
                 }
             });
         }
         catch (ObfyApiException ex) when (!throwIfRunning && ex.Code == "run.blocked")
         {
             logger.LogDebug("Refused loading dropped configuration: a run is in progress");
-            input.Notify(NoticeLevel.Warning, "Run in progress", RunCoordinator.InputBlockedMessage);
+            if (publish)
+                input.Notify(NoticeLevel.Warning, "Run in progress", RunCoordinator.InputBlockedMessage);
         }
     }
 }

@@ -37,6 +37,9 @@ public class HybridModule : Module
 
         builder.RegisterType<AppReadyCoordinator>().AsSelf().SingleInstance();
 
+        // Shared bounded file-system probe so signing-key checks and path collision checks cache dead shares together.
+        builder.Register(_ => new BoundedPathProbe()).As<IPathProbe>().SingleInstance();
+
         // The one set of protection settings the page edits. Handlers are transient; this is what they share.
         builder.RegisterType<ProtectionSession>().AsSelf().SingleInstance();
 

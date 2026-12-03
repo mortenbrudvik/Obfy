@@ -45,19 +45,21 @@ public class OpenConfigRequestHandler(
         });
     }
 
-    internal static void ClearConfigLoadErrorNotice(InputSession? input) =>
+    internal static void ClearConfigLoadErrorNotice(InputSession? input, bool publish = true) =>
         input?.ReplaceNoticeWithPrefix(
             ConfigFile.ConfigLoadErrorNoticePrefix,
             NoticeLevel.Error,
             ConfigFile.ConfigLoadErrorNoticePrefix,
-            null);
+            null,
+            publish);
 
-    internal static void ApplyUnknownKeysNotice(InputSession? input, IReadOnlyList<string> unknownKeys) =>
+    internal static void ApplyUnknownKeysNotice(InputSession? input, IReadOnlyList<string> unknownKeys, bool publish = true) =>
         input?.ReplaceNoticeWithPrefix(
             ConfigFile.UnknownKeysNoticePrefix,
             NoticeLevel.Warning,
             "Unknown configuration keys",
-            unknownKeys.Count > 0 ? ConfigFile.FormatUnknownKeysNotice(unknownKeys) : null);
+            unknownKeys.Count > 0 ? ConfigFile.FormatUnknownKeysNotice(unknownKeys) : null,
+            publish);
 }
 
 public class LoadConfigRequestHandler(

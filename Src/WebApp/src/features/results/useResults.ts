@@ -3,7 +3,7 @@ import { useActionRunner } from "../../hooks/useAppAction";
 import { usePushedState } from "../../hooks/usePushedState";
 import { api, events } from "../../interop/api";
 import { strings } from "../../strings";
-import type { ExportResult, PreviewResult, ResultsSnapshot, ResultsState, SymbolsPage } from "../../types/domain";
+import type { ExportResult, PreviewResult, ResultsSnapshot, SymbolsPage } from "../../types/domain";
 
 export interface UseResults {
   /** The host's view of the results; null until the first read answers. */
@@ -11,10 +11,9 @@ export interface UseResults {
   /** The first read failed twice and nothing has been pushed. */
   failed: boolean;
   /**
-   * Counts how many times the symbols were reloaded: it rises when the run starts over or finishes (the state
-   * changes) or the map changes size, and not when the revision rises for another reason (the report arriving, a
-   * preview being chosen). A symbol tree built for one generation is good for as long as the generation holds, so the
-   * page keys it on this and never on `revision`.
+   * Counts how many times the symbols were cleared or replaced by the host, and not when the revision rises for another
+   * reason (such as choosing a preview). A symbol tree built for one generation is good as long as the generation holds,
+   * so the page keys it on this and never on `revision`.
    */
   symbolsGeneration: number;
   /** Why the last export failed, until the next one. */
@@ -29,26 +28,13 @@ export interface UseResults {
   exportReport: () => Promise<void>;
 }
 
-interface Generation {
-  count: number;
-  state: ResultsState | null;
-  symbolCount: number;
-}
-
 /**
  * The results: the summary is read once and kept current by `results.changed`. The symbol tree and the decompiled text
  * are not in it; they are asked for on demand, and the symbol pages carry the global results revision, which rises
- * with every unrelated change, so they are tied to `symbolsGeneration` instead.
+ * with every unrelated change, so they are tied to `results.symbolsGeneration` instead.
  */
 export function useResults(): UseResults {
   const { state: results, failed } = usePushedState<ResultsSnapshot>("results", "summary", events.resultsChanged);
-
-  // Derived while rendering (React's way to adjust state to a prop that changed): the generation moves with the state
-  // and the size of the map, which only change when the results are dropped or loaded.
-  const [generation, setGeneration] = useState<Generation>({ count: 0, state: null, symbolCount: -1 });
-  if (results && (results.state !== generation.state || results.symbolCount !== generation.symbolCount)) {
-    setGeneration({ count: generation.count + 1, state: results.state, symbolCount: results.symbolCount });
-  }
 
   const [exportedTo, setExportedTo] = useState<string | null>(null);
   const [act, error] = useActionRunner();
@@ -68,7 +54,7 @@ export function useResults(): UseResults {
   return {
     results,
     failed,
-    symbolsGeneration: generation.count,
+    symbolsGeneration: results?.symbolsGeneration ?? 0,
     error,
     exportedTo,
     querySymbols,

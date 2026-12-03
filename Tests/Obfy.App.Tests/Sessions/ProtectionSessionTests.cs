@@ -1440,5 +1440,85 @@ public class ProtectionSessionTests
         r3.ShouldBeGreaterThan(r2);
     }
 
+    [Fact]
+    public void MarkSaved_WithExpectedRevision_ClearsDirtyOnlyWhenRevisionMatches()
+    {
+        var session = new ProtectionSession();
+        session.FromObfySettings(new ObfySettings(), @"C:\first.json");
+        session.UpdateSetting("controlFlow.enabled", true);
+        var capturedRevision = session.CaptureSettings().Revision;
+
+        // Settings change concurrently before the write completes.
+        session.UpdateSetting("stringEncryption.enabled", false);
+
+        session.MarkSaved(@"C:\second.json", capturedRevision);
+
+        var snapshot = session.GetSnapshot();
+        snapshot.Dirty.ShouldBeTrue();
+        snapshot.ConfigPath.ShouldBe(@"C:\first.json");
+
+        // Now save at the latest revision.
+        var currentRevision = session.CaptureSettings().Revision;
+        session.MarkSaved(@"C:\second.json", currentRevision);
+
+        var updated = session.GetSnapshot();
+        updated.Dirty.ShouldBeFalse();
+        updated.ConfigPath.ShouldBe(@"C:\second.json");
+    }
+
+    [Fact]
+    public void DefaultConstructor_BoundsSigningKeyProbingThroughPathProbe()
+    {
+        var session = new ProtectionSession(new RecordingPublisher());
+        session.UpdateSetting("signing.enabled", true);
+        session.UpdateSetting("signing.keyFile", @"Z:\missing\key.snk");
+
+        var errors = session.ValidationErrors();
+
+        errors.ShouldContain(e => e.Field == "signing.keyFile");
+    }
+
+    [Fact]
+    public async Task StalePublish_SkipsEventPublish_ButStillInvokesChanged()
+    {
+        var events = new RecordingPublisher();
+        using var firstSnapshotEntered = new ManualResetEventSlim();
+        using var releaseFirstSnapshot = new ManualResetEventSlim();
+        var pauseNextProbe = 0;
+
+        var session = new ProtectionSession(events, fileExists: path =>
+        {
+            if (path == @"C:\slow\key.snk" && Interlocked.Exchange(ref pauseNextProbe, 0) == 1)
+            {
+                firstSnapshotEntered.Set();
+                releaseFirstSnapshot.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+            }
+
+            return false;
+        });
+
+        var changedCount = 0;
+        session.Changed += () => Interlocked.Increment(ref changedCount);
+
+        session.UpdateSetting("signing.enabled", true);
+        events.Published.Clear();
+        Interlocked.Exchange(ref changedCount, 0);
+
+        Volatile.Write(ref pauseNextProbe, 1);
+        var first = Task.Run(() => session.UpdateSetting("signing.keyFile", @"C:\slow\key.snk"));
+        firstSnapshotEntered.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+
+        // Second mutation completes and publishes the newer revision before the first enters _publishGate.
+        session.UpdateSetting("signing.keyFile", @"C:\fast\key.snk");
+
+        releaseFirstSnapshot.Set();
+        await first.WaitAsync(TimeSpan.FromSeconds(5));
+
+        events.Published.Count.ShouldBe(1);
+        var published = events.Published[0].Data.ShouldBeOfType<Obfy.App.Models.SettingsSnapshot>();
+        published.Revision.ShouldBe(session.Revision);
+        Volatile.Read(ref changedCount).ShouldBe(2);
+    }
+
     #endregion
 }

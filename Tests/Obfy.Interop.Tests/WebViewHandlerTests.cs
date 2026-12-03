@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Microsoft.Web.WebView2.Core;
 using Obfy.WebView;
 using Shouldly;
@@ -368,5 +369,366 @@ public class WebViewHandlerTests
         var emptyAllowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         WebViewHandler.ShouldAllowSubframeNavigation("https://obfy.localassets.invalid/frame.html", emptyAllowed).ShouldBeFalse();
+    }
+
+    [Fact]
+    public void HostObjectOriginGuard_IsAllowed_TracksAllowedNonErrorDocumentState()
+    {
+        var attachCount = 0;
+        var detachCount = 0;
+        var guard = new HostObjectOriginGuard(() => attachCount++, () => detachCount++);
+
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+
+        guard.ReconcileForUri("https://obfy.localassets.invalid/index.html", AllowedSet, isErrorPage: true);
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+        attachCount.ShouldBe(0);
+
+        guard.ReconcileForUri("https://obfy.localassets.invalid/index.html", AllowedSet, isErrorPage: false);
+        guard.IsAllowed.ShouldBeTrue();
+        guard.IsAttached.ShouldBeTrue();
+        attachCount.ShouldBe(1);
+
+        guard.ReconcileForUri("about:blank", AllowedSet);
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+        detachCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void HandleNavigationCompleted_RevokesOnFailureAndDisallowed_KeepsAttachedOnCanceled()
+    {
+        var guard = new HostObjectOriginGuard(() => { }, () => { });
+
+        // NavigationCompleted on about:blank never attaches or marks allowed.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: true,
+            CoreWebView2WebErrorStatus.Unknown,
+            httpStatusCode: 200,
+            "about:blank",
+            guard,
+            AllowedSet).ShouldBeFalse();
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+
+        // Successful navigation to an allowed origin attaches and allows posting.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: true,
+            CoreWebView2WebErrorStatus.Unknown,
+            httpStatusCode: 200,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeFalse();
+        guard.IsAllowed.ShouldBeTrue();
+        guard.IsAttached.ShouldBeTrue();
+
+        // OperationCanceled on an already-loaded allowed page (e.g. file drop) preserves access.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: false,
+            CoreWebView2WebErrorStatus.OperationCanceled,
+            httpStatusCode: 0,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeFalse();
+        guard.IsAllowed.ShouldBeTrue();
+        guard.IsAttached.ShouldBeTrue();
+
+        // HTTP error revokes access even when the URI string still matches the allowed origin.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: true,
+            CoreWebView2WebErrorStatus.Unknown,
+            httpStatusCode: 404,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeTrue();
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+
+        // Re-attach then fail navigation -> revoked.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: true,
+            CoreWebView2WebErrorStatus.Unknown,
+            httpStatusCode: 200,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet);
+        guard.IsAllowed.ShouldBeTrue();
+
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: false,
+            CoreWebView2WebErrorStatus.ConnectionAborted,
+            httpStatusCode: 0,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeTrue();
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void HandleNavigationCompleted_OperationCanceledWhileRevokedOnErrorPage_KeepsRevokedAndDisallowed()
+    {
+        var attachCount = 0;
+        var detachCount = 0;
+        var guard = new HostObjectOriginGuard(() => attachCount++, () => detachCount++);
+
+        // Transition onto an allowed origin, then revoke via an error page / HTTP failure.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: true,
+            CoreWebView2WebErrorStatus.Unknown,
+            httpStatusCode: 200,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeFalse();
+        guard.ReconcileForUri("https://obfy.localassets.invalid/index.html", AllowedSet, isErrorPage: true);
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+        attachCount.ShouldBe(1);
+        detachCount.ShouldBe(1);
+
+        // A cancelled navigation while still showing the allowed-origin error page must NOT re-attach or flip IsAllowed.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: false,
+            CoreWebView2WebErrorStatus.OperationCanceled,
+            httpStatusCode: 0,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeFalse();
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+        attachCount.ShouldBe(1);
+        detachCount.ShouldBe(1);
+
+        // Also verify OperationCanceled after a 404 load failure keeps the guard revoked.
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: true,
+            CoreWebView2WebErrorStatus.Unknown,
+            httpStatusCode: 200,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeFalse();
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: true,
+            CoreWebView2WebErrorStatus.Unknown,
+            httpStatusCode: 404,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeTrue();
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+
+        WebViewHandler.HandleNavigationCompleted(
+            isSuccess: false,
+            CoreWebView2WebErrorStatus.OperationCanceled,
+            httpStatusCode: 0,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet).ShouldBeFalse();
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+        attachCount.ShouldBe(2);
+        detachCount.ShouldBe(2);
+    }
+
+    [Fact]
+    public void HandleSourceChanged_SameDocumentWhileRevoked_DoesNotReattach()
+    {
+        var attachCount = 0;
+        var detachCount = 0;
+        var guard = new HostObjectOriginGuard(() => attachCount++, () => detachCount++);
+
+        guard.ReconcileForUri("https://obfy.localassets.invalid/index.html", AllowedSet);
+        guard.ReconcileForUri("https://obfy.localassets.invalid/index.html", AllowedSet, isErrorPage: true);
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+
+        // Same-document SourceChanged while revoked on an error page must not re-attach.
+        WebViewHandler.HandleSourceChanged(
+            isNewDocument: false,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet);
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+        attachCount.ShouldBe(1);
+        detachCount.ShouldBe(1);
+
+        // A real new-document navigation to an allowed origin does re-attach.
+        WebViewHandler.HandleSourceChanged(
+            isNewDocument: true,
+            "https://obfy.localassets.invalid/index.html",
+            guard,
+            AllowedSet);
+        guard.IsAllowed.ShouldBeTrue();
+        guard.IsAttached.ShouldBeTrue();
+        attachCount.ShouldBe(2);
+
+        // Same-document SourceChanged to a non-allowed URI while allowed still revokes.
+        WebViewHandler.HandleSourceChanged(
+            isNewDocument: false,
+            "about:blank",
+            guard,
+            AllowedSet);
+        guard.IsAllowed.ShouldBeFalse();
+        guard.IsAttached.ShouldBeFalse();
+        detachCount.ShouldBe(2);
+    }
+
+    private sealed class CapturingLogger : ILogger
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Add((logLevel, formatter(state, exception)));
+    }
+
+    private sealed class TestWebViewControl(ILogger logger) : WebViewControl(logger)
+    {
+        public bool HasFakeCore { get; set; }
+        public string? FakeSource { get; set; }
+        public List<string> Posted { get; } = [];
+
+        protected override bool PostToPage(string message) =>
+            TryPostToCore(FakeSource, HasFakeCore ? Posted.Add : null, message);
+    }
+
+    private static void RunOnSta(Action action)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception ex)
+            {
+                failure = ex;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (failure is not null)
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+    }
+
+    [Fact]
+    public void WebViewControl_Deliver_DifferentiatesCoreNotInitializedFromOriginRejected()
+    {
+        RunOnSta(() =>
+        {
+            var logger = new CapturingLogger();
+            using var control = new TestWebViewControl(logger);
+
+            control.HasFakeCore = false;
+            control.Deliver("{\"event\":\"a\"}");
+            logger.Entries.Count.ShouldBe(1);
+            logger.Entries[0].Level.ShouldBe(LogLevel.Debug);
+            logger.Entries[0].Message.ShouldContain("CoreWebView2 not initialized");
+
+            control.HasFakeCore = true;
+            control.FakeSource = "https://evil.example/";
+            control.OriginGate = source => WebViewHandler.IsAllowedOriginCore(source, AllowedSet);
+            control.Deliver("{\"event\":\"b\"}");
+            logger.Entries.Count.ShouldBe(2);
+            logger.Entries[1].Level.ShouldBe(LogLevel.Debug);
+            logger.Entries[1].Message.ShouldContain("OriginGate");
+            logger.Entries[1].Message.ShouldNotContain("CoreWebView2 not initialized");
+            control.Posted.ShouldBeEmpty();
+
+            control.FakeSource = "https://obfy.localassets.invalid/index.html";
+            control.Deliver("{\"event\":\"c\"}");
+            logger.Entries.Count.ShouldBe(2);
+            control.Posted.ShouldBe(["{\"event\":\"c\"}"]);
+        });
+    }
+
+    [Fact]
+    public void WebViewControl_CanPostToSource_FailsClosedUntilOnAllowedNonErrorOrigin()
+    {
+        RunOnSta(() =>
+        {
+            using var control = new WebViewControl();
+            control.CanPostToSource("https://obfy.localassets.invalid/index.html").ShouldBeFalse();
+
+            var guard = new HostObjectOriginGuard();
+            control.OriginGate = source => guard.IsAllowed && WebViewHandler.IsAllowedOriginCore(source, AllowedSet);
+
+            control.CanPostToSource("about:blank").ShouldBeFalse();
+            control.CanPostToSource("https://obfy.localassets.invalid/index.html").ShouldBeFalse();
+
+            guard.ReconcileForUri("https://obfy.localassets.invalid/index.html", AllowedSet, isErrorPage: false);
+            control.CanPostToSource("https://obfy.localassets.invalid/index.html").ShouldBeTrue();
+            control.CanPostToSource("https://evil.example/").ShouldBeFalse();
+            control.CanPostToSource("about:blank").ShouldBeFalse();
+
+            guard.ReconcileForUri("https://obfy.localassets.invalid/index.html", AllowedSet, isErrorPage: true);
+            control.CanPostToSource("https://obfy.localassets.invalid/index.html").ShouldBeFalse();
+        });
+    }
+
+    [Fact]
+    public void DecideRecoveryAction_NavigatesToInitialWhenNotOnAllowedOrigin_ReloadsWhenAllowed()
+    {
+        const string initial = "https://obfy.localassets.invalid/index.html";
+
+        WebViewHandler.DecideRecoveryAction(
+            CoreWebView2ProcessFailedKind.RenderProcessExited, 0, "about:blank", initial, AllowedSet)
+            .ShouldBe(WebViewHandler.ProcessFailureRecoveryAction.NavigateToInitial);
+
+        WebViewHandler.DecideRecoveryAction(
+            CoreWebView2ProcessFailedKind.RenderProcessExited, 0, "chrome-error://chromewebdata/", initial, AllowedSet)
+            .ShouldBe(WebViewHandler.ProcessFailureRecoveryAction.NavigateToInitial);
+
+        WebViewHandler.DecideRecoveryAction(
+            CoreWebView2ProcessFailedKind.RenderProcessExited, 0, null, initial, AllowedSet)
+            .ShouldBe(WebViewHandler.ProcessFailureRecoveryAction.NavigateToInitial);
+
+        WebViewHandler.DecideRecoveryAction(
+            CoreWebView2ProcessFailedKind.RenderProcessExited, 0, initial, initial, AllowedSet)
+            .ShouldBe(WebViewHandler.ProcessFailureRecoveryAction.Reload);
+
+        WebViewHandler.DecideRecoveryAction(
+            CoreWebView2ProcessFailedKind.RenderProcessExited, WebViewHandler.MaxReloads, "about:blank", initial, AllowedSet)
+            .ShouldBe(WebViewHandler.ProcessFailureRecoveryAction.GiveUp);
+
+        WebViewHandler.DecideRecoveryAction(
+            CoreWebView2ProcessFailedKind.RenderProcessExited, 0, "about:blank", "https://evil.example/", AllowedSet)
+            .ShouldBe(WebViewHandler.ProcessFailureRecoveryAction.GiveUp);
+    }
+
+    [Theory]
+    [InlineData(typeof(NotImplementedException))]
+    [InlineData(typeof(InvalidCastException))]
+    [InlineData(typeof(System.Runtime.InteropServices.COMException))]
+    public void AddRequestFilterWithFallback_FallsBackToTwoArgOverloadOnUnsupportedRuntime(Type exceptionType)
+    {
+        var legacyCalled = 0;
+
+        WebViewHandler.AddRequestFilterWithFallback(
+            addWithSourceKinds: () => throw (Exception)Activator.CreateInstance(exceptionType, "old runtime")!,
+            addLegacy: () => legacyCalled++);
+
+        legacyCalled.ShouldBe(1);
+    }
+
+    [Fact]
+    public void AddRequestFilterWithFallback_SkipsLegacyOverloadWhenModernFilterSucceeds()
+    {
+        var modernCalled = 0;
+        var legacyCalled = 0;
+
+        WebViewHandler.AddRequestFilterWithFallback(
+            addWithSourceKinds: () => modernCalled++,
+            addLegacy: () => legacyCalled++);
+
+        modernCalled.ShouldBe(1);
+        legacyCalled.ShouldBe(0);
     }
 }

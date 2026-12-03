@@ -27,12 +27,15 @@ namespace Obfy.App.Sessions;
 /// line is for this run only and is never saved; typing a folder clears that flag.
 /// </para>
 /// </summary>
-public sealed class InputSession
+public sealed class InputSession : IDisposable
 {
     private const string DefaultSymbolMapName = "symbolmap.json";
 
     private readonly object _gate = new();
+    private readonly object _publishGate = new();
     private readonly object _preferenceGate = new();
+    private readonly SemaphoreSlim _preferenceWriteGate = new(1, 1);
+    private readonly DeferredPublishState _deferPublish = new();
     private readonly List<Entry> _entries = [];
     private readonly ISettingsService _settings;
     private readonly ISolutionAnalyzer? _analyzer;
@@ -49,9 +52,11 @@ public sealed class InputSession
     private bool _sessionOutputOverride;
     private List<InputNotice> _notices = [];
     private long _revision;
+    private long _lastPublishedRevision = -1;
     private int _preferenceVersion;
     private Task _preferenceSave = Task.CompletedTask;
     private CancellationTokenSource? _preferenceDebounce;
+    private bool _disposed;
 
     /// <param name="settings">Where the preferences are kept.</param>
     /// <param name="analyzer">Expands a dropped solution or project; null refuses them with a notice.</param>
@@ -81,9 +86,30 @@ public sealed class InputSession
     /// <summary>Raised once after any change but a quiet one, on the thread that made it, outside the session's lock.</summary>
     public event Action? Changed;
 
+    internal void BeginDeferPublish() => _deferPublish.Begin();
+
+    internal bool EndDeferPublish() => _deferPublish.End();
+
+    internal void PublishDeferred() => RaiseChanged();
+
     private void RaiseChanged()
     {
-        _events?.Publish(AppEvents.FilesChanged, GetSnapshot());
+        if (_deferPublish.TryDefer())
+            return;
+
+        if (_events is { } events)
+        {
+            lock (_publishGate)
+            {
+                var snapshot = GetSnapshot();
+                if (snapshot.Revision > _lastPublishedRevision)
+                {
+                    _lastPublishedRevision = snapshot.Revision;
+                    events.Publish(AppEvents.FilesChanged, snapshot);
+                }
+            }
+        }
+
         Changed?.Invoke();
     }
 
@@ -150,30 +176,36 @@ public sealed class InputSession
         Task pending;
         lock (_preferenceGate)
         {
-            _preferenceDebounce?.Cancel();
+            _preferenceVersion++;
+            if (_preferenceDebounce is { } debounce)
+            {
+                _preferenceDebounce = null;
+                CancelAndDispose(debounce);
+            }
+
             pending = _preferenceSave;
         }
         await pending.ConfigureAwait(false);
-
-        lock (_gate)
-        {
-            if (!_sessionOutputOverride)
-                _settings.LastOutputDirectory = _outputFolder.Length == 0 ? null : _outputFolder;
-            _settings.GenerateSymbolMap = _writeSymbolMap;
-        }
-
-        await SavePreferencesSafeAsync().ConfigureAwait(false);
+        await SavePreferencesSafeAsync(expectedVersion: null).ConfigureAwait(false);
     }
 
     private void QueuePreferenceSave()
     {
         lock (_preferenceGate)
         {
-            _preferenceDebounce?.Cancel();
+            if (_disposed)
+                return;
+
+            if (_preferenceDebounce is { } previous)
+            {
+                _preferenceDebounce = null;
+                CancelAndDispose(previous);
+            }
+
             var version = ++_preferenceVersion;
             if (_preferenceDelay <= TimeSpan.Zero)
             {
-                _preferenceSave = SavePreferencesSafeAsync();
+                _preferenceSave = SavePreferencesSafeAsync(version);
                 return;
             }
 
@@ -197,62 +229,116 @@ public sealed class InputSession
         if (version != Volatile.Read(ref _preferenceVersion))
             return;
 
-        await SavePreferencesSafeAsync().ConfigureAwait(false);
+        await SavePreferencesSafeAsync(version).ConfigureAwait(false);
     }
 
-    private async Task SavePreferencesSafeAsync()
+    private async Task SavePreferencesSafeAsync(int? expectedVersion)
     {
+        await _preferenceWriteGate.WaitAsync().ConfigureAwait(false);
         try
         {
-            await _settings.SavePreferencesAsync().ConfigureAwait(false);
+            if (expectedVersion is { } expected && expected != Volatile.Read(ref _preferenceVersion))
+                return;
+
+            SettingsService.UiPreferences snapshot;
+            lock (_gate)
+            {
+                var output = _sessionOutputOverride
+                    ? _settings.LastOutputDirectory
+                    : (_outputFolder.Length == 0 ? null : _outputFolder);
+                snapshot = new SettingsService.UiPreferences(output, _writeSymbolMap);
+            }
+
+            if (_settings is SettingsService concrete)
+                await concrete.SavePreferencesAsync(snapshot).ConfigureAwait(false);
+            else
+                await _settings.SavePreferencesAsync().ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger?.LogWarning("Failed to save UI preferences ({ExceptionType})", ex.GetType().Name);
+        }
+        finally
+        {
+            _preferenceWriteGate.Release();
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_preferenceGate)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            if (_preferenceDebounce is { } pending)
+            {
+                _preferenceDebounce = null;
+                CancelAndDispose(pending);
+            }
+        }
+    }
+
+    private static void CancelAndDispose(CancellationTokenSource cts)
+    {
+        try
+        {
+            cts.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Already disposed.
+        }
+        finally
+        {
+            cts.Dispose();
         }
     }
 
     // ---- Adding and removing files -----------------------------------------------------------------------------
 
     /// <summary>
+    /// Pre-analyzed files, notices, and configuration paths ready to commit into the session without disk I/O.
+    /// </summary>
+    public sealed class PreparedPaths
+    {
+        internal PreparedPaths(
+            IReadOnlyList<Entry> incoming,
+            IReadOnlyList<InputNotice> notices,
+            IReadOnlyList<string> configs,
+            int unsupportedCount,
+            int missingCount,
+            int notConfigurationCount)
+        {
+            Incoming = incoming;
+            Notices = notices;
+            Configs = configs;
+            UnsupportedCount = unsupportedCount;
+            MissingCount = missingCount;
+            NotConfigurationCount = notConfigurationCount;
+        }
+
+        internal IReadOnlyList<Entry> Incoming { get; }
+        internal IReadOnlyList<InputNotice> Notices { get; }
+        internal IReadOnlyList<string> Configs { get; }
+        internal int UnsupportedCount { get; }
+        internal int MissingCount { get; }
+        internal int NotConfigurationCount { get; }
+    }
+
+    /// <summary>
     /// Adds the supported files among <paramref name="paths"/>: assemblies and sources as themselves, solutions and
     /// projects as the rows they expand to. Unsupported, missing and duplicate paths are skipped; a path that cannot be
     /// read becomes a notice, never an exception. The first <c>.json</c> is handed back as the configuration to load.
     /// </summary>
-    public AddPathsResult AddPaths(IEnumerable<string> paths) => AddPathsCore(paths, publish: true);
+    public AddPathsResult AddPaths(IEnumerable<string> paths) =>
+        CommitPreparedPaths(PreparePaths(paths), publish: true);
 
     /// <summary>
-    /// Applies process-start arguments: files and <c>-o</c> output folder. Quiet (see the class remarks). Returns what was
-    /// found beyond the files, so the host can load a configuration among them.
+    /// Inspects <paramref name="paths"/> on disk (existence, JSON configuration sniffing, file sizing, and solution/project
+    /// expansion) without taking any session or coordinator lock.
     /// </summary>
-    public AddPathsResult ApplyStartup(IReadOnlyList<string> args)
-    {
-        var parsed = StartupArguments.Parse(args);
-        var result = AddPathsCore(parsed.Files, publish: false);
-
-        if (!string.IsNullOrWhiteSpace(parsed.OutputDirectory))
-        {
-            try
-            {
-                var folder = NormalizeFolder(parsed.OutputDirectory);
-                lock (_gate)
-                {
-                    _outputFolder = folder;
-                    _outputWarning = null;
-                    _sessionOutputOverride = true;
-                    _revision++;
-                }
-            }
-            catch (ObfyApiException ex)
-            {
-                AddNotice(new InputNotice(NoticeLevel.Error, "Invalid output folder", ex.Message), publish: false);
-            }
-        }
-
-        return result;
-    }
-
-    private AddPathsResult AddPathsCore(IEnumerable<string> paths, bool publish)
+    public PreparedPaths PreparePaths(IEnumerable<string> paths)
     {
         var incoming = new List<Entry>();
         var notices = new List<InputNotice>();
@@ -313,12 +399,27 @@ public sealed class InputSession
         AddSkipNotice(notices, NoticeLevel.Warning, "Not an Obfy configuration", notConfigurations,
             "holds no Obfy settings, so it was not loaded.");
 
+        return new PreparedPaths(incoming, notices, configs, unsupported.Count, missing.Count, notConfigurations.Count);
+    }
+
+    /// <summary>
+    /// Commits pre-analyzed paths into the session in memory (deduplicating against existing entries) and publishes
+    /// <c>files.changed</c>. Safe to execute inside <see cref="RunCoordinator.WhileIdle"/>.
+    /// </summary>
+    public AddPathsResult CommitPreparedPaths(PreparedPaths prepared) =>
+        CommitPreparedPaths(prepared, publish: true);
+
+    internal AddPathsResult CommitPreparedPaths(PreparedPaths prepared, bool publish)
+    {
+        ArgumentNullException.ThrowIfNull(prepared);
+
         var duplicates = new List<string>();
         var added = 0;
         bool changed;
+        var notices = new List<InputNotice>(prepared.Notices);
         lock (_gate)
         {
-            foreach (var entry in incoming)
+            foreach (var entry in prepared.Incoming)
             {
                 if (_entries.Exists(e => SamePath(e.Path, entry.Path)))
                 {
@@ -326,7 +427,7 @@ public sealed class InputSession
                     continue;
                 }
 
-                _entries.Add(entry);
+                _entries.Add(entry.Clone());
                 added++;
             }
 
@@ -340,17 +441,66 @@ public sealed class InputSession
             }
         }
 
-        var skipped = unsupported.Count + missing.Count + notConfigurations.Count + duplicates.Count;
+        var skipped = prepared.UnsupportedCount + prepared.MissingCount + prepared.NotConfigurationCount + duplicates.Count;
         if (skipped > 0)
         {
             _logger?.LogDebug(
                 "Skipped {Unsupported} unsupported, {Missing} missing, {NotConfiguration} non-configuration and {Duplicate} duplicate path(s)",
-                unsupported.Count, missing.Count, notConfigurations.Count, duplicates.Count);
+                prepared.UnsupportedCount, prepared.MissingCount, prepared.NotConfigurationCount, duplicates.Count);
         }
 
         if (changed && publish)
             RaiseChanged();
-        return new AddPathsResult(configs.Count > 0 ? configs[0] : null, added);
+        return new AddPathsResult(prepared.Configs.Count > 0 ? prepared.Configs[0] : null, added);
+    }
+
+    /// <summary>
+    /// Applies process-start arguments: files and <c>-o</c> output folder. Quiet (see the class remarks). Returns what was
+    /// found beyond the files, so the host can load a configuration among them.
+    /// </summary>
+    public AddPathsResult ApplyStartup(IReadOnlyList<string> args)
+    {
+        var parsed = StartupArguments.Parse(args);
+        var prepared = PreparePaths(parsed.Files);
+        PreparedOutputFolder? preparedOutput = null;
+        string? outputError = null;
+
+        if (!string.IsNullOrWhiteSpace(parsed.OutputDirectory))
+        {
+            try
+            {
+                preparedOutput = PrepareOutputFolder(parsed.OutputDirectory);
+            }
+            catch (ObfyApiException ex)
+            {
+                outputError = ex.Message;
+            }
+        }
+
+        return CommitStartup(prepared, preparedOutput, outputError);
+    }
+
+    internal AddPathsResult CommitStartup(
+        PreparedPaths prepared, PreparedOutputFolder? preparedOutput, string? outputError)
+    {
+        var result = CommitPreparedPaths(prepared, publish: false);
+
+        if (preparedOutput is { } folder)
+        {
+            lock (_gate)
+            {
+                _outputFolder = folder.Value;
+                _outputWarning = null;
+                _sessionOutputOverride = true;
+                _revision++;
+            }
+        }
+        else if (outputError is not null)
+        {
+            AddNotice(new InputNotice(NoticeLevel.Error, "Invalid output folder", outputError), publish: false);
+        }
+
+        return result;
     }
 
     private static void AddSkipNotice(List<InputNotice> notices, NoticeLevel level, string title, List<string> names, string reason)
@@ -509,23 +659,22 @@ public sealed class InputSession
 
     // ---- Output folder and symbol map --------------------------------------------------------------------------
 
-    /// <summary>
-    /// Sets the output folder from text the user typed or picked: trimmed and made absolute; empty clears it. The folder
-    /// need not exist yet (a run creates it). The choice is saved as the next start's folder.
-    /// </summary>
-    /// <exception cref="ObfyApiException">The text is not a usable folder path, or names a file.</exception>
-    public void SetOutputFolder(string? folder)
+    internal readonly record struct PreparedOutputFolder(string Value);
+
+    internal PreparedOutputFolder PrepareOutputFolder(string? folder) =>
+        new(NormalizeFolder(folder));
+
+    internal void CommitOutputFolder(PreparedOutputFolder folder)
     {
-        var value = NormalizeFolder(folder);
         lock (_gate)
         {
-            if (value == _outputFolder && !_sessionOutputOverride && _outputWarning is null)
+            if (folder.Value == _outputFolder && !_sessionOutputOverride && _outputWarning is null)
                 return;
 
-            _outputFolder = value;
+            _outputFolder = folder.Value;
             _outputWarning = null;
             _sessionOutputOverride = false;
-            _settings.LastOutputDirectory = value.Length == 0 ? null : value;
+            _settings.LastOutputDirectory = folder.Value.Length == 0 ? null : folder.Value;
             _notices = [];
             _revision++;
         }
@@ -533,6 +682,14 @@ public sealed class InputSession
         QueuePreferenceSave();
         RaiseChanged();
     }
+
+    /// <summary>
+    /// Sets the output folder from text the user typed or picked: trimmed and made absolute; empty clears it. The folder
+    /// need not exist yet (a run creates it). The choice is saved as the next start's folder.
+    /// </summary>
+    /// <exception cref="ObfyApiException">The text is not a usable folder path, or names a file.</exception>
+    public void SetOutputFolder(string? folder) =>
+        CommitOutputFolder(PrepareOutputFolder(folder));
 
     public void SetWriteSymbolMap(bool enabled) => SetSymbolMap(enabled, null);
 
@@ -1218,8 +1375,9 @@ public sealed class InputSession
     private static bool SamePath(string a, string b) => a.Equals(b, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>One row's state. Private: callers see <see cref="FileRow"/> and <see cref="InputFile"/>.</summary>
-    private sealed class Entry
+    internal sealed class Entry
     {
+        public Entry Clone() => (Entry)MemberwiseClone();
         public required string Id { get; init; }
         public required string Path { get; init; }
         public required string Name { get; init; }

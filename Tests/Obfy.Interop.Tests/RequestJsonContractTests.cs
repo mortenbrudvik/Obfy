@@ -236,7 +236,7 @@ public class RequestJsonContractTests
         var json = Json(snapshot);
 
         ShouldHaveKeys(json, "revision", "state", "groups", "elapsedMs", "symbolCount", "hasReport", "hasPreview",
-            "previewPaths", "selectedPreviewPath", "previewError");
+            "previewPaths", "selectedPreviewPath", "previewError", "symbolsGeneration");
         ShouldBeString(json.GetProperty("state"), "Finished");
         var group = json.GetProperty("groups")[0];
         ShouldHaveKeys(group, "name", "chips");
@@ -346,7 +346,7 @@ public class RequestJsonContractTests
             (AppEvents.LogAppended, new LogAppended(1, lines), ["revision", "lines"]),
             (AppEvents.LogCleared, new LogSnapshot(2, []), ["revision", "lines"]),
             (AppEvents.ResultsChanged, results, ["revision", "state", "groups", "elapsedMs", "symbolCount", "hasReport", "hasPreview",
-                "previewPaths", "selectedPreviewPath", "previewError"]),
+                "previewPaths", "selectedPreviewPath", "previewError", "symbolsGeneration"]),
             (AppEvents.RunChanged, run, ["revision", "canStart", "blockedReason", "mode", "modeExplanation", "outputHint", "progress",
                 "indeterminate", "currentFile", "completed", "total", "failed", "status", "message"]),
             (AppEvents.RunCompleted, run, ["revision", "canStart", "blockedReason", "mode", "modeExplanation", "outputHint", "progress",

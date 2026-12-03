@@ -1600,4 +1600,282 @@ public sealed class RunCoordinatorTests : IDisposable
 
         public string GetFileExtension(ReportFormat format) => ".html";
     }
+
+    private sealed class BlockingPathProbe : IPathProbe
+    {
+        private readonly ManualResetEventSlim _entered = new();
+        private readonly ManualResetEventSlim _release = new();
+        private Func<string, bool>? _fileExists;
+
+        public ManualResetEventSlim Entered => _entered;
+
+        public void BlockNextFileProbe() =>
+            _fileExists = _ =>
+            {
+                _entered.Set();
+                _release.Wait(Guard);
+                return false;
+            };
+
+        public void Release() => _release.Set();
+
+        public bool FileExists(string path) => _fileExists?.Invoke(path) ?? File.Exists(path);
+
+        public bool DirectoryExists(string path) => Directory.Exists(path);
+    }
+
+    private sealed class HookedPathProbe(Func<string, FileSystemInfo?> resolveLink) : IPathProbe
+    {
+        public bool FileExists(string path) => File.Exists(path);
+
+        public bool DirectoryExists(string path) => Directory.Exists(path);
+
+        public FileSystemInfo? ResolveLinkTarget(string path) => resolveLink(path);
+    }
+
+    [Fact]
+    public async Task C4_InputIntake_AddPathsAsync_DoesNotHoldRunGateDuringDiskAnalysis()
+    {
+        using var analyzeEntered = new ManualResetEventSlim();
+        using var analyzeRelease = new ManualResetEventSlim();
+        var analyzer = new FakeAnalyzer
+        {
+            Entries = _ =>
+            {
+                analyzeEntered.Set();
+                analyzeRelease.Wait(Guard);
+                return [];
+            }
+        };
+        var input = new InputSession(_preferences, analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+        var protection = new ProtectionSession(_events);
+        var log = new LogBuffer(_events, TimeSpan.FromHours(1));
+        var results = new ResultsStore(_events);
+        using var run = new RunCoordinator(_engine, _reports, protection, input, log, results, _events);
+        var intake = new InputIntake(input, protection, run, NullLogger<InputIntake>.Instance);
+
+        var sln = Path.Combine(_tempDirectory, "slow.sln");
+        File.WriteAllText(sln, string.Empty);
+
+        try
+        {
+            var addTask = Task.Run(() => intake.AddPathsAsync([sln], CancellationToken.None));
+            analyzeEntered.Wait(Guard).ShouldBeTrue();
+
+            var refused = await Task.Run(run.TryRefuseNewRuns).WaitAsync(TimeSpan.FromSeconds(2));
+            refused.ShouldBeTrue();
+            run.AllowNewRuns();
+
+            analyzeRelease.Set();
+            await addTask.WaitAsync(Guard);
+        }
+        finally
+        {
+            analyzeRelease.Set();
+            log.Dispose();
+            input.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task C4_ProtectionSession_WhileIdle_DefersKeyProbePublishUntilAfterRunGateReleases()
+    {
+        using var keyProbeEntered = new ManualResetEventSlim();
+        using var keyProbeRelease = new ManualResetEventSlim();
+        var blockKeyProbe = false;
+        var protection = new ProtectionSession(_events, _ =>
+        {
+            if (Volatile.Read(ref blockKeyProbe))
+            {
+                keyProbeEntered.Set();
+                keyProbeRelease.Wait(Guard);
+            }
+
+            return false;
+        });
+        protection.UpdateSetting("signing.enabled", true);
+        Volatile.Write(ref blockKeyProbe, true);
+        var input = new InputSession(_preferences, _analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+        var log = new LogBuffer(_events, TimeSpan.FromHours(1));
+        var results = new ResultsStore(_events);
+        using var run = new RunCoordinator(_engine, _reports, protection, input, log, results, _events);
+
+        try
+        {
+            var mutateTask = Task.Run(() =>
+                run.WhileIdle(() => protection.UpdateSetting("signing.keyFile", @"\\dead-server\share\test.snk")));
+            keyProbeEntered.Wait(Guard).ShouldBeTrue();
+
+            // RunCoordinator._gate must already be released when ProtectionSession.RaiseChanged() runs its disk probe.
+            var refused = await Task.Run(run.TryRefuseNewRuns).WaitAsync(TimeSpan.FromSeconds(2));
+            refused.ShouldBeTrue();
+
+            keyProbeRelease.Set();
+            await mutateTask.WaitAsync(Guard);
+        }
+        finally
+        {
+            keyProbeRelease.Set();
+            log.Dispose();
+            input.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task C4_SetOutputHandler_DoesNotHoldRunGateWhileProbing_AndRefusesCommitIfRunStartsConcurrently()
+    {
+        var probe = new BlockingPathProbe();
+        probe.BlockNextFileProbe();
+        var input = new InputSession(_preferences, _analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero, probe);
+        var protection = new ProtectionSession(_events);
+        var log = new LogBuffer(_events, TimeSpan.FromHours(1));
+        var results = new ResultsStore(_events);
+        var runStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runFinish = new TaskCompletionSource<ObfuscationResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var engine = new FakeEngine
+        {
+            Obfuscate = (_, _, _, _) =>
+            {
+                runStarted.TrySetResult();
+                return runFinish.Task;
+            }
+        };
+        using var run = new RunCoordinator(engine, _reports, protection, input, log, results, _events);
+        var handler = new Obfy.App.Features.Output.SetOutputRequestHandler(input, run);
+
+        var file = Path.Combine(_tempDirectory, "a.dll");
+        File.WriteAllBytes(file, []);
+        input.AddPaths([file]);
+        var newOut = Path.Combine(_tempDirectory, "custom-out");
+
+        try
+        {
+            var setTask = Task.Run(() => handler.Handle(new Obfy.App.Features.Output.SetOutputRequest(newOut), CancellationToken.None).AsTask());
+            probe.Entered.Wait(Guard).ShouldBeTrue();
+
+            // A run can start immediately while the output folder probe is blocked.
+            var runTask = run.Start();
+            await runStarted.Task.WaitAsync(Guard);
+
+            probe.Release();
+            var error = await Should.ThrowAsync<ObfyApiException>(() => setTask.WaitAsync(Guard));
+            error.Code.ShouldBe("run.blocked");
+            input.GetSnapshot().OutputFolder.ShouldBeEmpty();
+
+            runFinish.SetResult(ObfuscationResult.Successful(new ObfuscationStatistics()));
+            await runTask.WaitAsync(Guard);
+        }
+        finally
+        {
+            probe.Release();
+            log.Dispose();
+            input.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task M1_RunCompletion_EmitsOneAtomicFinishedResultsSnapshot()
+    {
+        var inputPath = AddFile("app.dll");
+        var outPath = Path.Combine(_tempDirectory, "app.obfuscated.dll");
+        File.WriteAllBytes(outPath, []);
+        _engine.Obfuscate = (_, _, _, _) =>
+            Task.FromResult(ObfuscationResult.Successful(new ObfuscationStatistics(), inputPath: inputPath, outputPath: outPath));
+
+        await _run.Start().WaitAsync(Guard);
+
+        var resultsSnapshots = _events.Published
+            .Where(e => e.Name == AppEvents.ResultsChanged)
+            .Select(e => (ResultsSnapshot)e.Data!)
+            .ToList();
+        var finished = resultsSnapshots.Where(s => s.State == ResultsState.Finished).ToList();
+        finished.Count.ShouldBe(1);
+        finished[0].HasReport.ShouldBeTrue();
+        finished[0].PreviewPaths.Count.ShouldBe(1);
+        finished[0].SymbolsGeneration.ShouldBeGreaterThan(0);
+    }
+
+    [Fact]
+    public async Task M1_RunCoordinator_Finish_SkipsRunCompletedWhenNewerRevisionPublishedFirst()
+    {
+        using var pauseFinishSnapshot = new ManualResetEventSlim();
+        using var releaseFinishSnapshot = new ManualResetEventSlim();
+        var captureDuringFinish = false;
+        var pausedOnce = 0;
+
+        var probe = new HookedPathProbe(_ =>
+        {
+            if (Volatile.Read(ref captureDuringFinish) && Interlocked.Exchange(ref pausedOnce, 1) == 0)
+            {
+                pauseFinishSnapshot.Set();
+                releaseFinishSnapshot.Wait(Guard);
+            }
+
+            return null;
+        });
+
+        var input = new InputSession(_preferences, _analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero, probe);
+        var protection = new ProtectionSession(_events);
+        var log = new LogBuffer(_events, TimeSpan.FromHours(1));
+        var results = new ResultsStore(_events);
+        var engine = new FakeEngine
+        {
+            Obfuscate = (_, _, _, _) =>
+            {
+                Volatile.Write(ref captureDuringFinish, true);
+                return Task.FromResult(ObfuscationResult.Successful(new ObfuscationStatistics()));
+            }
+        };
+        using var run = new RunCoordinator(engine, _reports, protection, input, log, results, _events);
+
+        try
+        {
+            var file = Path.Combine(_tempDirectory, "a.dll");
+            File.WriteAllBytes(file, []);
+            input.AddPaths([file]);
+
+            var runTask = Task.Run(() => run.Start());
+            pauseFinishSnapshot.Wait(Guard).ShouldBeTrue();
+
+            // While Finish holds its pre-lock snapshot state R, publish a newer revision R+1 first.
+            protection.ApplyLevel(ObfuscationLevel.Aggressive);
+
+            releaseFinishSnapshot.Set();
+            await runTask.WaitAsync(Guard);
+
+            _events.Published.Count(e => e.Name == AppEvents.RunCompleted).ShouldBe(0);
+        }
+        finally
+        {
+            releaseFinishSnapshot.Set();
+            log.Dispose();
+            input.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task M1_CancelAndDispose_HandlesCallbackAggregateExceptionSafely()
+    {
+        AddFile("a.dll");
+        var registered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _engine.Obfuscate = (_, _, _, ct) =>
+        {
+            ct.Register(() => throw new InvalidOperationException("callback error"));
+            ct.Register(() => cancelled.TrySetResult());
+            registered.TrySetResult();
+            return cancelled.Task.ContinueWith(_ => ObfuscationResult.Successful(new ObfuscationStatistics()), TaskScheduler.Default);
+        };
+
+        var runTask = _run.Start();
+        await registered.Task.WaitAsync(Guard);
+
+        Should.NotThrow(() => _run.Cancel());
+        await runTask.WaitAsync(Guard);
+        Should.NotThrow(() =>
+        {
+            _run.Dispose();
+            _run.Dispose();
+        });
+    }
 }

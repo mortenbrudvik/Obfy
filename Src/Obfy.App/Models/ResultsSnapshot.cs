@@ -30,6 +30,7 @@ public enum ResultsState
 /// <param name="PreviewPaths">Output assemblies that can be decompiled.</param>
 /// <param name="SelectedPreviewPath">The assembly the preview shows, or null.</param>
 /// <param name="PreviewError">Why the preview could not be shown, or null.</param>
+/// <param name="SymbolsGeneration">Rises whenever the symbol tree is cleared or replaced by a new run.</param>
 public sealed record ResultsSnapshot(
     long Revision,
     ResultsState State,
@@ -40,7 +41,8 @@ public sealed record ResultsSnapshot(
     bool HasPreview,
     IReadOnlyList<string> PreviewPaths,
     string? SelectedPreviewPath,
-    string? PreviewError);
+    string? PreviewError,
+    int SymbolsGeneration = 0);
 
 /// <summary>The decompiled C# of one output assembly, answering <c>preview.get</c>. Failures are in <paramref name="Error"/>, never thrown.</summary>
 public sealed record PreviewResult(string? Path, string Text, string? Error)

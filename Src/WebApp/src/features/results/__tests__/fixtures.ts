@@ -4,6 +4,7 @@ import type { FileRow, InputSnapshot, LogLine, ResultsSnapshot, RunSnapshot, Sym
 export const finishedResults: ResultsSnapshot = {
   ...notRunResults,
   revision: 5,
+  symbolsGeneration: 2,
   state: "Finished",
   groups: [
     { name: "Renamed", chips: [{ label: "Types", value: 128 }, { label: "Methods", value: 912 }] },
@@ -16,7 +17,7 @@ export const finishedResults: ResultsSnapshot = {
   previewPaths: ["C:/out/MyApp.dll", "C:/out/MyApp.Core.dll"],
 };
 
-export const runningResults: ResultsSnapshot = { ...notRunResults, revision: 3, state: "Running" };
+export const runningResults: ResultsSnapshot = { ...notRunResults, revision: 3, symbolsGeneration: 1, state: "Running" };
 
 export const runningRun: RunSnapshot = { ...readyRun, status: "Running", canStart: false, indeterminate: true, total: 3, completed: 1 };
 

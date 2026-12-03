@@ -22,7 +22,8 @@ public static class JsonUtils
         var options = new JsonSerializerOptions
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-            PropertyNameCaseInsensitive = true
+            PropertyNameCaseInsensitive = true,
+            RespectRequiredConstructorParameters = true
         };
         options.Converters.Add(new JsonStringEnumConverter());
         return options;

@@ -18,28 +18,30 @@ public static class ObfuscatorHelpers
         pattern.AsSpan().IndexOfAny(FullNameSeparators) >= 0;
 
     /// <summary>
-    /// Matches a type against an exclusion pattern. Patterns without separators
+    /// Matches a type against an exclusion or inclusion pattern. Patterns without separators
     /// (<c>.</c>, <c>/</c>, <c>+</c>) match <see cref="TypeDef.Name"/> only; patterns with a
     /// separator also match <see cref="TypeDef.FullName"/> (normalizing dnlib nested <c>/</c>
     /// to <c>.</c> and <c>+</c>).
     /// </summary>
-    public static bool MatchesTypePattern(TypeDef type, string pattern)
+    public static bool MatchesTypePattern(TypeDef type, string pattern) =>
+        MatchesTypeFullNamePattern(type.Name, type.FullName, pattern);
+
+    internal static bool MatchesTypeFullNamePattern(string shortName, string fullNameWithSlashNested, string pattern)
     {
-        if (MatchesPattern(type.Name, pattern))
+        if (MatchesPattern(shortName, pattern))
             return true;
 
         if (!HasFullNameSeparator(pattern))
             return false;
 
-        var fullName = type.FullName;
-        if (MatchesPattern(fullName, pattern))
+        if (MatchesPattern(fullNameWithSlashNested, pattern))
             return true;
 
-        if (fullName.IndexOf('/') >= 0)
+        if (fullNameWithSlashNested.IndexOf('/') >= 0)
         {
-            if (MatchesPattern(fullName.Replace('/', '.'), pattern))
+            if (MatchesPattern(fullNameWithSlashNested.Replace('/', '.'), pattern))
                 return true;
-            if (MatchesPattern(fullName.Replace('/', '+'), pattern))
+            if (MatchesPattern(fullNameWithSlashNested.Replace('/', '+'), pattern))
                 return true;
         }
 

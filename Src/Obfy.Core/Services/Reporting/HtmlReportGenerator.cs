@@ -309,9 +309,13 @@ public class HtmlReportGenerator : IReportGenerator
         AddStatItem(sb, stats.FieldsRenamed, "Fields Renamed");
         AddStatItem(sb, stats.PropertiesRenamed, "Properties Renamed");
         AddStatItem(sb, stats.ParametersRenamed, "Parameters Renamed");
+        AddStatItem(sb, stats.EventsRenamed, "Events Renamed");
+        AddStatItem(sb, stats.NamespacesRenamed, "Namespaces Renamed");
         AddStatItem(sb, stats.MethodsControlFlowObfuscated, "Control Flow");
         AddStatItem(sb, stats.ProtectionsApplied, "Protections");
+        AddStatItem(sb, stats.MethodsEncrypted, "Methods Encrypted");
         AddStatItem(sb, stats.MetadataItemsRemoved, "Metadata Removed");
+        AddStatItem(sb, stats.AssembliesEmbedded, "Assemblies Embedded");
         AddStatItem(sb, stats.TotalTransformations, "Total", highlight: true);
 
         sb.AppendLine("      </div>");
@@ -338,6 +342,8 @@ public class HtmlReportGenerator : IReportGenerator
         sb.AppendLine($"        <tr><td>Fields</td><td>{summary.FieldsRenamed:N0}</td></tr>");
         sb.AppendLine($"        <tr><td>Properties</td><td>{summary.PropertiesRenamed:N0}</td></tr>");
         sb.AppendLine($"        <tr><td>Parameters</td><td>{summary.ParametersRenamed:N0}</td></tr>");
+        sb.AppendLine($"        <tr><td>Events</td><td>{summary.EventsRenamed:N0}</td></tr>");
+        sb.AppendLine($"        <tr><td>Namespaces</td><td>{summary.NamespacesRenamed:N0}</td></tr>");
         sb.AppendLine("      </table>");
         sb.AppendLine("    </div>");
     }

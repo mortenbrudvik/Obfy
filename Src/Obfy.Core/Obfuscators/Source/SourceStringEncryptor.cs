@@ -53,7 +53,7 @@ public class SourceStringEncryptor : IObfuscator
             // A second run over already obfuscated source finds the first run's helper. The new helper
             // gets a free name so the two never collide (CS0101) and each keeps its own key.
             var helperName = ChooseHelperName(compilation);
-            var scope = new SourceScope(context.Settings);
+            var scope = new SourceScope(context.Settings, context.Warnings);
             scope.WarnIfInclusionsMatchedNothing(compilation, context.Warnings);
 
             foreach (var tree in compilation.SyntaxTrees)
@@ -423,7 +423,7 @@ public class SourceStringEncryptor : IObfuscator
                 return base.VisitLiteralExpression(node);
 
             var enclosing = _model.GetEnclosingSymbol(node.SpanStart);
-            if (enclosing != null && ObfuscationAttributeRules.IsExcluded(enclosing, ObfuscationFeature.Strings))
+            if (enclosing != null && _scope.IsExcludedByAttribute(enclosing, ObfuscationFeature.Strings))
                 return base.VisitLiteralExpression(node);
 
             if (!_scope.Allows(enclosing))
@@ -470,7 +470,7 @@ public class SourceStringEncryptor : IObfuscator
                 return visited;
 
             var enclosing = _model.GetEnclosingSymbol(node.SpanStart);
-            if (enclosing != null && ObfuscationAttributeRules.IsExcluded(enclosing, ObfuscationFeature.Strings))
+            if (enclosing != null && _scope.IsExcludedByAttribute(enclosing, ObfuscationFeature.Strings))
                 return visited;
 
             if (!_scope.Allows(enclosing))

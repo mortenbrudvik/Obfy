@@ -154,7 +154,16 @@ public class AssemblyMerger : IAssemblyMerger
         }
     }
 
-    private List<string> FilterAssemblies(List<string> inputPaths, List<string> excludePatterns)
+    internal static bool IsExcluded(string path, IReadOnlyList<string> excludePatterns)
+    {
+        if (excludePatterns.Count == 0)
+            return false;
+
+        var fileName = Path.GetFileName(path);
+        return excludePatterns.Any(p => WildcardMatcher.IsMatch(fileName, p));
+    }
+
+    private static List<string> FilterAssemblies(List<string> inputPaths, List<string> excludePatterns)
     {
         if (excludePatterns.Count == 0)
         {
@@ -162,7 +171,7 @@ public class AssemblyMerger : IAssemblyMerger
         }
 
         return inputPaths
-            .Where(path => !excludePatterns.Any(p => WildcardMatcher.IsMatch(Path.GetFileName(path), p)))
+            .Where(path => !IsExcluded(path, excludePatterns))
             .ToList();
     }
 

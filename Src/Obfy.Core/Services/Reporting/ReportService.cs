@@ -43,7 +43,7 @@ public class ReportService : IReportService
         var report = new ObfuscationReport
         {
             Metadata = BuildMetadata(result, settings),
-            FileInfo = BuildFileInfo(context),
+            FileInfo = BuildFileInfo(context, result),
             Statistics = result.Statistics,
             SymbolSummary = BuildSymbolSummary(context, settings),
             SettingsUsed = BuildSettingsSummary(settings),
@@ -112,6 +112,10 @@ public class ReportService : IReportService
             combinedSkipped.AddRange(result.SkippedItems);
         }
 
+        var targetType = results.All(static r => DetectTargetType(r) == TargetType.SourceCode)
+            ? TargetType.SourceCode
+            : TargetType.Assembly;
+
         return new ObfuscationReport
         {
             Metadata = new ReportMetadata
@@ -132,7 +136,7 @@ public class ReportService : IReportService
             Statistics = statistics,
             SymbolSummary = BuildSymbolSummary(combinedSymbols.Keys, settings.SymbolRenaming.Mode),
             SettingsUsed = reports[0].SettingsUsed,
-            Warnings = BuildWarningsCore(combinedSkipped, uniqueRuntimeWarnings, statistics, settings),
+            Warnings = BuildWarningsCore(combinedSkipped, uniqueRuntimeWarnings, statistics, settings, targetType),
             ProcessingTimes = reports.SelectMany(report => report.ProcessingTimes).ToList()
         };
     }
@@ -177,29 +181,62 @@ public class ReportService : IReportService
         return version != null ? $"{version.Major}.{version.Minor}.{version.Build}" : "1.0.0";
     }
 
-    private FileInfoSection BuildFileInfo(PipelineContext context)
+    private FileInfoSection BuildFileInfo(PipelineContext context, ObfuscationResult result)
     {
-        var inputPath = context.InputPath ?? string.Empty;
-        var outputPath = context.OutputPath ?? string.Empty;
+        var inputPath = context.InputPath ?? result.InputPath ?? string.Empty;
+        var outputPath = context.OutputPath ?? result.OutputPath ?? string.Empty;
+        var inputSize = result.InputPaths is { Count: > 0 }
+            ? result.InputPaths.Sum(TryGetFileSize)
+            : TryGetFileSize(inputPath);
 
         return new FileInfoSection
         {
             InputPath = inputPath,
             OutputPath = outputPath,
-            InputSizeBytes = TryGetFileSize(inputPath),
+            InputSizeBytes = inputSize,
             OutputSizeBytes = TryGetFileSize(outputPath)
         };
     }
 
     /// <summary>
-    /// Returns the size of the file at <paramref name="path"/>, or 0 if it does not exist or cannot be
-    /// read. File-access failures are logged at debug rather than silently swallowed.
+    /// Returns the size of the file at <paramref name="path"/>, or the total size of <c>.cs</c> files
+    /// when <paramref name="path"/> is a directory, or 0 if it does not exist or cannot be read.
+    /// File-access failures are logged at debug rather than silently swallowed.
     /// </summary>
     private long TryGetFileSize(string path)
     {
         try
         {
-            return File.Exists(path) ? new FileInfo(path).Length : 0;
+            if (string.IsNullOrWhiteSpace(path))
+                return 0;
+
+            if (File.Exists(path))
+                return new FileInfo(path).Length;
+
+            if (Directory.Exists(path))
+            {
+                var options = new EnumerationOptions
+                {
+                    RecurseSubdirectories = true,
+                    IgnoreInaccessible = true,
+                    AttributesToSkip = FileAttributes.ReparsePoint
+                };
+                long total = 0;
+                foreach (var file in Directory.EnumerateFiles(path, "*.cs", options))
+                {
+                    try
+                    {
+                        total += new FileInfo(file).Length;
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+                    {
+                        _logger.LogDebug("Could not read a file size for the report ({ExceptionType})", ex.GetType().Name);
+                    }
+                }
+                return total;
+            }
+
+            return 0;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -219,11 +256,14 @@ public class ReportService : IReportService
         var fieldCount = 0;
         var propertyCount = 0;
         var parameterCount = 0;
+        var eventCount = 0;
+        var namespaceCount = 0;
 
         foreach (var key in keys)
         {
             total++;
-            if (key.StartsWith("Type:", StringComparison.Ordinal))
+            if (key.StartsWith("Type:", StringComparison.Ordinal) ||
+                key.StartsWith("NamedType:", StringComparison.Ordinal))
                 typeCount++;
             else if (key.StartsWith("Method:", StringComparison.Ordinal))
                 methodCount++;
@@ -233,6 +273,10 @@ public class ReportService : IReportService
                 propertyCount++;
             else if (key.StartsWith("Parameter:", StringComparison.Ordinal))
                 parameterCount++;
+            else if (key.StartsWith("Event:", StringComparison.Ordinal))
+                eventCount++;
+            else if (key.StartsWith("Namespace:", StringComparison.Ordinal))
+                namespaceCount++;
         }
 
         return new SymbolMapSummary
@@ -243,6 +287,8 @@ public class ReportService : IReportService
             FieldsRenamed = fieldCount,
             PropertiesRenamed = propertyCount,
             ParametersRenamed = parameterCount,
+            EventsRenamed = eventCount,
+            NamespacesRenamed = namespaceCount,
             NamingModeUsed = mode
         };
     }
@@ -267,7 +313,9 @@ public class ReportService : IReportService
             PackingEnabled = settings.Packing.Enabled,
             SigningEnabled = settings.Signing.Enabled,
             WatermarkEnabled = settings.Watermark.Enabled,
-            MetadataRemovalEnabled = settings.Metadata.RemoveDebugInfo,
+            MetadataRemovalEnabled = settings.Metadata.RemoveDebugInfo
+                || settings.Metadata.RemoveAttributes
+                || settings.Metadata.StripDocumentation,
             PreservePublicApi = settings.SymbolRenaming.PreservePublicApi
         };
     }
@@ -276,15 +324,17 @@ public class ReportService : IReportService
         PipelineContext context,
         ObfuscationResult result,
         ObfySettings settings) =>
-        BuildWarningsCore(context.SkippedItems, context.Warnings, result.Statistics, settings);
+        BuildWarningsCore(context.SkippedItems, context.Warnings, result.Statistics, settings, context.TargetType);
 
     private static List<ReportWarning> BuildWarningsCore(
         IReadOnlyList<SkippedItem> skippedItems,
         IEnumerable<string> runtimeWarnings,
         ObfuscationStatistics statistics,
-        ObfySettings settings)
+        ObfySettings settings,
+        TargetType targetType = TargetType.Assembly)
     {
         var warnings = new List<ReportWarning>();
+        var isAssemblyTarget = targetType == TargetType.Assembly;
 
         // Check for skipped items
         if (skippedItems.Count > 0)
@@ -327,7 +377,7 @@ public class ReportService : IReportService
             });
         }
 
-        if (settings.ConstantEncryption.Enabled && statistics.ConstantsEncrypted == 0)
+        if (isAssemblyTarget && settings.ConstantEncryption.Enabled && statistics.ConstantsEncrypted == 0)
         {
             warnings.Add(new ReportWarning
             {
@@ -339,7 +389,7 @@ public class ReportService : IReportService
             });
         }
 
-        if (settings.ResourceEncryption.Enabled && statistics.ResourcesEncrypted == 0)
+        if (isAssemblyTarget && settings.ResourceEncryption.Enabled && statistics.ResourcesEncrypted == 0)
         {
             warnings.Add(new ReportWarning
             {
@@ -363,7 +413,7 @@ public class ReportService : IReportService
             });
         }
 
-        if (settings.Protection.MethodEncryption && statistics.MethodsEncrypted == 0)
+        if (isAssemblyTarget && settings.Protection.MethodEncryption && statistics.MethodsEncrypted == 0)
         {
             warnings.Add(new ReportWarning
             {
@@ -375,7 +425,7 @@ public class ReportService : IReportService
             });
         }
 
-        if (settings.DependencyEmbedding.Enabled && statistics.AssembliesEmbedded == 0)
+        if (isAssemblyTarget && settings.DependencyEmbedding.Enabled && statistics.AssembliesEmbedded == 0)
         {
             warnings.Add(new ReportWarning
             {
@@ -455,7 +505,9 @@ public class ReportService : IReportService
         var inputPath = result.InputPath ?? string.Empty;
         var outputPath = result.OutputPath ?? string.Empty;
 
-        var inputSize = TryGetFileSize(inputPath);
+        var inputSize = result.InputPaths is { Count: > 0 }
+            ? result.InputPaths.Sum(TryGetFileSize)
+            : TryGetFileSize(inputPath);
         var outputSize = TryGetFileSize(outputPath);
 
         return new FileInfoSection
@@ -473,5 +525,32 @@ public class ReportService : IReportService
     private static List<ReportWarning> BuildWarningsFromResult(
         ObfuscationResult result,
         ObfySettings settings) =>
-        BuildWarningsCore(result.SkippedItems, result.Warnings, result.Statistics, settings);
+        BuildWarningsCore(result.SkippedItems, result.Warnings, result.Statistics, settings, DetectTargetType(result));
+
+    private static TargetType DetectTargetType(ObfuscationResult result)
+    {
+        if (result.InputPaths is { Count: > 0 } && result.InputPaths.All(IsSourcePath))
+            return TargetType.SourceCode;
+
+        if (IsSourcePath(result.InputPath) || IsSourcePath(result.OutputPath))
+            return TargetType.SourceCode;
+
+        return TargetType.Assembly;
+    }
+
+    private static bool IsSourcePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+
+        var ext = Path.GetExtension(path);
+        if (ext.Equals(".cs", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (ext.Equals(".dll", StringComparison.OrdinalIgnoreCase) ||
+            ext.Equals(".exe", StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        return Directory.Exists(path);
+    }
 }

@@ -279,4 +279,111 @@ public class SourceScopeTests
             DeleteQuietly(dir);
         }
     }
+
+    // ---- H6: full-name / nested type exclusions & inclusions + unknown ObfuscationAttribute warning ------------
+
+    private const string NestedTypeSource = """
+        namespace Alpha
+        {
+            public class Box
+            {
+                public class Inner
+                {
+                    public string InnerText() => "alpha inner text";
+                    public int InnerFlow(int x) { x = x + 1; x = x * 2; x = x - 3; return x; }
+                }
+                public string OuterText() => "alpha outer text";
+                public int OuterFlow(int x) { x = x + 1; x = x * 2; x = x - 3; return x; }
+            }
+        }
+        namespace Beta
+        {
+            public class Box
+            {
+                public string BetaText() => "beta box text";
+                public int BetaFlow(int x) { x = x + 1; x = x * 2; x = x - 3; return x; }
+            }
+        }
+        """;
+
+    [Theory]
+    [InlineData("Alpha.Box+Inner")]
+    [InlineData("Alpha.Box.Inner")]
+    [InlineData("Alpha.Box/Inner")]
+    public async Task SourceScope_FullNameNestedTypeExclusion_ExcludesOnlyMatchingNestedType(string pattern)
+    {
+        var strSettings = StringSettings();
+        strSettings.Exclusions.Types.Add(pattern);
+        var strText = SourceOf(await EncryptStringsAsync(NestedTypeSource, strSettings));
+
+        strText.ShouldContain("alpha inner text");
+        strText.ShouldNotContain("alpha outer text");
+        strText.ShouldNotContain("beta box text");
+
+        var cfSettings = new ObfySettings { ControlFlow = { Enabled = true, Mode = ControlFlowMode.Switch, Intensity = 100 } };
+        cfSettings.Exclusions.Types.Add(pattern);
+        var cfContext = PipelineContext.ForSourceCode(CreateCompilation(NestedTypeSource), cfSettings);
+        var cfResult = await new SourceControlFlowObfuscator(NullLogger<SourceControlFlowObfuscator>.Instance)
+            .ObfuscateAsync(cfContext);
+        cfResult.Success.ShouldBeTrue(cfResult.ErrorMessage);
+        cfResult.Statistics.MethodsControlFlowObfuscated.ShouldBe(2); // OuterFlow + BetaFlow; InnerFlow excluded
+    }
+
+    [Fact]
+    public async Task SourceScope_FullNameTypeExclusionAndInclusion_DistinguishesNamespaceQualifiedType()
+    {
+        var exclSettings = StringSettings();
+        exclSettings.Exclusions.Types.Add("Alpha.Box");
+        var exclText = SourceOf(await EncryptStringsAsync(NestedTypeSource, exclSettings));
+
+        exclText.ShouldContain("alpha outer text");
+        exclText.ShouldContain("alpha inner text");
+        exclText.ShouldNotContain("beta box text");
+
+        var inclSettings = StringSettings();
+        inclSettings.Inclusions.Types.Add("Alpha.Box+Inner");
+        var inclContext = await EncryptStringsAsync(NestedTypeSource, inclSettings);
+        var inclText = SourceOf(inclContext);
+
+        inclContext.Warnings.ShouldNotContain(w => w.Contains("Inclusions matched 0"));
+        inclText.ShouldNotContain("alpha inner text");
+        inclText.ShouldContain("alpha outer text");
+        inclText.ShouldContain("beta box text");
+    }
+
+    [Fact]
+    public async Task SourceObfuscators_UnknownObfuscationAttributeFeature_EmitWarnings()
+    {
+        const string source = """
+            using System.Reflection;
+
+            public class Widget
+            {
+                [Obfuscation(Feature = "bogus-feature", Exclude = true)]
+                public string Greet() => "hello world";
+
+                [Obfuscation(Feature = "bogus-cf", Exclude = true)]
+                public int Compute(int x)
+                {
+                    x = x + 1;
+                    x = x * 2;
+                    x = x - 3;
+                    return x;
+                }
+            }
+            """;
+
+        var strContext = await EncryptStringsAsync(source, StringSettings());
+        strContext.Warnings.ShouldContain(w =>
+            w.Contains("Unknown ObfuscationAttribute Feature 'bogus-feature'", StringComparison.Ordinal));
+
+        var cfContext = PipelineContext.ForSourceCode(
+            CreateCompilation(source),
+            new ObfySettings { ControlFlow = { Enabled = true, Mode = ControlFlowMode.Switch, Intensity = 100 } });
+        var cfResult = await new SourceControlFlowObfuscator(NullLogger<SourceControlFlowObfuscator>.Instance)
+            .ObfuscateAsync(cfContext);
+        cfResult.Success.ShouldBeTrue(cfResult.ErrorMessage);
+        cfContext.Warnings.ShouldContain(w =>
+            w.Contains("Unknown ObfuscationAttribute Feature 'bogus-cf'", StringComparison.Ordinal));
+    }
 }

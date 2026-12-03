@@ -160,4 +160,39 @@ public class RuntimeProfileGatingTests
 
         context.Warnings.ShouldContain(w => w.Contains("proxyExternalCalls is ignored", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void SettingsPreparer_TryPrepare_ClonesAppliesLevelValidatesAndGatesWithoutMutatingInput()
+    {
+        var original = new ObfySettings
+        {
+            Level = Obfy.Core.Models.ObfuscationLevel.Aggressive,
+            RuntimeProfile = RuntimeProfile.NativeAot
+        };
+
+        var ok = Obfy.Core.Services.SettingsPreparer.TryPrepare(
+            original,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            out var prepared,
+            out var warnings,
+            out var failure);
+
+        ok.ShouldBeTrue();
+        failure.ShouldBeNull();
+        prepared.ShouldNotBeNull();
+        prepared.ShouldNotBeSameAs(original);
+
+        // Original caller instance was not mutated.
+        original.ControlFlow.Enabled.ShouldBeFalse();
+        original.Protection.AntiTamper.Enabled.ShouldBeFalse();
+
+        // Prepared clone had Aggressive applied and NativeAOT-incompatible protections gated off with warnings.
+        prepared.ControlFlow.Enabled.ShouldBeTrue();
+        prepared.Protection.AntiDump.ShouldBeFalse();
+        prepared.Protection.MethodEncryption.ShouldBeFalse();
+        prepared.Protection.AntiTamper.Enabled.ShouldBeFalse();
+        warnings.ShouldContain(w => w.Contains("Anti-dump disabled", StringComparison.OrdinalIgnoreCase));
+        warnings.ShouldContain(w => w.Contains("Method encryption disabled", StringComparison.OrdinalIgnoreCase));
+        warnings.ShouldContain(w => w.Contains("Anti-tamper disabled", StringComparison.OrdinalIgnoreCase));
+    }
 }

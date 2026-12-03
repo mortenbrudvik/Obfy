@@ -212,6 +212,49 @@ public class CoreServicesWarningsTests : IDisposable
     }
 
     [Fact]
+    public void ProtectedInputGuard_NestedTypeInsideWatermarkAttribute_IsFlaggedAsProtected()
+    {
+        var asmPath = CoreServicesTestSupport.CompileLibrary(
+            _dir,
+            "NestedWatermark",
+            """
+            namespace Obfy.Runtime
+            {
+                public sealed class WatermarkAttribute : System.Attribute
+                {
+                    public sealed class HiddenPayload
+                    {
+                        public static int Secret() => 7;
+                    }
+                }
+            }
+            """);
+
+        using var module = dnlib.DotNet.ModuleDefMD.Load(File.ReadAllBytes(asmPath));
+        Obfy.Core.Services.ProtectedInputGuard.ContainsInjectedHelpers(module).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void ProtectedInputGuard_NonAttributeNamedWatermarkAttribute_IsFlaggedAsProtected()
+    {
+        var asmPath = CoreServicesTestSupport.CompileLibrary(
+            _dir,
+            "NonAttrWatermark",
+            """
+            namespace Obfy.Runtime
+            {
+                public sealed class WatermarkAttribute
+                {
+                    public static int Secret() => 9;
+                }
+            }
+            """);
+
+        using var module = dnlib.DotNet.ModuleDefMD.Load(File.ReadAllBytes(asmPath));
+        Obfy.Core.Services.ProtectedInputGuard.ContainsInjectedHelpers(module).ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task Service_PlainInput_IsNotMistakenForProtected()
     {
         using var container = CoreServicesTestSupport.BuildContainer();
@@ -221,6 +264,136 @@ public class CoreServicesWarningsTests : IDisposable
         settings.StringEncryption.Enabled = true;
 
         var result = await service.ObfuscateAsync(input, Path.Combine(_dir, "Lib.out.dll"), settings);
+
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task Service_WatermarkedInput_ReplacesWatermarkInsteadOfRefusing()
+    {
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var service = container.Resolve<IObfuscationService>();
+        var input = CoreServicesTestSupport.CompileLibrary(_dir, "WmLib", "public class C { public static int N() => 42; }");
+        var firstOut = Path.Combine(_dir, "WmLib.first.dll");
+        var secondOut = Path.Combine(_dir, "WmLib.second.dll");
+
+        var firstSettings = CoreServicesTestSupport.AllOff();
+        firstSettings.Watermark.Enabled = true;
+        firstSettings.Watermark.Id = "customer-one";
+
+        var first = await service.ObfuscateAsync(input, firstOut, firstSettings);
+        first.Success.ShouldBeTrue(first.ErrorMessage);
+
+        var secondSettings = CoreServicesTestSupport.AllOff();
+        secondSettings.Watermark.Enabled = true;
+        secondSettings.Watermark.Id = "customer-two";
+
+        var second = await service.ObfuscateAsync(firstOut, secondOut, secondSettings);
+        second.Success.ShouldBeTrue(second.ErrorMessage);
+        second.Warnings.ShouldContain(w =>
+            w.Contains("customer-one", StringComparison.Ordinal) &&
+            w.Contains("customer-two", StringComparison.Ordinal));
+
+        using var reloaded = dnlib.DotNet.ModuleDefMD.Load(File.ReadAllBytes(secondOut));
+        var attrs = reloaded.Assembly.CustomAttributes
+            .Where(a => a.AttributeType.Name == "WatermarkAttribute")
+            .ToList();
+        attrs.Count.ShouldBe(1);
+        attrs[0].ConstructorArguments[0].Value?.ToString().ShouldBe("customer-two");
+    }
+
+    [Fact]
+    public async Task Service_WatermarkedWithStringDecryptor_IsStillRefused()
+    {
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var service = container.Resolve<IObfuscationService>();
+        var input = CoreServicesTestSupport.CompileLibrary(_dir, "WmAndStr", "public class C { public static string S() => \"secret text\"; }");
+        var firstOut = Path.Combine(_dir, "WmAndStr.first.dll");
+        var secondOut = Path.Combine(_dir, "WmAndStr.second.dll");
+
+        var settings = CoreServicesTestSupport.AllOff();
+        settings.StringEncryption.Enabled = true;
+        settings.Watermark.Enabled = true;
+        settings.Watermark.Id = "customer-one";
+
+        (await service.ObfuscateAsync(input, firstOut, settings)).Success.ShouldBeTrue();
+
+        settings.Watermark.Id = "customer-two";
+        var second = await service.ObfuscateAsync(firstOut, secondOut, settings);
+
+        second.Success.ShouldBeFalse();
+        second.ErrorMessage.ShouldNotBeNull().ShouldContain("already protected");
+        File.Exists(secondOut).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task MergeAndObfuscateAsync_AlreadyProtectedInput_IsRefusedBeforeInvokingMerger()
+    {
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var realService = container.Resolve<IObfuscationService>();
+
+        var libA = CoreServicesTestSupport.CompileLibrary(_dir, "MergeA", "public class A { public static int N() => 1; }");
+        var libB = CoreServicesTestSupport.CompileLibrary(_dir, "MergeB", "public class B { public static string S() => \"hello world\"; }");
+        var protectedB = Path.Combine(_dir, "MergeB.protected.dll");
+
+        var protectSettings = CoreServicesTestSupport.AllOff();
+        protectSettings.StringEncryption.Enabled = true;
+        (await realService.ObfuscateAsync(libB, protectedB, protectSettings)).Success.ShouldBeTrue();
+
+        var mergerMock = new Moq.Mock<IAssemblyMerger>();
+        mergerMock
+            .Setup(m => m.MergeAsync(
+                Moq.It.IsAny<IEnumerable<string>>(),
+                Moq.It.IsAny<string>(),
+                Moq.It.IsAny<AssemblyMergeSettings>(),
+                Moq.It.IsAny<CancellationToken>()))
+            .Throws(new InvalidOperationException("ILRepack should not run when an input is already protected."));
+
+        var guardedService = new ObfuscationService(
+            container.Resolve<IAssemblyProcessor>(),
+            container.Resolve<ISourceProcessor>(),
+            container.Resolve<IObfuscationRunScopeFactory>(),
+            mergerMock.Object,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<ObfuscationService>.Instance);
+
+        var output = Path.Combine(_dir, "Merged.dll");
+        var result = await guardedService.MergeAndObfuscateAsync([libA, protectedB], output, CoreServicesTestSupport.AllOff());
+
+        result.Success.ShouldBeFalse();
+        result.ErrorMessage.ShouldNotBeNull().ShouldContain("already protected");
+        result.ErrorMessage.ShouldContain("MergeB.protected.dll");
+        File.Exists(output).ShouldBeFalse();
+        mergerMock.Verify(
+            m => m.MergeAsync(
+                Moq.It.IsAny<IEnumerable<string>>(),
+                Moq.It.IsAny<string>(),
+                Moq.It.IsAny<AssemblyMergeSettings>(),
+                Moq.It.IsAny<CancellationToken>()),
+            Moq.Times.Never);
+    }
+
+    [Fact]
+    public async Task MergeAndObfuscateAsync_ExcludedProtectedInput_IsAllowed()
+    {
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var service = container.Resolve<IObfuscationService>();
+
+        var libA = CoreServicesTestSupport.CompileLibrary(_dir, "GoodA", "public class A { public static int N() => 1; }");
+        var libB = CoreServicesTestSupport.CompileLibrary(_dir, "GoodB", "public class B { public static int N() => 2; }");
+        var libC = CoreServicesTestSupport.CompileLibrary(_dir, "ExcludedC", "public class C { public static string S() => \"secret text\"; }");
+        var protectedC = Path.Combine(_dir, "ExcludedC.dll");
+
+        var protectSettings = CoreServicesTestSupport.AllOff();
+        protectSettings.StringEncryption.Enabled = true;
+        (await service.ObfuscateAsync(libC, protectedC, protectSettings)).Success.ShouldBeTrue();
+
+        var mergeSettings = CoreServicesTestSupport.AllOff();
+        mergeSettings.AssemblyMerge.ExcludePatterns = ["ExcludedC.dll"];
+
+        var result = await service.MergeAndObfuscateAsync(
+            [libA, libB, protectedC],
+            Path.Combine(_dir, "MergedOk.dll"),
+            mergeSettings);
 
         result.Success.ShouldBeTrue(result.ErrorMessage);
     }

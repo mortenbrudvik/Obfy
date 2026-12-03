@@ -18,7 +18,6 @@ public class AntiDebugObfuscator : IObfuscator
     private enum FailKind { Exit = 0, FailFast = 1, Throw = 2 }
 
     private readonly ILogger<AntiDebugObfuscator> _logger;
-    private FailKind _nextFail;
 
     public AntiDebugObfuscator(ILogger<AntiDebugObfuscator> logger)
     {
@@ -200,15 +199,16 @@ public class AntiDebugObfuscator : IObfuscator
         var entryNotFound = FrameworkReferences.Type(module, "System", "EntryPointNotFoundException");
 
         var afterAttached = Instruction.Create(OpCodes.Nop);
+        var nextFail = FailKind.Exit;
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isAttachedGetter));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterAttached));
-        EmitFail(body, module);
+        EmitFail(body, module, ref nextFail);
         body.Instructions.Add(afterAttached);
 
         var afterLogging = Instruction.Create(OpCodes.Nop);
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isLogging));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterLogging));
-        EmitFail(body, module);
+        EmitFail(body, module, ref nextFail);
         body.Instructions.Add(afterLogging);
 
         var afterTry = Instruction.Create(OpCodes.Call, getTickCount);
@@ -222,7 +222,7 @@ public class AntiDebugObfuscator : IObfuscator
 
             body.Instructions.Add(tryStart);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterPresent));
-            EmitFail(body, module);
+            EmitFail(body, module, ref nextFail);
 
             body.Instructions.Add(afterPresent);
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
@@ -233,7 +233,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
             body.Instructions.Add(afterProtectOk);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
-            EmitFail(body, module);
+            EmitFail(body, module, ref nextFail);
             body.Instructions.Add(afterRemote);
             body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
 
@@ -277,10 +277,10 @@ public class AntiDebugObfuscator : IObfuscator
         return method;
     }
 
-    private void EmitFail(CilBody body, ModuleDef module)
+    private static void EmitFail(CilBody body, ModuleDef module, ref FailKind nextFail)
     {
         var environmentType = FrameworkReferences.Type(module, "System", "Environment");
-        switch (_nextFail)
+        switch (nextFail)
         {
             case FailKind.Exit:
                 var exit = new MemberRefUser(
@@ -309,7 +309,7 @@ public class AntiDebugObfuscator : IObfuscator
                 break;
         }
 
-        _nextFail = (FailKind)(((int)_nextFail + 1) % 3);
+        nextFail = (FailKind)(((int)nextFail + 1) % 3);
     }
 
     private static bool InjectDebuggerCheck(MethodDef method, TypeDef antiDebugType)

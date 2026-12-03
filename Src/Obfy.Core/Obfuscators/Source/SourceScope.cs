@@ -18,15 +18,22 @@ internal sealed class SourceScope
 
     private readonly ExclusionRules _exclusions;
     private readonly InclusionRules _inclusions;
+    private readonly ICollection<string>? _warnings;
     private readonly Dictionary<ISymbol, bool> _allowed = new(SymbolEqualityComparer.Default);
 
-    public SourceScope(ObfySettings settings)
+    public SourceScope(ObfySettings settings, ICollection<string>? warnings = null)
     {
         _exclusions = settings.Exclusions;
         _inclusions = settings.Inclusions;
+        _warnings = warnings;
     }
 
+    public ICollection<string>? Warnings => _warnings;
+
     public bool HasInclusions => _inclusions.HasAny;
+
+    public bool IsExcludedByAttribute(ISymbol symbol, ObfuscationFeature feature) =>
+        ObfuscationAttributeRules.IsExcluded(symbol, feature, _warnings);
 
     /// <summary>
     /// A member (or the code inside it) may be transformed: not excluded by namespace, type, method or
@@ -59,7 +66,7 @@ internal sealed class SourceScope
 
             if (current is INamedTypeSymbol type)
             {
-                if (_exclusions.Types.Any(p => WildcardMatcher.IsMatch(type.Name, p)))
+                if (_exclusions.Types.Any(p => MatchesTypePattern(type, p)))
                     return true;
                 if (_exclusions.Namespaces.Any(p => WildcardMatcher.IsMatch(NamespaceOf(type), p)))
                     return true;
@@ -137,13 +144,56 @@ internal sealed class SourceScope
     {
         for (var current = type; current != null; current = current.ContainingType)
         {
-            if (_inclusions.Types.Any(p => WildcardMatcher.IsMatch(current.Name, p)))
+            if (_inclusions.Types.Any(p => MatchesTypePattern(current, p)))
                 return true;
             if (_inclusions.Namespaces.Any(p => WildcardMatcher.IsMatch(NamespaceOf(current), p)))
                 return true;
         }
 
         return false;
+    }
+
+    private static bool MatchesTypePattern(INamedTypeSymbol type, string pattern)
+    {
+        if (ObfuscatorHelpers.MatchesTypeFullNamePattern(
+                type.Name, BuildFullName(type, useMetadataName: false), pattern))
+        {
+            return true;
+        }
+
+        if (type.Arity > 0 || HasGenericEnclosingType(type))
+        {
+            return ObfuscatorHelpers.MatchesTypeFullNamePattern(
+                type.MetadataName, BuildFullName(type, useMetadataName: true), pattern);
+        }
+
+        return false;
+    }
+
+    private static bool HasGenericEnclosingType(INamedTypeSymbol type)
+    {
+        for (var current = type.ContainingType; current != null; current = current.ContainingType)
+        {
+            if (current.Arity > 0)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string BuildFullName(INamedTypeSymbol type, bool useMetadataName)
+    {
+        var parts = new Stack<string>();
+        INamedTypeSymbol? outermost = null;
+        for (var current = type; current != null; current = current.ContainingType)
+        {
+            parts.Push(useMetadataName ? current.MetadataName : current.Name);
+            outermost = current;
+        }
+
+        var ns = outermost is not null ? NamespaceOf(outermost) : string.Empty;
+        var chain = string.Join("/", parts);
+        return string.IsNullOrEmpty(ns) ? chain : $"{ns}.{chain}";
     }
 
     private bool HasExcludedAttribute(ISymbol symbol)

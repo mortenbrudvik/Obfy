@@ -147,6 +147,16 @@ public class SymbolMapSummary
     public int ParametersRenamed { get; init; }
 
     /// <summary>
+    /// Number of events renamed.
+    /// </summary>
+    public int EventsRenamed { get; init; }
+
+    /// <summary>
+    /// Number of namespaces renamed.
+    /// </summary>
+    public int NamespacesRenamed { get; init; }
+
+    /// <summary>
     /// Naming mode used for renaming.
     /// </summary>
     public NamingMode NamingModeUsed { get; init; }

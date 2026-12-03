@@ -4213,6 +4213,30 @@ public class AssemblyObfuscatorTests
     }
 
     [Fact]
+    public async Task AntiDebug_ReusedInstance_ProducesIdenticalCheckBodiesAcrossRuns()
+    {
+        var obfuscator = new AntiDebugObfuscator(new Mock<ILogger<AntiDebugObfuscator>>().Object);
+
+        async Task<List<string>> RunAndCollectOpNames()
+        {
+            var module = CreateTestModule();
+            var type = CreateTestType(module, "App");
+            module.EntryPoint = CreateTestMethod(type, "Main", isPublic: true);
+            var context = PipelineContext.ForAssembly(module, new ObfySettings { Protection = { AntiDebug = true } });
+            (await obfuscator.ObfuscateAsync(context)).Success.ShouldBeTrue();
+            var check = module.Types.First(t => t.Name == "<AntiDebug>").FindMethod("Check")!;
+            return check.Body.Instructions
+                .Select(i => i.Operand is IMethod m ? $"{i.OpCode.Name}:{m.Name}" : i.OpCode.Name)
+                .ToList();
+        }
+
+        var firstRun = await RunAndCollectOpNames();
+        var secondRun = await RunAndCollectOpNames();
+
+        secondRun.ShouldBe(firstRun);
+    }
+
+    [Fact]
     public async Task Watermark_EmbedsIdOnAssembly()
     {
         var module = CreateTestModule();

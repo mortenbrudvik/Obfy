@@ -1,4 +1,5 @@
 using Autofac;
+using Microsoft.Extensions.Logging;
 using Obfy.Core.Obfuscators;
 using Obfy.Core.Obfuscators.Assembly;
 using Obfy.Core.Obfuscators.Source;
@@ -117,8 +118,18 @@ public class ObfuscationModule : Module
             .As<IAssemblyMerger>()
             .SingleInstance();
 
-        // Register main service
+        // Register main service & per-run scope factory
+        builder.RegisterType<AutofacObfuscationRunScopeFactory>()
+            .As<IObfuscationRunScopeFactory>()
+            .SingleInstance();
+
         builder.RegisterType<ObfuscationService>()
+            .UsingConstructor(
+                typeof(IAssemblyProcessor),
+                typeof(ISourceProcessor),
+                typeof(IObfuscationRunScopeFactory),
+                typeof(IAssemblyMerger),
+                typeof(ILogger<ObfuscationService>))
             .As<IObfuscationService>()
             .SingleInstance();
 
@@ -143,16 +154,17 @@ public class ObfuscationModule : Module
         // Register report generators
         builder.RegisterType<HtmlReportGenerator>()
             .As<IReportGenerator>()
-            .AsSelf()
             .SingleInstance();
 
         builder.RegisterType<JsonReportGenerator>()
             .As<IReportGenerator>()
-            .AsSelf()
             .SingleInstance();
 
         // Register report service
         builder.RegisterType<ReportService>()
+            .UsingConstructor(
+                typeof(ILogger<ReportService>),
+                typeof(IEnumerable<IReportGenerator>))
             .As<IReportService>()
             .SingleInstance();
     }

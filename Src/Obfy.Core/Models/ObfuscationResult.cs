@@ -31,6 +31,12 @@ public class ObfuscationResult
     public string? InputPath { get; private init; }
 
     /// <summary>
+    /// Gets the input file paths for multi-file runs such as
+    /// <see cref="Services.IObfuscationService.ObfuscateSourcesAsync"/>; empty for single-input runs.
+    /// </summary>
+    public IReadOnlyList<string> InputPaths { get; private init; } = [];
+
+    /// <summary>
     /// Gets the output file path.
     /// </summary>
     public string? OutputPath { get; private init; }
@@ -92,13 +98,15 @@ public class ObfuscationResult
         Dictionary<string, string>? symbolMap = null,
         List<string>? warnings = null,
         string? packedLauncherPath = null,
-        bool fromCache = false)
+        bool fromCache = false,
+        IReadOnlyList<string>? inputPaths = null)
     {
         return new ObfuscationResult
         {
             Success = true,
             Statistics = statistics,
             InputPath = inputPath,
+            InputPaths = inputPaths ?? [],
             OutputPath = outputPath,
             ElapsedTime = elapsedTime ?? TimeSpan.Zero,
             ProcessingTimes = processingTimes ?? new(),

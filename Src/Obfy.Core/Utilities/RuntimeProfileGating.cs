@@ -7,8 +7,8 @@ namespace Obfy.Core.Utilities;
 /// Disables PE/kernel32 protections (method IL encryption, anti-dump), anti-tamper, AssemblyResolve
 /// embedding, native packing, and the managed VM on NativeAOT, Unity IL2CPP, and Blazor WASM.
 /// Anti-debug stays enabled but omits kernel32 P/Invoke (see <c>AntiDebugObfuscator</c>).
-/// <see cref="Apply"/> mutates the working clone of <see cref="ObfySettings"/> (callers are
-/// cloned first by <c>ObfuscationService</c>) and records report warnings.
+/// <see cref="Apply(ObfySettings, ICollection{string})"/> mutates the working clone of <see cref="ObfySettings"/>
+/// (callers are cloned first by <c>SettingsPreparer</c>) and records report warnings.
 /// </summary>
 public static class RuntimeProfileGating
 {
@@ -38,9 +38,18 @@ public static class RuntimeProfileGating
 
     public static void Apply(ObfySettings settings, PipelineContext context)
     {
+        ArgumentNullException.ThrowIfNull(context);
+        Apply(settings, context.Warnings);
+    }
+
+    public static void Apply(ObfySettings settings, ICollection<string> warnings)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(warnings);
+
         if (settings.Protection.ProxyExternalCalls && !settings.Protection.ReferenceProxy)
         {
-            context.Warnings.Add(
+            warnings.Add(
                 "protection.proxyExternalCalls is ignored unless protection.referenceProxy is true.");
         }
 
@@ -51,14 +60,14 @@ public static class RuntimeProfileGating
             if (settings.Protection.MethodEncryption)
             {
                 settings.Protection.MethodEncryption = false;
-                context.Warnings.Add(
+                warnings.Add(
                     $"Method encryption disabled for {label}: it uses kernel32 VirtualProtect and is not safe on this runtime.");
             }
 
             if (settings.Protection.AntiDump)
             {
                 settings.Protection.AntiDump = false;
-                context.Warnings.Add(
+                warnings.Add(
                     $"Anti-dump disabled for {label}: PE wipe and MiniDumpWriteDump patch via kernel32/dbghelp are not safe on this runtime.");
             }
         }
@@ -66,28 +75,28 @@ public static class RuntimeProfileGating
         if (!AllowsAntiTamper(settings.RuntimeProfile) && settings.Protection.AntiTamper.Enabled)
         {
             settings.Protection.AntiTamper.Enabled = false;
-            context.Warnings.Add(
+            warnings.Add(
                 $"Anti-tamper disabled for {label}: runtime integrity checking cannot hash an IL DLL on disk on this runtime.");
         }
 
         if (BlocksAssemblyResolve(settings.RuntimeProfile) && settings.DependencyEmbedding.Enabled)
         {
             settings.DependencyEmbedding.Enabled = false;
-            context.Warnings.Add(
+            warnings.Add(
                 $"Dependency embedding disabled for {label}: AssemblyResolve is not available on this runtime.");
         }
 
         if (!AllowsPeMutation(settings.RuntimeProfile) && settings.Packing.Enabled)
         {
             settings.Packing.Enabled = false;
-            context.Warnings.Add(
+            warnings.Add(
                 $"Native packing disabled for {label}: it emits a framework-dependent host that is not used on this runtime.");
         }
 
         if (!AllowsManagedVm(settings.RuntimeProfile) && settings.Virtualization.Enabled)
         {
             settings.Virtualization.Enabled = false;
-            context.Warnings.Add(
+            warnings.Add(
                 $"Virtualization disabled for {label}: the managed VM uses MethodBase.Invoke and is not supported on this runtime.");
         }
     }

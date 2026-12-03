@@ -1,4 +1,3 @@
-using System.ComponentModel.DataAnnotations;
 using dnlib.DotNet;
 using Microsoft.Extensions.Logging;
 using Obfy.Core.Models;
@@ -51,18 +50,13 @@ public class ClosedSetProcessor : IClosedSetProcessor
         // Same rules as ObfuscationService.ObfuscateAsync: a copy (the caller's object is never mutated), the
         // level applied unless the caller passed Custom (the CLI and UI do, so explicit flags win), then validated.
         // A failure is a result, not an exception.
-        try
+        if (!SettingsPreparer.TryCloneAndValidate(
+                baseSettings, _logger, out var validatedSettings, out var errorMessage, out _))
         {
-            baseSettings = baseSettings.Clone();
-            if (baseSettings.Level != ObfuscationLevel.Custom)
-                baseSettings.ApplyLevel();
-            baseSettings.Validate();
+            return ClosedSetResult.Failed(errorMessage!);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
-        {
-            _logger.LogError("Invalid obfuscation settings ({ExceptionType})", ex.GetType().Name);
-            return ClosedSetResult.Failed($"Invalid settings: {ex.Message}");
-        }
+
+        baseSettings = validatedSettings!;
 
         string? tempDir = null;
         var loaded = new List<LoadedModule>();
@@ -136,10 +130,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 var context = PipelineContext.ForAssembly(item.Module, settings);
                 context.InputPath = item.Input.AssemblyPath;
                 context.OutputPath = relativeOutputs[i];
-                RuntimeProfileGating.Apply(settings, context);
-                // Gating warnings are fixed texts without user data.
-                foreach (var warning in context.Warnings)
-                    _logger.LogWarning("{Warning}", warning);
+                context.Warnings.AddRange(SettingsPreparer.ApplyRuntimeProfileGating(settings, _logger));
 
                 // The cache covers a single assembly or a merge only. One note per run, so on the first module.
                 if (i == 0 && baseSettings.Incremental.Enabled)

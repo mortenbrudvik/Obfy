@@ -548,4 +548,98 @@ public class SourceSymbolRenamerRegressionTests
         ShouldCompile(context);
         context.SymbolMap.Count.ShouldBe(5); // type, field, property, method, parameter
     }
+
+    [Fact]
+    public async Task SourceSymbolRenamer_FullNameExclusionsAndInclusions_TargetExactQualifiedAndNestedTypes()
+    {
+        const string source = """
+            namespace Alpha
+            {
+                public class Service
+                {
+                    public class InnerSecret { public int Run() => 1; }
+                    public int Ping() => 2;
+                }
+            }
+            namespace Beta
+            {
+                public class Service
+                {
+                    public int Ping() => 3;
+                }
+            }
+            """;
+
+        var exclContext = await RenameAsync(source, s => s.Exclusions.Types.Add("Alpha.Service+InnerSecret"));
+        ShouldCompile(exclContext);
+        var exclOutput = SourceOf(exclContext);
+        exclOutput.ShouldContain("InnerSecret");
+        exclOutput.ShouldNotContain("Ping");
+
+        var inclContext = await RenameAsync(source, s => s.Inclusions.Types.Add("Beta.Service"));
+        ShouldCompile(inclContext);
+        inclContext.Warnings.ShouldNotContain(w => w.Contains("Inclusions matched 0"));
+        inclContext.SymbolMap.Keys.ShouldContain(k => k.Contains("Beta.Service"));
+        inclContext.SymbolMap.Keys.ShouldNotContain(k => k.Contains("Alpha.Service"));
+    }
+
+    [Fact]
+    public async Task SourceSymbolRenamer_UnknownObfuscationFeature_EmitsWarning()
+    {
+        const string source = """
+            using System.Reflection;
+
+            [Obfuscation(Feature = "typo-feature", Exclude = true)]
+            public class TaggedService
+            {
+                public int Run() => 42;
+            }
+            """;
+
+        var context = await RenameAsync(source, s => s.SymbolRenaming.PreservePublicApi = true);
+
+        context.Warnings.ShouldContain(w =>
+            w.Contains("Unknown ObfuscationAttribute Feature 'typo-feature'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SourceSymbolRenamer_RenamesUserSymbolsContainingObfy_WhilePreservingInjectedDecryptor()
+    {
+        const string source = """
+            namespace MyApp.Obfy
+            {
+                public class ObfyClient
+                {
+                    private string _obfySecret = "secret payload";
+                    public string GetObfyBanner(string obfyPrefix) => obfyPrefix + ":" + _obfySecret;
+                }
+            }
+            """;
+
+        var settings = Settings(s =>
+        {
+            s.StringEncryption.Enabled = true;
+            s.StringEncryption.MinStringLength = 3;
+        });
+
+        var context = PipelineContext.ForSourceCode(CreateCompilation(source), settings);
+        (await new SourceStringEncryptor(NullLogger<SourceStringEncryptor>.Instance).ObfuscateAsync(context))
+            .Success.ShouldBeTrue();
+        (await new SourceSymbolRenamer(new NameGenerator(), NullLogger<SourceSymbolRenamer>.Instance).ObfuscateAsync(context))
+            .Success.ShouldBeTrue();
+
+        ShouldCompile(context);
+        var output = SourceOf(context);
+        output.ShouldNotContain("ObfyClient");
+        output.ShouldNotContain("_obfySecret");
+        output.ShouldNotContain("GetObfyBanner");
+        output.ShouldNotContain("obfyPrefix");
+        output.ShouldContain("namespace Obfy.Runtime");
+        output.ShouldContain("__ObfyStringDecryptor");
+        output.ShouldContain("Decrypt(");
+
+        var newType = context.SymbolMap["NamedType:MyApp.Obfy.ObfyClient"];
+        var newMethod = context.SymbolMap.First(p => p.Key.StartsWith("Method:MyApp.Obfy.ObfyClient.GetObfyBanner(", StringComparison.Ordinal)).Value;
+        Invoke(context.Compilation!, newType, newMethod, "ok").ShouldBe("ok:secret payload");
+    }
 }

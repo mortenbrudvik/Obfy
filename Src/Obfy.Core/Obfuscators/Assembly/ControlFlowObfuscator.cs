@@ -19,17 +19,17 @@ public class ControlFlowObfuscator : IObfuscator
     private const int OpaquePredicateStackHeadroom = 4;
 
     private readonly ILogger<ControlFlowObfuscator> _logger;
-    private readonly Random _random;
+    private readonly int? _seed;
 
     public ControlFlowObfuscator(ILogger<ControlFlowObfuscator> logger)
-        : this(logger, new Random())
-    {
-    }
-
-    internal ControlFlowObfuscator(ILogger<ControlFlowObfuscator> logger, Random random)
     {
         _logger = logger;
-        _random = random ?? throw new ArgumentNullException(nameof(random));
+    }
+
+    internal ControlFlowObfuscator(ILogger<ControlFlowObfuscator> logger, int seed)
+    {
+        _logger = logger;
+        _seed = seed;
     }
 
     /// <inheritdoc/>
@@ -50,6 +50,7 @@ public class ControlFlowObfuscator : IObfuscator
         var module = context.RequireModule();
         var settings = context.Settings.ControlFlow;
         var stats = new ObfuscationStatistics();
+        var random = _seed.HasValue ? new Random(_seed.Value) : Random.Shared;
 
         _logger.LogDebug("Starting control flow obfuscation with mode {Mode}, intensity {Intensity}",
             settings.Mode, settings.Intensity);
@@ -82,9 +83,9 @@ public class ControlFlowObfuscator : IObfuscator
                     {
                         var obfuscated = settings.Mode switch
                         {
-                            ControlFlowMode.Switch => ApplySwitchFlattening(method, intensity, isHelper, context),
-                            ControlFlowMode.OpaquePredicate => ApplyOpaquePredicates(method, intensity),
-                            ControlFlowMode.Combined => ApplyCombined(method, intensity, isHelper, context),
+                            ControlFlowMode.Switch => ApplySwitchFlattening(method, intensity, isHelper, random),
+                            ControlFlowMode.OpaquePredicate => ApplyOpaquePredicates(method, intensity, random),
+                            ControlFlowMode.Combined => ApplyCombined(method, intensity, isHelper, random),
                             _ => throw new ArgumentOutOfRangeException(
                                 nameof(settings.Mode), settings.Mode, "Unknown ControlFlowMode.")
                         };
@@ -141,22 +142,22 @@ public class ControlFlowObfuscator : IObfuscator
         return true;
     }
 
-    private bool ApplySwitchFlattening(MethodDef method, int intensity, bool isHelper, PipelineContext context)
+    private static bool ApplySwitchFlattening(MethodDef method, int intensity, bool isHelper, Random random)
     {
         if (method.Body.HasExceptionHandlers)
         {
             // Flattening rebuilds the body and would invalidate EH ranges. Opaque predicates
             // still raise the bar for try/catch/using/await methods.
-            return ApplyOpaquePredicates(method, intensity);
+            return ApplyOpaquePredicates(method, intensity, random);
         }
 
         if (method.Body.Instructions.Count < 10)
-            return isHelper && ApplyOpaquePredicates(method, intensity);
+            return isHelper && ApplyOpaquePredicates(method, intensity, random);
 
-        if (_random.Next(100) > intensity)
+        if (random.Next(100) > intensity)
             return false;
 
-        if (ControlFlowFlattener.Flatten(method, _random))
+        if (ControlFlowFlattener.Flatten(method, random))
             return true;
 
         var instructions = method.Body.Instructions;
@@ -166,14 +167,14 @@ public class ControlFlowObfuscator : IObfuscator
             if (instructions[i].OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch
                 or FlowControl.Return or FlowControl.Throw)
             {
-                return isHelper && ApplyOpaquePredicates(method, intensity);
+                return isHelper && ApplyOpaquePredicates(method, intensity, random);
             }
         }
 
-        return FlattenLinearMethod(method);
+        return FlattenLinearMethod(method, random);
     }
 
-    private bool FlattenLinearMethod(MethodDef method)
+    private static bool FlattenLinearMethod(MethodDef method, Random random)
     {
         var body = method.Body;
         var instructions = body.Instructions;
@@ -239,7 +240,7 @@ public class ControlFlowObfuscator : IObfuscator
             int state;
             do
             {
-                state = _random.Next(1, 1_000_000);
+                state = random.Next(1, 1_000_000);
             } while (!used.Add(state));
             states[i] = state;
         }
@@ -296,7 +297,7 @@ public class ControlFlowObfuscator : IObfuscator
         return true;
     }
 
-    private bool ApplyOpaquePredicates(MethodDef method, int intensity)
+    private static bool ApplyOpaquePredicates(MethodDef method, int intensity, Random random)
     {
         var body = method.Body;
         var instructions = body.Instructions;
@@ -322,7 +323,7 @@ public class ControlFlowObfuscator : IObfuscator
             if (IsExceptionHandlerBoundary(body, instructions[i]))
                 continue;
 
-            if (_random.Next(100) < clampedIntensity)
+            if (random.Next(100) < clampedIntensity)
             {
                 positions.Add(i);
             }
@@ -341,7 +342,7 @@ public class ControlFlowObfuscator : IObfuscator
             if (pos >= instructions.Count)
                 continue;
 
-            InsertOpaquePredicate(method, pos);
+            InsertOpaquePredicate(method, pos, random);
             insertCount++;
         }
 
@@ -368,10 +369,10 @@ public class ControlFlowObfuscator : IObfuscator
         instr.OpCode.Code == Code.Jmp ||
         instr.OpCode == OpCodes.Switch;
 
-    private bool ApplyCombined(MethodDef method, int intensity, bool isHelper, PipelineContext context)
+    private static bool ApplyCombined(MethodDef method, int intensity, bool isHelper, Random random)
     {
-        var result1 = ApplySwitchFlattening(method, intensity, isHelper, context);
-        var result2 = ApplyOpaquePredicates(method, isHelper ? intensity : intensity / 2);
+        var result1 = ApplySwitchFlattening(method, intensity, isHelper, random);
+        var result2 = ApplyOpaquePredicates(method, isHelper ? intensity : intensity / 2, random);
         return result1 || result2;
     }
 
@@ -390,7 +391,7 @@ public class ControlFlowObfuscator : IObfuscator
         return false;
     }
 
-    private void InsertOpaquePredicate(MethodDef method, int position)
+    private static void InsertOpaquePredicate(MethodDef method, int position, Random random)
     {
         var instructions = method.Body.Instructions;
         var target = instructions[position];
@@ -432,14 +433,14 @@ public class ControlFlowObfuscator : IObfuscator
 
         var dead = new[]
         {
-            Instruction.CreateLdcI4(_random.Next(1, 1000)),
+            Instruction.CreateLdcI4(random.Next(1, 1000)),
             Instruction.Create(OpCodes.Pop),
             Instruction.Create(OpCodes.Br, target)
         };
 
         // Runtime values so they are not compile-time constants. A decompiler may still see them as opaque.
         var formCount = hasTickCount64 ? 8 : 7;
-        Instruction[] predicate = _random.Next(formCount) switch
+        Instruction[] predicate = random.Next(formCount) switch
         {
             0 =>
             [

@@ -689,6 +689,33 @@ public class ReviewFixesIlObfuscatorTests : IDisposable
         ObfuscationAttributeRules.AllowType(inner, nsIncludedSettings, ObfuscationFeature.Renaming).ShouldBeTrue();
     }
 
+    [Fact]
+    public void ObfuscationAttributeRules_DoesNotHardcodeObfyCoreModels_AndMatchesFullNameInclusions()
+    {
+        var module = CreateTestModule();
+        var modelsType = new TypeDefUser("Obfy.Core.Models", "UserDto", module.CorLibTypes.Object.TypeDefOrRef);
+        var alphaType = new TypeDefUser("Alpha", "Target", module.CorLibTypes.Object.TypeDefOrRef);
+        var betaType = new TypeDefUser("Beta", "Target", module.CorLibTypes.Object.TypeDefOrRef);
+        var inner = new TypeDefUser(UTF8String.Empty, "Inner", module.CorLibTypes.Object.TypeDefOrRef)
+        {
+            Attributes = TypeAttributes.NestedPublic | TypeAttributes.Class
+        };
+        alphaType.NestedTypes.Add(inner);
+        module.Types.Add(modelsType);
+        module.Types.Add(alphaType);
+        module.Types.Add(betaType);
+
+        ObfuscationAttributeRules.AllowType(modelsType, new ObfySettings(), ObfuscationFeature.Renaming).ShouldBeTrue();
+
+        var fullIncl = new InclusionRules { Types = ["Alpha.Target"] };
+        ObfuscationAttributeRules.MatchesInclusions(alphaType, null, fullIncl).ShouldBeTrue();
+        ObfuscationAttributeRules.MatchesInclusions(betaType, null, fullIncl).ShouldBeFalse();
+
+        var nestedIncl = new InclusionRules { Types = ["Alpha.Target+Inner"] };
+        ObfuscationAttributeRules.MatchesInclusions(inner, null, nestedIncl).ShouldBeTrue();
+        ObfuscationAttributeRules.MatchesInclusions(betaType, null, nestedIncl).ShouldBeFalse();
+    }
+
     #endregion
 
     #region SymbolRenaming Tests

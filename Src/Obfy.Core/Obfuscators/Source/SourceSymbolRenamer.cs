@@ -46,7 +46,7 @@ public class SourceSymbolRenamer : IObfuscator
     {
         var compilation = context.RequireCompilation();
         var settings = context.Settings.SymbolRenaming;
-        var scope = new SourceScope(context.Settings);
+        var scope = new SourceScope(context.Settings, context.Warnings);
         var stats = new ObfuscationStatistics();
 
         _logger.LogDebug("Starting source symbol renaming with mode {Mode}", settings.Mode);
@@ -90,9 +90,7 @@ public class SourceSymbolRenamer : IObfuscator
 
                     if (!ShouldRenameDeclaration(node, definition, settings, scope))
                         continue;
-                    if (ObfuscationAttributeRules.IsExcluded(definition, ObfuscationFeature.Renaming))
-                        continue;
-                    if (IsExcludedOnPartialImplementation(definition))
+                    if (IsExcludedOnPartialImplementation(definition, scope.Warnings))
                         continue;
 
                     // A record positional parameter also declares a synthesized property of the same
@@ -300,16 +298,16 @@ public class SourceSymbolRenamer : IObfuscator
         _ => false
     };
 
-    private static bool IsExcludedOnPartialImplementation(ISymbol symbol) => symbol switch
+    private static bool IsExcludedOnPartialImplementation(ISymbol symbol, ICollection<string>? warnings) => symbol switch
     {
-        IMethodSymbol { PartialImplementationPart: { } impl } => ObfuscationAttributeRules.IsExcluded(impl, ObfuscationFeature.Renaming),
-        IPropertySymbol { PartialImplementationPart: { } impl } => ObfuscationAttributeRules.IsExcluded(impl, ObfuscationFeature.Renaming),
+        IMethodSymbol { PartialImplementationPart: { } impl } => ObfuscationAttributeRules.IsExcluded(impl, ObfuscationFeature.Renaming, warnings),
+        IPropertySymbol { PartialImplementationPart: { } impl } => ObfuscationAttributeRules.IsExcluded(impl, ObfuscationFeature.Renaming, warnings),
         IParameterSymbol { ContainingSymbol: IMethodSymbol { PartialImplementationPart: { } impl } } param
             when param.Ordinal >= 0 && param.Ordinal < impl.Parameters.Length
-            => ObfuscationAttributeRules.IsExcluded(impl.Parameters[param.Ordinal], ObfuscationFeature.Renaming),
+            => ObfuscationAttributeRules.IsExcluded(impl.Parameters[param.Ordinal], ObfuscationFeature.Renaming, warnings),
         IParameterSymbol { ContainingSymbol: IPropertySymbol { PartialImplementationPart: { } impl } } param
             when param.Ordinal >= 0 && param.Ordinal < impl.Parameters.Length
-            => ObfuscationAttributeRules.IsExcluded(impl.Parameters[param.Ordinal], ObfuscationFeature.Renaming),
+            => ObfuscationAttributeRules.IsExcluded(impl.Parameters[param.Ordinal], ObfuscationFeature.Renaming, warnings),
         _ => false
     };
 
@@ -402,10 +400,7 @@ public class SourceSymbolRenamer : IObfuscator
         if (!settings.RenameProperties)
             return false;
 
-        if (!IsRenamable(property, settings, scope, allowImplicitlyDeclared: true))
-            return false;
-
-        return !ObfuscationAttributeRules.IsExcluded(property, ObfuscationFeature.Renaming);
+        return IsRenamable(property, settings, scope, allowImplicitlyDeclared: true);
     }
 
     private static bool IsRenamable(
@@ -421,11 +416,8 @@ public class SourceSymbolRenamer : IObfuscator
             return false;
 
         // Leave Obfy's own injected runtime helpers and their members untouched.
-        if (symbol.Name.Contains("Obfy", StringComparison.Ordinal) ||
-            symbol.ContainingType?.Name.Contains("Obfy", StringComparison.Ordinal) == true)
-        {
+        if (IsInjectedObfyHelper(symbol))
             return false;
-        }
 
         // Only ordinary methods are renamable directly; constructors follow their type, and operators
         // and accessors must keep their compiler-mandated names.
@@ -445,6 +437,11 @@ public class SourceSymbolRenamer : IObfuscator
 
         // Keep parameter names on methods/indexers that override or implement a base/interface/virtual contract.
         if (symbol is IParameterSymbol parameter && HasContractKeptContainingMember(parameter))
+            return false;
+
+        // Check ObfuscationAttribute exclusions (and record unknown-feature warnings) before public API
+        // filtering so invalid Feature names are always surfaced.
+        if (scope.IsExcludedByAttribute(symbol, ObfuscationFeature.Renaming))
             return false;
 
         // Preserve the externally visible API surface if requested.
@@ -472,6 +469,25 @@ public class SourceSymbolRenamer : IObfuscator
         }
 
         return true;
+    }
+
+    private static bool IsInjectedObfyHelper(ISymbol symbol)
+    {
+        var ns = symbol.ContainingNamespace is { IsGlobalNamespace: false } containingNs
+            ? containingNs.ToDisplayString()
+            : null;
+        if (ns == "Obfy.Runtime" || (ns != null && ns.StartsWith("Obfy.Runtime.", StringComparison.Ordinal)))
+            return true;
+
+        for (var type = symbol as INamedTypeSymbol ?? symbol.ContainingType;
+             type != null;
+             type = type.ContainingType)
+        {
+            if (type.Name.StartsWith("__Obfy", StringComparison.Ordinal))
+                return true;
+        }
+
+        return symbol.Name.StartsWith("__Obfy", StringComparison.Ordinal);
     }
 
     private static bool HasContractKeptContainingMember(IParameterSymbol parameter) => parameter.ContainingSymbol switch

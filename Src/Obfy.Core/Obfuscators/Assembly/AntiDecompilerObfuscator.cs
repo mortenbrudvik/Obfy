@@ -18,7 +18,6 @@ public class AntiDecompilerObfuscator : IObfuscator
     public const string DotfuscatorAttributeName = ObfuscatorHelpers.PinnedAttributeNames.Dotfuscator;
 
     private readonly ILogger<AntiDecompilerObfuscator> _logger;
-    private readonly Random _random = new();
 
     // Characters that look similar or are hard to read (for junk names)
     private static readonly char[] _confusingChars =
@@ -359,8 +358,8 @@ public class AntiDecompilerObfuscator : IObfuscator
         var instructions = body.Instructions;
 
         // Some confusing but valid initialization
-        instructions.Add(Instruction.Create(OpCodes.Ldc_I4, _random.Next(1000, 9999)));
-        instructions.Add(Instruction.Create(OpCodes.Ldc_I4, _random.Next(100, 999)));
+        instructions.Add(Instruction.Create(OpCodes.Ldc_I4, Random.Shared.Next(1000, 9999)));
+        instructions.Add(Instruction.Create(OpCodes.Ldc_I4, Random.Shared.Next(100, 999)));
         instructions.Add(Instruction.Create(OpCodes.Xor));
         instructions.Add(Instruction.Create(OpCodes.Stloc_0));
 
@@ -380,16 +379,16 @@ public class AntiDecompilerObfuscator : IObfuscator
     /// <summary>
     /// Generates a confusing name using zero-width and similar-looking characters.
     /// </summary>
-    private string GenerateConfusingName(int seed)
+    private static string GenerateConfusingName(int seed)
     {
-        var length = _random.Next(6, 12);
+        var length = Random.Shared.Next(6, 12);
         var chars = new char[length];
 
         // First character must be a valid identifier start
         chars[0] = '_';
 
         // Use seed to add some variation
-        var localRandom = new Random(seed + _random.Next());
+        var localRandom = new Random(unchecked(seed + Random.Shared.Next()));
 
         for (var i = 1; i < length; i++)
         {

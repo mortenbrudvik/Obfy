@@ -97,7 +97,7 @@ public static class ObfuscationAttributeRules
         {
             if (inclusions.Namespaces.Any(n => ObfuscatorHelpers.MatchesPattern(current.Namespace, n)))
                 return true;
-            if (inclusions.Types.Any(t => ObfuscatorHelpers.MatchesPattern(current.Name, t)))
+            if (inclusions.Types.Any(t => ObfuscatorHelpers.MatchesTypePattern(current, t)))
                 return true;
         }
 
@@ -134,8 +134,6 @@ public static class ObfuscationAttributeRules
         {
             if (ObfuscatorHelpers.IsRuntimeHelper(current) && feature != ObfuscationFeature.ControlFlow)
                 return false;
-            if (current.Namespace == "Obfy.Core.Models")
-                return false;
             if (ObfuscatorHelpers.IsExcluded(current, settings.Exclusions))
                 return false;
         }
@@ -164,15 +162,15 @@ public static class ObfuscationAttributeRules
             "Inclusions matched 0 types/methods; nothing was obfuscated. Check namespaces/types/methods patterns.");
     }
 
-    public static bool IsExcluded(ISymbol symbol, ObfuscationFeature feature)
+    public static bool IsExcluded(ISymbol symbol, ObfuscationFeature feature, ICollection<string>? warnings = null)
     {
-        if (TryGetSymbolDirective(symbol, feature, out var exclude))
+        if (TryGetSymbolDirective(symbol, feature, out var exclude, warnings))
             return exclude;
 
         var parent = symbol is INamedTypeSymbol named ? named.ContainingType : symbol.ContainingType;
         if (parent == null)
             return false;
-        if (!IsExcluded(parent, feature))
+        if (!IsExcluded(parent, feature, warnings))
             return false;
         return ReadSymbolApplyToMembers(parent, feature);
     }
@@ -289,13 +287,16 @@ public static class ObfuscationAttributeRules
                .Replace("-", "", StringComparison.Ordinal)
                .ToLowerInvariant();
 
+    private static bool ShouldWarnUnknownFeature(string featureName, ICollection<string>? warnings) =>
+        warnings != null && !IsAllFeature(featureName) && !IsKnownFeature(featureName);
+
     private static void NoteUnknownFeature(string featureName, string target, ICollection<string>? warnings)
     {
-        if (warnings == null || IsAllFeature(featureName) || IsKnownFeature(featureName))
+        if (!ShouldWarnUnknownFeature(featureName, warnings))
             return;
         var msg =
             $"Unknown ObfuscationAttribute Feature '{featureName}' on {target}; supported: all, renaming, controlflow, strings, constants, virtualization.";
-        if (!warnings.Contains(msg))
+        if (!warnings!.Contains(msg))
             warnings.Add(msg);
     }
 
@@ -306,13 +307,18 @@ public static class ObfuscationAttributeRules
         _ => provider.GetType().Name
     };
 
-    private static bool TryGetSymbolDirective(ISymbol symbol, ObfuscationFeature feature, out bool exclude)
+    private static bool TryGetSymbolDirective(ISymbol symbol, ObfuscationFeature feature, out bool exclude, ICollection<string>? warnings)
     {
         exclude = false;
+        var attributes = symbol.GetAttributes();
+        if (attributes.IsEmpty)
+            return false;
+
         bool? exact = null;
         bool? all = null;
         var found = false;
-        foreach (var attr in symbol.GetAttributes())
+        string? target = null;
+        foreach (var attr in attributes)
         {
             if (!IsObfuscationAttributeClass(attr.AttributeClass))
                 continue;
@@ -321,11 +327,14 @@ public static class ObfuscationAttributeRules
             var value = true;
             foreach (var named in attr.NamedArguments)
             {
-                if (named.Key == "Feature" && named.Value.Value is string s)
+                if (named.Key == "Feature" && named.Value.Value is string s && !string.IsNullOrWhiteSpace(s))
                     featureName = s;
                 else if (named.Key == "Exclude" && named.Value.Value is bool b)
                     value = b;
             }
+
+            if (ShouldWarnUnknownFeature(featureName, warnings))
+                NoteUnknownFeature(featureName, target ??= symbol.ToDisplayString(), warnings);
 
             if (IsAllFeature(featureName))
                 all = value;

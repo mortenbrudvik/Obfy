@@ -126,7 +126,7 @@ public static class RuntimeInjection
         return false;
     }
 
-    private static bool IsRuntimeHelperFamily(TypeDef type)
+    internal static bool IsRuntimeHelperFamily(TypeDef type)
     {
         for (var current = type; current is not null; current = current.DeclaringType)
         {

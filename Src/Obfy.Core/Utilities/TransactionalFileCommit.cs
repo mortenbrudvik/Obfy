@@ -19,6 +19,9 @@ internal static class TransactionalFileCommit
         public IReadOnlyList<string> RestoreErrors { get; }
     }
 
+    private static readonly StringComparer PathComparer =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     public static void Commit(
         IReadOnlyList<(string Source, string Destination)> files,
         Action<Exception>? onRestoreError = null,
@@ -26,6 +29,7 @@ internal static class TransactionalFileCommit
         CancellationToken cancellationToken = default)
     {
         var stashes = new List<(string Dest, string Backup)>(files.Count);
+        var touched = new HashSet<string>(PathComparer);
         var placed = new List<string>(files.Count);
 
         try
@@ -33,7 +37,7 @@ internal static class TransactionalFileCommit
             foreach (var (source, destination) in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                PlaceFile(source, destination, stashes, placed);
+                PlaceFile(source, destination, stashes, touched, placed);
             }
         }
         catch (OperationCanceledException)
@@ -62,6 +66,7 @@ internal static class TransactionalFileCommit
         string source,
         string destination,
         List<(string Dest, string Backup)> stashes,
+        HashSet<string> touched,
         List<string> placed)
     {
         var fullDest = Path.GetFullPath(destination);
@@ -69,8 +74,9 @@ internal static class TransactionalFileCommit
         if (!string.IsNullOrEmpty(destDir))
             Directory.CreateDirectory(destDir);
 
+        var firstTouch = touched.Add(fullDest);
         var destExisted = File.Exists(fullDest);
-        if (destExisted)
+        if (firstTouch && destExisted)
         {
             var backup = Path.Combine(
                 destDir,
@@ -135,17 +141,31 @@ internal static class TransactionalFileCommit
         Action<Exception>? onBackupDeleteError)
     {
         var errors = new List<string>();
-        var placedSet = new HashSet<string>(placed, OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var placedSet = new HashSet<string>(placed, PathComparer);
+        var stashedDests = new HashSet<string>(stashes.Select(static s => s.Dest), PathComparer);
+        var deletedNew = new HashSet<string>(PathComparer);
 
-        foreach (var path in placed)
+        for (var i = placed.Count - 1; i >= 0; i--)
         {
-            if (stashes.Exists(s => string.Equals(s.Dest, path, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)))
+            var path = placed[i];
+            if (stashedDests.Contains(path) || !deletedNew.Add(path))
                 continue;
-            DeleteFile(path, onBackupDeleteError);
+
+            try
+            {
+                if (File.Exists(path))
+                    File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                onRestoreError?.Invoke(ex);
+                errors.Add($"{path}: {ex.Message}");
+            }
         }
 
-        foreach (var (dest, backup) in stashes)
+        for (var i = stashes.Count - 1; i >= 0; i--)
         {
+            var (dest, backup) = stashes[i];
             if (!placedSet.Contains(dest))
             {
                 DeleteFile(backup, onBackupDeleteError);

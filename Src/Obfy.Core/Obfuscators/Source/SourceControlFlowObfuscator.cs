@@ -44,7 +44,7 @@ public class SourceControlFlowObfuscator : IObfuscator
         try
         {
             var newTrees = new List<SyntaxTree>();
-            var scope = new SourceScope(context.Settings);
+            var scope = new SourceScope(context.Settings, context.Warnings);
             scope.WarnIfInclusionsMatchedNothing(compilation, context.Warnings);
 
             foreach (var tree in compilation.SyntaxTrees)
@@ -106,7 +106,7 @@ public class SourceControlFlowObfuscator : IObfuscator
                 return base.VisitMethodDeclaration(node);
 
             var symbol = _model.GetDeclaredSymbol(node);
-            if (symbol != null && ObfuscationAttributeRules.IsExcluded(symbol, ObfuscationFeature.ControlFlow))
+            if (symbol != null && _scope.IsExcludedByAttribute(symbol, ObfuscationFeature.ControlFlow))
                 return base.VisitMethodDeclaration(node);
 
             if (!_scope.Allows(symbol))

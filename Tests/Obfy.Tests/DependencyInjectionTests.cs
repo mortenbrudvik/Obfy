@@ -106,4 +106,53 @@ public class DependencyInjectionTests
         first.Resolve<IClosedSetProcessor>()
             .ShouldNotBeSameAs(second.Resolve<IClosedSetProcessor>());
     }
+
+    [Fact]
+    public void Module_RunScopeFactory_CreatesFreshPerRunScopes()
+    {
+        using var container = BuildContainer();
+        var factory = container.Resolve<IObfuscationRunScopeFactory>();
+
+        using var first = factory.CreateScope();
+        using var second = factory.CreateScope();
+
+        first.ShouldNotBeSameAs(second);
+        first.Pipeline.ShouldNotBeSameAs(second.Pipeline);
+        first.ClosedSetProcessor.ShouldNotBeSameAs(second.ClosedSetProcessor);
+    }
+
+    [Fact]
+    public async Task Module_ObfuscationService_ResetsNamingStateBetweenRuns_NotCaptive()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"obfy-di-scope-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var inputA = Obfy.Tests.CoreServices.CoreServicesTestSupport.CompileLibrary(
+                dir, "FirstLib", "public class Alpha { internal static int Hidden() => 1; }");
+            var inputB = Obfy.Tests.CoreServices.CoreServicesTestSupport.CompileLibrary(
+                dir, "SecondLib", "public class Beta { internal static int Hidden() => 2; }");
+            var outA = Path.Combine(dir, "FirstLib.obf.dll");
+            var outB = Path.Combine(dir, "SecondLib.obf.dll");
+
+            var settings = Obfy.Tests.CoreServices.CoreServicesTestSupport.AllOff();
+            settings.SymbolRenaming.Enabled = true;
+            settings.SymbolRenaming.PreservePublicApi = false;
+            settings.SymbolRenaming.Mode = Obfy.Core.Models.NamingMode.Sequential;
+
+            using var container = BuildContainer();
+            var service = container.Resolve<IObfuscationService>();
+
+            var resA = await service.ObfuscateAsync(inputA, outA, settings);
+            var resB = await service.ObfuscateAsync(inputB, outB, settings);
+
+            resA.Success.ShouldBeTrue(resA.ErrorMessage);
+            resB.Success.ShouldBeTrue(resB.ErrorMessage);
+            resA.SymbolMap["Type:Alpha"].ShouldBe(resB.SymbolMap["Type:Beta"]);
+        }
+        finally
+        {
+            Obfy.Tests.CoreServices.CoreServicesTestSupport.DeleteQuietly(dir);
+        }
+    }
 }

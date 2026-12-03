@@ -1,6 +1,8 @@
+using Autofac;
 using Microsoft.Extensions.Logging;
 using Moq;
 using Obfy.Core.Models;
+using Obfy.Core.Services;
 using Obfy.Core.Services.Reporting;
 using Shouldly;
 
@@ -457,6 +459,230 @@ public class ReportServiceTests : IDisposable
     {
         _reportService.GetFileExtension(ReportFormat.Html).ShouldBe(".html");
         _reportService.GetFileExtension(ReportFormat.Json).ShouldBe(".json");
+    }
+
+    #endregion
+
+    #region M5 Accuracy Tests
+
+    [Theory]
+    [InlineData(true, false, false, true)]
+    [InlineData(false, true, false, true)]
+    [InlineData(false, false, true, true)]
+    [InlineData(false, false, false, false)]
+    public void BuildReport_MetadataRemovalEnabled_ReflectsAnyMetadataOption(
+        bool removeDebug, bool removeAttributes, bool stripDocs, bool expectedEnabled)
+    {
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            Metadata =
+            {
+                RemoveDebugInfo = removeDebug,
+                RemoveAttributes = removeAttributes,
+                StripDocumentation = stripDocs
+            }
+        };
+
+        var report = _reportService.BuildReport(CreateSuccessfulResult(), settings);
+
+        report.SettingsUsed.MetadataRemovalEnabled.ShouldBe(expectedEnabled);
+    }
+
+    [Fact]
+    public void BuildReport_SymbolSummary_PopulatesEventsAndNamespaces_AndReconcilesTotal()
+    {
+        var symbolMap = new Dictionary<string, string>
+        {
+            ["Type:App.First"] = "a",
+            ["NamedType:App.Second"] = "b",
+            ["Method:App.First.Run"] = "c",
+            ["Field:App.First._f"] = "d",
+            ["Property:App.First.P"] = "e",
+            ["Parameter:App.First.Run.x"] = "f",
+            ["Event:App.First.Changed"] = "g",
+            ["Namespace:App"] = "h"
+        };
+
+        var result = ObfuscationResult.Successful(new ObfuscationStatistics(), symbolMap: symbolMap);
+        var report = _reportService.BuildReport(result, new ObfySettings());
+
+        report.SymbolSummary.TypesRenamed.ShouldBe(2);
+        report.SymbolSummary.MethodsRenamed.ShouldBe(1);
+        report.SymbolSummary.FieldsRenamed.ShouldBe(1);
+        report.SymbolSummary.PropertiesRenamed.ShouldBe(1);
+        report.SymbolSummary.ParametersRenamed.ShouldBe(1);
+        report.SymbolSummary.EventsRenamed.ShouldBe(1);
+        report.SymbolSummary.NamespacesRenamed.ShouldBe(1);
+        report.SymbolSummary.TotalSymbolsRenamed.ShouldBe(8);
+
+        var sum = report.SymbolSummary.TypesRenamed
+                  + report.SymbolSummary.MethodsRenamed
+                  + report.SymbolSummary.FieldsRenamed
+                  + report.SymbolSummary.PropertiesRenamed
+                  + report.SymbolSummary.ParametersRenamed
+                  + report.SymbolSummary.EventsRenamed
+                  + report.SymbolSummary.NamespacesRenamed;
+        sum.ShouldBe(report.SymbolSummary.TotalSymbolsRenamed);
+    }
+
+    [Fact]
+    public async Task HtmlGenerator_IncludesEventsNamespacesMethodsEncryptedAndAssembliesEmbedded()
+    {
+        var report = new ObfuscationReport
+        {
+            Statistics = new ObfuscationStatistics
+            {
+                EventsRenamed = 3,
+                NamespacesRenamed = 4,
+                MethodsEncrypted = 5,
+                AssembliesEmbedded = 2
+            },
+            SymbolSummary = new SymbolMapSummary
+            {
+                TotalSymbolsRenamed = 7,
+                EventsRenamed = 3,
+                NamespacesRenamed = 4
+            }
+        };
+
+        var html = await _htmlGenerator.GenerateToStringAsync(report);
+
+        html.ShouldContain("Events Renamed");
+        html.ShouldContain("Namespaces Renamed");
+        html.ShouldContain("Methods Encrypted");
+        html.ShouldContain("Assemblies Embedded");
+        html.ShouldContain("<td>Events</td><td>3</td>");
+        html.ShouldContain("<td>Namespaces</td><td>4</td>");
+    }
+
+    [Fact]
+    public void BuildReport_SourceRun_SkipsAssemblyOnlyUnusedSettingWarnings()
+    {
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            StringEncryption = { Enabled = true },
+            ControlFlow = { Enabled = true },
+            SymbolRenaming = { Enabled = true },
+            ConstantEncryption = { Enabled = true },
+            ResourceEncryption = { Enabled = true },
+            Protection = { MethodEncryption = true, ReferenceProxy = true },
+            DependencyEmbedding = { Enabled = true },
+            Virtualization = { Enabled = true }
+        };
+
+        var csResult = ObfuscationResult.Successful(
+            new ObfuscationStatistics(),
+            inputPath: Path.Combine(_tempDirectory, "Program.cs"),
+            outputPath: Path.Combine(_tempDirectory, "Program.obfuscated.cs"));
+
+        var report = _reportService.BuildReport(csResult, settings);
+
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "ConstantEncryption");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "ResourceEncryption");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "MethodEncryption");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "DependencyEmbedding");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "Virtualization");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "ReferenceProxy");
+
+        report.Warnings.ShouldContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "StringEncryption");
+        report.Warnings.ShouldContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "ControlFlow");
+        report.Warnings.ShouldContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "SymbolRenaming");
+    }
+
+    [Fact]
+    public void BuildReport_DirectoryAndMultiFileSourceRuns_SumCsFileSizes()
+    {
+        var srcDir = Path.Combine(_tempDirectory, "src");
+        var subDir = Path.Combine(srcDir, "Nested");
+        var outDir = Path.Combine(_tempDirectory, "out");
+        Directory.CreateDirectory(subDir);
+        Directory.CreateDirectory(outDir);
+
+        var file1 = Path.Combine(srcDir, "A.cs");
+        var file2 = Path.Combine(subDir, "B.cs");
+        var out1 = Path.Combine(outDir, "A.cs");
+        var out2 = Path.Combine(outDir, "B.cs");
+        File.WriteAllText(file1, new string('a', 120));
+        File.WriteAllText(file2, new string('b', 80));
+        File.WriteAllText(Path.Combine(srcDir, "ignored.txt"), new string('x', 500));
+        File.WriteAllText(out1, new string('c', 150));
+        File.WriteAllText(out2, new string('d', 100));
+
+        // Directory input & directory output
+        var dirResult = ObfuscationResult.Successful(
+            new ObfuscationStatistics { StringsEncrypted = 1 },
+            inputPath: srcDir,
+            outputPath: outDir);
+        var dirReport = _reportService.BuildReport(dirResult, new ObfySettings());
+
+        dirReport.FileInfo.InputSizeBytes.ShouldBe(200);
+        dirReport.FileInfo.OutputSizeBytes.ShouldBe(250);
+        dirReport.FileInfo.SizeChangePercent.ShouldBe(25.0);
+
+        // Multi-file ObfuscateSourcesAsync-style result carrying InputPaths + output directory
+        var multiResult = ObfuscationResult.Successful(
+            new ObfuscationStatistics { StringsEncrypted = 1 },
+            inputPath: file1,
+            outputPath: outDir,
+            inputPaths: [file1, file2]);
+        var multiReport = _reportService.BuildReport(multiResult, new ObfySettings());
+
+        multiReport.FileInfo.InputSizeBytes.ShouldBe(200);
+        multiReport.FileInfo.OutputSizeBytes.ShouldBe(250);
+        multiReport.FileInfo.SizeChangePercent.ShouldBe(25.0);
+    }
+
+    [Fact]
+    public async Task BuildReport_EndToEndObfuscateSourcesAsync_ReportsAccurateInputOutputSizesAndNoAssemblyOnlyWarnings()
+    {
+        var srcDir = Path.Combine(_tempDirectory, "e2e-src");
+        var outDir = Path.Combine(_tempDirectory, "e2e-out");
+        Directory.CreateDirectory(srcDir);
+
+        var fileA = Path.Combine(srcDir, "A.cs");
+        var fileB = Path.Combine(srcDir, "B.cs");
+        await File.WriteAllTextAsync(fileA, "public class A { public string Greeting() => \"hello world\"; }");
+        await File.WriteAllTextAsync(fileB, "public class B { public int Add(int x, int y) { var z = x + y; z += 1; z += 2; return z; } }");
+
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            StringEncryption = { Enabled = true, MinStringLength = 3 },
+            ControlFlow = { Enabled = true, Mode = ControlFlowMode.Switch, Intensity = 100 },
+            SymbolRenaming = { Enabled = true, PreservePublicApi = false, Mode = NamingMode.Sequential },
+            ConstantEncryption = { Enabled = true },
+            ResourceEncryption = { Enabled = true },
+            Protection = { MethodEncryption = true, ReferenceProxy = true },
+            DependencyEmbedding = { Enabled = true },
+            Virtualization = { Enabled = true }
+        };
+
+        using var container = Obfy.Tests.CoreServices.CoreServicesTestSupport.BuildContainer();
+        var service = container.Resolve<IObfuscationService>();
+        var reports = container.Resolve<IReportService>();
+
+        var result = await service.ObfuscateSourcesAsync([fileA, fileB], outDir, settings);
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+
+        var report = reports.BuildReport(result, settings);
+
+        var expectedInputBytes = new FileInfo(fileA).Length + new FileInfo(fileB).Length;
+        var expectedOutputBytes = Directory.EnumerateFiles(outDir, "*.cs", SearchOption.AllDirectories)
+            .Sum(f => new FileInfo(f).Length);
+
+        report.FileInfo.InputSizeBytes.ShouldBe(expectedInputBytes);
+        report.FileInfo.OutputSizeBytes.ShouldBe(expectedOutputBytes);
+        report.FileInfo.OutputSizeBytes.ShouldBeGreaterThan(0);
+        report.FileInfo.SizeChangePercent.ShouldNotBe(-100);
+
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "ConstantEncryption");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "ResourceEncryption");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "MethodEncryption");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "DependencyEmbedding");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "Virtualization");
+        report.Warnings.ShouldNotContain(w => w.Category == WarningCategory.UnusedSetting && w.RelatedItem == "ReferenceProxy");
     }
 
     #endregion

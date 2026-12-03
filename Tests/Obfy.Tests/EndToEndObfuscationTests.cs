@@ -2997,7 +2997,7 @@ public class EndToEndObfuscationTests
                 Level = ObfuscationLevel.Custom,
                 ControlFlow = { Enabled = true, Mode = ControlFlowMode.Switch, Intensity = 100 }
             });
-            (await new ControlFlowObfuscator(new Mock<ILogger<ControlFlowObfuscator>>().Object, new Random(22))
+            (await new ControlFlowObfuscator(new Mock<ILogger<ControlFlowObfuscator>>().Object, 22)
                 .ObfuscateAsync(context)).Success.ShouldBeTrue();
 
             var method = chosen.Types.Single(t => t.Name == "Lib").Methods.Single(m => m.Name == "Get");

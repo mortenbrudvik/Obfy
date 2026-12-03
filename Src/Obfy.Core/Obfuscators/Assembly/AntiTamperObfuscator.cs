@@ -143,12 +143,568 @@ public class AntiTamperObfuscator : IObfuscator
         var findOffset = CreateFindHashOffsetMethod(module);
         typeDef.Methods.Add(findOffset);
 
-        var verifyMethod = CreateVerifyMethod(module, verifiedField, findOffset);
+        var readUInt16 = CreateReadUInt16Method(module);
+        typeDef.Methods.Add(readUInt16);
+
+        var readUInt32 = CreateReadUInt32Method(module);
+        typeDef.Methods.Add(readUInt32);
+
+        var tryRvaToOffset = CreateTryRvaToOffsetMethod(module, readUInt32);
+        typeDef.Methods.Add(tryRvaToOffset);
+
+        var resolveStrongNameRange = CreateResolveStrongNameRangeMethod(module, readUInt16, readUInt32, tryRvaToOffset);
+        typeDef.Methods.Add(resolveStrongNameRange);
+
+        var verifyMethod = CreateVerifyMethod(module, verifiedField, findOffset, resolveStrongNameRange);
         typeDef.Methods.Add(verifyMethod);
 
         module.Types.Add(typeDef);
 
         return typeDef;
+    }
+
+    private static MethodDef CreateReadUInt16Method(ModuleDef module)
+    {
+        var method = new MethodDefUser(
+            "ReadUInt16",
+            MethodSig.CreateStatic(module.CorLibTypes.Int32, new SZArraySig(module.CorLibTypes.Byte), module.CorLibTypes.Int32),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateReadUInt32Method(ModuleDef module)
+    {
+        var method = new MethodDefUser(
+            "ReadUInt32",
+            MethodSig.CreateStatic(module.CorLibTypes.Int64, new SZArraySig(module.CorLibTypes.Byte), module.CorLibTypes.Int32),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+
+        for (var byteIdx = 1; byteIdx < 4; byteIdx++)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.CreateLdcI4(byteIdx));
+            body.Instructions.Add(Instruction.Create(OpCodes.Add));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+            body.Instructions.Add(Instruction.CreateLdcI4(byteIdx * 8));
+            body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+            body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        }
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateTryRvaToOffsetMethod(ModuleDef module, MethodDef readUInt32)
+    {
+        var method = new MethodDefUser(
+            "TryRvaToOffset",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Int32,
+                new SZArraySig(module.CorLibTypes.Byte),
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int64,
+                module.CorLibTypes.Int64),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var iLocal = new Local(module.CorLibTypes.Int32);
+        var recLongLocal = new Local(module.CorLibTypes.Int64);
+        var recLocal = new Local(module.CorLibTypes.Int32);
+        var vaLocal = new Local(module.CorLibTypes.Int64);
+        var rawSizeLocal = new Local(module.CorLibTypes.Int64);
+        var rawPtrLocal = new Local(module.CorLibTypes.Int64);
+        var withinLocal = new Local(module.CorLibTypes.Int64);
+        var fileOffLocal = new Local(module.CorLibTypes.Int64);
+        foreach (var local in new[] { iLocal, recLongLocal, recLocal, vaLocal, rawSizeLocal, rawPtrLocal, withinLocal, fileOffLocal })
+            body.Variables.Add(local);
+
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var loopBody = Instruction.Create(OpCodes.Ldarg_1);
+        var nextIter = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var failRet = Instruction.Create(OpCodes.Ldc_I4_M1);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        // recLong = (long)sectionStart + (long)i * 40L
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, recLongLocal));
+
+        // if (recLong < 0L || recLong > (long)pe.Length - 40L) return -1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, recLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, failRet));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, recLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, failRet));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, recLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, recLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, recLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(12));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, vaLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, recLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(16));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, rawSizeLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, recLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(20));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, rawPtrLocal));
+
+        // if (rva < va) continue;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, nextIter));
+
+        // within = rva - va; if (within >= rawSize) continue;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, withinLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, withinLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, rawSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, nextIter));
+
+        // if (within + dataSize > rawSize) return -1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, withinLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_S, method.Parameters[4]));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, rawSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, failRet));
+
+        // fileOff = rawPtr + within; if (fileOff + dataSize > (long)pe.Length) return -1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, rawPtrLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, withinLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, fileOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fileOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_S, method.Parameters[4]));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, failRet));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fileOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(nextIter);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+
+        body.Instructions.Add(failRet);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateResolveStrongNameRangeMethod(
+        ModuleDef module,
+        MethodDef readUInt16,
+        MethodDef readUInt32,
+        MethodDef tryRvaToOffset)
+    {
+        var method = new MethodDefUser(
+            "ResolveStrongNameRange",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Int32,
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Int32)),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var lfanewLocal = new Local(module.CorLibTypes.Int64);
+        var peOffLocal = new Local(module.CorLibTypes.Int32);
+        var numSectionsLocal = new Local(module.CorLibTypes.Int32);
+        var sizeOfOptionalLocal = new Local(module.CorLibTypes.Int32);
+        var optLocal = new Local(module.CorLibTypes.Int32);
+        var sectionStartLocal = new Local(module.CorLibTypes.Int64);
+        var peMagicLocal = new Local(module.CorLibTypes.Int32);
+        var ddOffsetLocal = new Local(module.CorLibTypes.Int32);
+        var comRvaLocal = new Local(module.CorLibTypes.Int64);
+        var comSizeLocal = new Local(module.CorLibTypes.Int64);
+        var comOffLocal = new Local(module.CorLibTypes.Int32);
+        var snRvaLocal = new Local(module.CorLibTypes.Int64);
+        var snSizeLocal = new Local(module.CorLibTypes.Int64);
+        var snOffLocal = new Local(module.CorLibTypes.Int32);
+        foreach (var local in new[]
+                 {
+                     lfanewLocal, peOffLocal, numSectionsLocal, sizeOfOptionalLocal,
+                     optLocal, sectionStartLocal, peMagicLocal, ddOffsetLocal,
+                     comRvaLocal, comSizeLocal, comOffLocal, snRvaLocal, snSizeLocal, snOffLocal
+                 })
+        {
+            body.Variables.Add(local);
+        }
+
+        var retNoClr = Instruction.Create(OpCodes.Ldc_I4_1);
+        var retFail = Instruction.Create(OpCodes.Ldc_I4_M1);
+        var retOkZero = Instruction.Create(OpCodes.Ldc_I4_0);
+        var isPe32Plus = Instruction.Create(OpCodes.Ldloc, optLocal);
+        var haveDdOffset = Instruction.Create(OpCodes.Ldloc, ddOffsetLocal);
+        var checkSnSign = Instruction.Create(OpCodes.Ldloc, snRvaLocal);
+
+        // snOut[0] = 0; snOut[1] = 0;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+
+        // if (pe.Length < 0x40 || pe[0] != 'M' || pe[1] != 'Z') return 1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retNoClr));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x4D));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retNoClr));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x5A));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retNoClr));
+
+        // lfanew = ReadUInt32(pe, 0x3C);
+        // if (lfanew < 0x40 || lfanew > (long)pe.Length - 26L) return -1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x3C));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lfanewLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(26));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retFail));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, peOffLocal));
+
+        // Validate "PE\0\0"
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x50));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retFail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x45));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retFail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, retFail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, retFail));
+
+        // numSections = ReadUInt16(pe, peOff + 6);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(6));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt16));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, numSectionsLocal));
+
+        // sizeOfOptional = ReadUInt16(pe, peOff + 20);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(20));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt16));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, sizeOfOptionalLocal));
+
+        // opt = peOff + 24; sectionStart = (long)opt + (long)sizeOfOptional;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(24));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, optLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, optLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sizeOfOptionalLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, sectionStartLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sectionStartLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retFail));
+
+        // peMagic = ReadUInt16(pe, opt);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, optLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt16));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, peMagicLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peMagicLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x20B));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, isPe32Plus));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peMagicLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x10B));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retFail));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, optLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(96));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, haveDdOffset));
+
+        body.Instructions.Add(isPe32Plus);
+        body.Instructions.Add(Instruction.CreateLdcI4(112));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, ddOffsetLocal));
+
+        // if ((ddOffset - opt) + 15 * 8 > sizeOfOptional) return 1;
+        body.Instructions.Add(haveDdOffset);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, optLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.CreateLdcI4(15 * 8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sizeOfOptionalLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retNoClr));
+
+        // if ((long)ddOffset > (long)pe.Length - 15 * 8L) return -1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(15 * 8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retFail));
+
+        // if (ReadUInt32(pe, ddOffset - 4) <= 14L) return 1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.CreateLdcI4(14));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, retNoClr));
+
+        // comRva = ReadUInt32(pe, ddOffset + 14 * 8);
+        // comSize = ReadUInt32(pe, ddOffset + 14 * 8 + 4);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(14 * 8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, comRvaLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(14 * 8 + 4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, comSizeLocal));
+
+        // if (comRva == 0L) return 1; if (comSize < 40L) return -1;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comRvaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, retNoClr));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comSizeLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFail));
+
+        // comOff = TryRvaToOffset(pe, (int)sectionStart, numSections, comRva, 40L);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sectionStartLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, numSectionsLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comRvaLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, tryRvaToOffset));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, comOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFail));
+
+        // snRva = ReadUInt32(pe, comOff + 32); snSize = ReadUInt32(pe, comOff + 36);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comOffLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snRvaLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comOffLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(36));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snSizeLocal));
+
+        // if (snRva == 0L && snSize == 0L) return 0;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snRvaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, checkSnSign));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, retOkZero));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, retFail));
+
+        // if (snRva == 0L || snSize <= 0L || snSize > int.MaxValue) return -1;
+        body.Instructions.Add(checkSnSign);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, retFail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, retFail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(int.MaxValue));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retFail));
+
+        // snOff = TryRvaToOffset(pe, (int)sectionStart, numSections, snRva, snSize);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sectionStartLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, numSectionsLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snRvaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, tryRvaToOffset));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFail));
+
+        // Reject StrongName range overlapping the CLR header [comOff, comOff + 40)
+        var snRangeOk = Instruction.Create(OpCodes.Ldarg_1);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comOffLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, snRangeOk));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, comOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retFail));
+
+        // snOut[0] = snOff; snOut[1] = (int)snSize; return 0;
+        body.Instructions.Add(snRangeOk);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+
+        body.Instructions.Add(retOkZero);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(retNoClr);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(retFail);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.UpdateInstructionOffsets();
+        return method;
     }
 
     private static MethodDef CreateFindHashOffsetMethod(ModuleDef module)
@@ -241,7 +797,11 @@ public class AntiTamperObfuscator : IObfuscator
         return method;
     }
 
-    private static MethodDef CreateVerifyMethod(ModuleDef module, FieldDef verifiedField, MethodDef findOffset)
+    private static MethodDef CreateVerifyMethod(
+        ModuleDef module,
+        FieldDef verifiedField,
+        MethodDef findOffset,
+        MethodDef resolveStrongNameRange)
     {
         var method = new MethodDefUser(
             "Verify",
@@ -267,23 +827,17 @@ public class AntiTamperObfuscator : IObfuscator
         var snOffLocal = new Local(module.CorLibTypes.Int32);
         var snSizeLocal = new Local(module.CorLibTypes.Int32);
         var fromProcessPathLocal = new Local(module.CorLibTypes.Boolean);
-        var lfanewLocal = new Local(module.CorLibTypes.Int32);
-        var peMagicLocal = new Local(module.CorLibTypes.Int32);
-        var ddOffsetLocal = new Local(module.CorLibTypes.Int32);
+        var snOutLocal = new Local(new SZArraySig(module.CorLibTypes.Int32));
+        var statusLocal = new Local(module.CorLibTypes.Int32);
         var shaLocal = new Local(new ClassSig(sha256Type));
-        body.Variables.Add(pathLocal);
-        body.Variables.Add(bytesLocal);
-        body.Variables.Add(storedLocal);
-        body.Variables.Add(computedLocal);
-        body.Variables.Add(offsetLocal);
-        body.Variables.Add(iLocal);
-        body.Variables.Add(snOffLocal);
-        body.Variables.Add(snSizeLocal);
-        body.Variables.Add(fromProcessPathLocal);
-        body.Variables.Add(lfanewLocal);
-        body.Variables.Add(peMagicLocal);
-        body.Variables.Add(ddOffsetLocal);
-        body.Variables.Add(shaLocal);
+        foreach (var local in new[]
+                 {
+                     pathLocal, bytesLocal, storedLocal, computedLocal, offsetLocal, iLocal,
+                     snOffLocal, snSizeLocal, fromProcessPathLocal, snOutLocal, statusLocal, shaLocal
+                 })
+        {
+            body.Variables.Add(local);
+        }
 
         var getExecutingAssembly = new MemberRefUser(module, "GetExecutingAssembly",
             MethodSig.CreateStatic(new ClassSig(assemblyType)), assemblyType);
@@ -317,10 +871,6 @@ public class AntiTamperObfuscator : IObfuscator
                 module.CorLibTypes.Int32,
                 module.CorLibTypes.Int32),
             bufferType);
-        var bitConverterType = FrameworkReferences.Type(module, "System", "BitConverter");
-        var toInt32 = new MemberRefUser(module, "ToInt32",
-            MethodSig.CreateStatic(module.CorLibTypes.Int32, new SZArraySig(module.CorLibTypes.Byte), module.CorLibTypes.Int32),
-            bitConverterType);
 
         var skipLabel = Instruction.Create(OpCodes.Ret);
         var markVerified = Instruction.Create(OpCodes.Ldc_I4_1);
@@ -376,96 +926,96 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Call, readAllBytes));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, bytesLocal));
 
+        // Parse PE headers and CLR StrongNameSignature directly from the PE image (never from mutable _blob).
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Int32.TypeDefOrRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snOutLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOutLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, resolveStrongNameRange));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, statusLocal));
+
+        var findBlobLabel = Instruction.Create(OpCodes.Ldloc, bytesLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, statusLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, exitLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, statusLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, findBlobLabel));
+        // status == 1 (comRva == 0 or non-PE host): skip only on ProcessPath fallback (single-file bundle host),
+        // otherwise fail closed because a loaded managed PE must have a valid CLR header.
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fromProcessPathLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, markVerified));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, exitLabel));
+
+        body.Instructions.Add(findBlobLabel);
         body.Instructions.Add(Instruction.Create(OpCodes.Call, findOffset));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, offsetLocal));
 
-        var checkBundle = Instruction.Create(OpCodes.Ldloc, fromProcessPathLocal);
+        var checkSnRange = Instruction.Create(OpCodes.Ldloc, snOutLocal);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bge, checkBundle));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, checkSnRange));
         // Missing hash blob: skip if we fell back to ProcessPath (e.g. compressed single-file bundle),
         // otherwise FailFast because the on-disk assembly was tampered with.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fromProcessPathLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, markVerified));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, exitLabel));
 
-        // When falling back to ProcessPath, skip native single-file apphost bundles (CLR header RVA == 0)
-        // because _blob hashes the embedded DLL rather than the enclosing bundle executable.
-        var afterBundleCheck = Instruction.CreateLdcI4(AssemblyHashComputer.HashSize);
-        var isPe32Plus = Instruction.Create(OpCodes.Ldloc, lfanewLocal);
-        var checkComRva = Instruction.Create(OpCodes.Ldloc, ddOffsetLocal);
-        body.Instructions.Add(checkBundle);
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterBundleCheck));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
-        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.CreateLdcI4(184));
-        body.Instructions.Add(Instruction.Create(OpCodes.Blt, markVerified));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x3C));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, toInt32));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lfanewLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
+        body.Instructions.Add(checkSnRange);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Blt, markVerified));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
-        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.CreateLdcI4(28));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOutLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snSizeLocal));
+
+        var copyStoredHash = Instruction.CreateLdcI4(AssemblyHashComputer.HashSize);
+        var doZeroSn = Instruction.Create(OpCodes.Ldc_I4_0);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, copyStoredHash));
+
+        // Reject StrongName range overlapping the anti-tamper magic+hash blob [offset - 16, offset + 32).
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, doZeroSn));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.Magic.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Sub));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, markVerified));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x50));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, markVerified));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, exitLabel));
+
+        body.Instructions.Add(doZeroSn);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        var snCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var snBody = Instruction.Create(OpCodes.Ldloc, bytesLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, snCheck));
+        body.Instructions.Add(snBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x45));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, markVerified));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(24));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, toInt32));
-        body.Instructions.Add(Instruction.CreateLdcI4(0xFFFF));
-        body.Instructions.Add(Instruction.Create(OpCodes.And));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, peMagicLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peMagicLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x20B));
-        body.Instructions.Add(Instruction.Create(OpCodes.Beq, isPe32Plus));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peMagicLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x10B));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, markVerified));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(24 + 96));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, ddOffsetLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Br, checkComRva));
-        body.Instructions.Add(isPe32Plus);
-        body.Instructions.Add(Instruction.CreateLdcI4(24 + 112));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, ddOffsetLocal));
-        body.Instructions.Add(checkComRva);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
-        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.CreateLdcI4(15 * 8));
-        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, markVerified));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(14 * 8));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, toInt32));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, markVerified));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        body.Instructions.Add(snCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, snBody));
 
-        body.Instructions.Add(afterBundleCheck);
+        body.Instructions.Add(copyStoredHash);
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, storedLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
@@ -494,54 +1044,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, zeroBody));
 
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, toInt32));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snOffLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize + 4));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, toInt32));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snSizeLocal));
-
-        var afterSn = Instruction.Create(OpCodes.Call, sha256Create);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Blt, afterSn));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ble, afterSn));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
-        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, afterSn));
-
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
-        var snCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
-        var snBody = Instruction.Create(OpCodes.Ldloc, bytesLocal);
-        body.Instructions.Add(Instruction.Create(OpCodes.Br, snCheck));
-        body.Instructions.Add(snBody);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
-        body.Instructions.Add(snCheck);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snSizeLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Blt, snBody));
-
-        body.Instructions.Add(afterSn);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, sha256Create));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, shaLocal));
         var shaTryStart = Instruction.Create(OpCodes.Ldloc, shaLocal);
         var shaFinallyStart = Instruction.Create(OpCodes.Ldloc, shaLocal);

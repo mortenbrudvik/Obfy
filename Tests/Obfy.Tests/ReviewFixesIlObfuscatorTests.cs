@@ -964,9 +964,53 @@ public class ReviewFixesIlObfuscatorTests : IDisposable
         foreach (var b in new[] { 0x31, 0xC0, 0xC3, 0xC2, 0x1C })
             ldcValues.ShouldContain(b);
 
-        // Wipe also converts 0x1000 to UIntPtr via Conv_U.
+        // Wipe also converts 0x1000 to UIntPtr via Conv_U and restores oldProtect via a second VirtualProtect call.
         var wipe = dump.FindMethod("Wipe")!;
         wipe.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Conv_U);
+        wipe.Body.Instructions.Count(i =>
+            i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "VirtualProtect").ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task MethodEncryption_UsesUIntPtrVirtualProtect_RestoresProtection_AndThrowsOnNonWindowsPInvokeFailure()
+    {
+        var module = CreateTestModule();
+        var type = new TypeDefUser("Ns", "Worker", module.CorLibTypes.Object.TypeDefOrRef);
+        module.Types.Add(type);
+        var target = new MethodDefUser(
+            "Work",
+            MethodSig.CreateStatic(module.CorLibTypes.Int32),
+            MethodAttributes.Public | MethodAttributes.Static)
+        {
+            Body = new CilBody
+            {
+                Instructions =
+                {
+                    Instruction.CreateLdcI4(40),
+                    Instruction.CreateLdcI4(2),
+                    Instruction.Create(OpCodes.Add),
+                    Instruction.Create(OpCodes.Ret)
+                }
+            }
+        };
+        type.Methods.Add(target);
+
+        var context = PipelineContext.ForAssembly(module, new ObfySettings { Protection = { MethodEncryption = true } });
+        var result = await new MethodEncryptionObfuscator(NullLogger<MethodEncryptionObfuscator>.Instance).ObfuscateAsync(context);
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+
+        var crypt = module.Types.Single(t => t.Name == "<MethodCrypt>");
+        var vp = crypt.FindMethod("VirtualProtect")!;
+        vp.MethodSig.Params[1].ElementType.ShouldBe(ElementType.U);
+
+        var decrypt = crypt.FindMethod("DecryptBodies")!;
+        var ins = decrypt.Body.Instructions;
+        ins.Count(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "VirtualProtect").ShouldBe(2);
+        ins.Any(i =>
+            i.OpCode == OpCodes.Newobj &&
+            i.Operand is IMethod m &&
+            m.DeclaringType != null &&
+            m.DeclaringType.Name == "PlatformNotSupportedException").ShouldBeTrue();
     }
 
     [Fact]

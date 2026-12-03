@@ -187,4 +187,39 @@ public class PackedBootstrapTests
     // Assembly.GetEntryAssembly() is null inside a packed payload on purpose: the anti-tamper check uses that to
     // recognise a packed app and skip. Setting it made every packed app with AntiTamper fail at startup
     // (Output_NativePacked_WithRenamingStringEncryptionAndAntiTamper_StillRuns pins that combination).
+
+    [Fact]
+    public void ZeroUnmanagedMemory_ClearsMultiChunkNativeBuffer_WithoutOverrunningSentinel()
+    {
+        var alc = new AssemblyLoadContext($"bootstrap-zero-{Guid.NewGuid():N}", isCollectible: true);
+        const int length = 64 * 1024 + 17;
+        var ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(length + 1);
+        try
+        {
+            var bootstrapDir = Path.Combine(RepoRoot(), "Src", "Obfy.PackedBootstrap");
+            var bootstrapSource = File.ReadAllText(Path.Combine(bootstrapDir, "PackedBootstrap.cs"));
+            var decryptorSource = File.ReadAllText(Path.Combine(bootstrapDir, "MethodImageDecryptor.cs"));
+            var bootstrap = CompileAndLoad(
+                alc, "BootstrapZeroTest", OutputKind.DynamicallyLinkedLibrary, GlobalUsings, bootstrapSource, decryptorSource);
+            var zeroMethod = bootstrap.GetType("Obfy.Runtime.PackedBootstrap")!
+                .GetMethod("ZeroUnmanagedMemory", BindingFlags.NonPublic | BindingFlags.Static);
+            zeroMethod.ShouldNotBeNull();
+
+            var fill = new byte[length + 1];
+            Array.Fill(fill, (byte)0xA5);
+            System.Runtime.InteropServices.Marshal.Copy(fill, 0, ptr, length + 1);
+
+            zeroMethod!.Invoke(null, new object[] { ptr, length });
+
+            var actual = new byte[length + 1];
+            System.Runtime.InteropServices.Marshal.Copy(ptr, actual, 0, length + 1);
+            actual.AsSpan(0, length).ToArray().ShouldAllBe(b => b == 0);
+            actual[length].ShouldBe((byte)0xA5);
+        }
+        finally
+        {
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
+            alc.Unload();
+        }
+    }
 }

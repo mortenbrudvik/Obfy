@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Loader;
+using System.Security.Cryptography;
 
 namespace Obfy.Runtime;
 
@@ -27,15 +28,35 @@ public static class PackedBootstrap
             }
 
             var bytes = new byte[length];
-            Marshal.Copy(payload, bytes, 0, length);
-            // Overlay decryption has already produced the managed PE. Method IL is still XOR'd,
-            // and LoadFromStream does not map a module the in-assembly decryptor can patch.
-            MethodImageDecryptor.Decrypt(bytes);
+            Assembly assembly;
+            try
+            {
+                try
+                {
+                    Marshal.Copy(payload, bytes, 0, length);
+                }
+                finally
+                {
+                    // Scrub the native plaintext PE buffer immediately so it does not linger in heap
+                    // while the app runs; host.c's SecureZeroMemory remains a backstop.
+                    ZeroUnmanagedMemory(payload, length);
+                }
 
-            var alc = AssemblyLoadContext.Default;
-            RegisterDefaultResolvers(alc);
+                // Overlay decryption has already produced the managed PE. Method IL is still XOR'd,
+                // and LoadFromStream does not map a module the in-assembly decryptor can patch.
+                MethodImageDecryptor.Decrypt(bytes);
 
-            var assembly = alc.LoadFromStream(new MemoryStream(bytes));
+                var alc = AssemblyLoadContext.Default;
+                RegisterDefaultResolvers(alc);
+
+                using var ms = new MemoryStream(bytes, writable: false);
+                assembly = alc.LoadFromStream(ms);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bytes);
+            }
+
             var entry = assembly.EntryPoint;
             if (entry == null)
             {
@@ -198,5 +219,21 @@ public static class PackedBootstrap
         }
 
         return IntPtr.Zero;
+    }
+
+    internal static void ZeroUnmanagedMemory(IntPtr destination, int length)
+    {
+        if (destination == IntPtr.Zero || length <= 0)
+            return;
+
+        const int chunkSize = 64 * 1024;
+        var zeroChunk = new byte[Math.Min(length, chunkSize)];
+        var offset = 0;
+        while (offset < length)
+        {
+            var count = Math.Min(zeroChunk.Length, length - offset);
+            Marshal.Copy(zeroChunk, 0, IntPtr.Add(destination, offset), count);
+            offset += count;
+        }
     }
 }

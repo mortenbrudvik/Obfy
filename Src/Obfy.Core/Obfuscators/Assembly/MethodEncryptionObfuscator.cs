@@ -204,7 +204,7 @@ public class MethodEncryptionObfuscator : IObfuscator
             MethodSig.CreateStatic(
                 module.CorLibTypes.Boolean,
                 module.CorLibTypes.IntPtr,
-                uint32,
+                module.CorLibTypes.UIntPtr,
                 uint32,
                 new ByRefSig(uint32)),
             MethodImplAttributes.PreserveSig,
@@ -256,6 +256,9 @@ public class MethodEncryptionObfuscator : IObfuscator
             MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.String), env);
         var dllNotFound = FrameworkReferences.Type(module, "System", "DllNotFoundException");
         var entryNotFound = FrameworkReferences.Type(module, "System", "EntryPointNotFoundException");
+        var platformNotSupported = FrameworkReferences.Type(module, "System", "PlatformNotSupportedException");
+        var pnsCtor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), platformNotSupported);
 
         var addr = new Local(module.CorLibTypes.IntPtr);
         var blob = new Local(module.CorLibTypes.IntPtr);
@@ -267,11 +270,18 @@ public class MethodEncryptionObfuscator : IObfuscator
         var size = new Local(module.CorLibTypes.Int32);
         var j = new Local(module.CorLibTypes.Int32);
         var oldProtect = new Local(module.CorLibTypes.UInt32);
+        var restoredProtect = new Local(module.CorLibTypes.UInt32);
         var entryOff = new Local(module.CorLibTypes.Int32);
         var byteOff = new Local(module.CorLibTypes.Int32);
         var xorByte = new Local(module.CorLibTypes.Int32);
-        foreach (var local in new[] { addr, blob, i, count, key, rva, header, size, j, oldProtect, entryOff, byteOff, xorByte })
+        foreach (var local in new[]
+                 {
+                     addr, blob, i, count, key, rva, header, size, j,
+                     oldProtect, restoredProtect, entryOff, byteOff, xorByte
+                 })
+        {
             body.Variables.Add(local);
+        }
 
         var tryStart = Instruction.Create(OpCodes.Ldtoken, declaringType);
         var ret = Instruction.Create(OpCodes.Ret);
@@ -346,8 +356,15 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, key));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, rva));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, next));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, next));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, size));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, next));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, header));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, next));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, key));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, next));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addr));
@@ -356,13 +373,13 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, header));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, size));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
         body.Instructions.Add(Instruction.CreateLdcI4(0x40));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         var xorStart = Instruction.Create(OpCodes.Ldc_I4_0);
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, xorStart));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, ""));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy method decryption: VirtualProtect failed."));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
 
         body.Instructions.Add(xorStart);
@@ -400,6 +417,21 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, size));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, innerBody));
 
+        // Restore original page protection so .text pages do not remain RWX.
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addr));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, rva));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, intPtrAdd));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, header));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, size));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, oldProtect));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, restoredProtect));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, next));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy method decryption: VirtualProtect restore failed."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
+
         body.Instructions.Add(next);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
@@ -411,9 +443,13 @@ public class MethodEncryptionObfuscator : IObfuscator
 
         body.Instructions.Add(leaveEnd);
         body.Instructions.Add(catchDll);
-        body.Instructions.Add(Instruction.Create(OpCodes.Leave, ret));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Method encryption requires Windows (kernel32!VirtualProtect)."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, pnsCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
         body.Instructions.Add(catchEntry);
-        body.Instructions.Add(Instruction.Create(OpCodes.Leave, ret));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Method encryption requires Windows (kernel32!VirtualProtect)."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, pnsCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
         body.Instructions.Add(ret);
 
         body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)

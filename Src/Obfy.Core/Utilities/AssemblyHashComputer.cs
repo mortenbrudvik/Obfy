@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 
 namespace Obfy.Core.Utilities;
@@ -21,8 +22,7 @@ public static class AssemblyHashComputer
     ];
 
     public const int HashSize = 32;
-    public const int StrongNameRangeSize = 8;
-    public const int BlobSize = 16 + HashSize + StrongNameRangeSize;
+    public const int BlobSize = 16 + HashSize;
 
     /// <summary>
     /// Finds the magic marker and returns the file offset of the 32-byte hash slot.
@@ -62,8 +62,8 @@ public static class AssemblyHashComputer
     }
 
     /// <summary>
-    /// Locates the magic blob, records the strong-name signature range, hashes the file with
-    /// the hash slot and SN blob zeroed, and writes the digest into the slot.
+    /// Locates the magic blob, hashes the file with the hash slot and strong-name
+    /// signature blob zeroed, and writes the digest into the slot.
     /// </summary>
     public static void PatchIntegrityHash(string assemblyPath)
     {
@@ -71,12 +71,6 @@ public static class AssemblyHashComputer
         var hashOffset = FindHashOffset(bytes);
         if (hashOffset < 0)
             throw new InvalidOperationException("Anti-tamper magic blob was not found; cannot patch integrity hash.");
-
-        if (TryGetStrongNameSignatureRange(bytes, out var snOffset, out var snSize))
-        {
-            Buffer.BlockCopy(BitConverter.GetBytes(snOffset), 0, bytes, hashOffset + HashSize, 4);
-            Buffer.BlockCopy(BitConverter.GetBytes(snSize), 0, bytes, hashOffset + HashSize + 4, 4);
-        }
 
         var hash = ComputeIntegrityHash(bytes, hashOffset);
         Buffer.BlockCopy(hash, 0, bytes, hashOffset, HashSize);
@@ -97,56 +91,74 @@ public static class AssemblyHashComputer
         if (pe.Length < 0x40 || pe[0] != (byte)'M' || pe[1] != (byte)'Z')
             return false;
 
-        var lfanew = BitConverter.ToInt32(pe, 0x3C);
-        if (lfanew < 0 || lfanew + 26 > pe.Length)
+        var lfanew = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(0x3C));
+        if (lfanew < 0x40 || lfanew > (ulong)pe.Length - 26UL)
             return false;
-        if (pe[lfanew] != (byte)'P' || pe[lfanew + 1] != (byte)'E')
-            return false;
-
-        var numberOfSections = BitConverter.ToUInt16(pe, lfanew + 6);
-        var sizeOfOptional = BitConverter.ToUInt16(pe, lfanew + 20);
-        var opt = lfanew + 24;
-        if (opt + 2 > pe.Length)
+        var peOff = (int)lfanew;
+        if (pe[peOff] != (byte)'P' || pe[peOff + 1] != (byte)'E' || pe[peOff + 2] != 0 || pe[peOff + 3] != 0)
             return false;
 
-        var magic = BitConverter.ToUInt16(pe, opt);
+        var numberOfSections = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 6));
+        var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 20));
+        var opt = peOff + 24;
+        var sectionStart = (long)opt + sizeOfOptional;
+        if (sectionStart > pe.Length)
+            return false;
+
+        var magic = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(opt));
         var dd = magic == 0x20B ? opt + 112 : magic == 0x10B ? opt + 96 : -1;
-        if (dd < 0 || dd + 15 * 8 > pe.Length)
+        if (dd < 0 || (dd - opt) + 15 * 8 > sizeOfOptional || dd > pe.Length - 15 * 8)
             return false;
 
-        var comRva = BitConverter.ToInt32(pe, dd + 14 * 8);
-        if (comRva == 0)
+        var numDirs = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd - 4));
+        if (numDirs <= 14)
             return false;
 
-        var sectionStart = opt + sizeOfOptional;
-        if (!TryRvaToOffset(pe, sectionStart, numberOfSections, comRva, out var comOff))
-            return false;
-        if (comOff + 40 > pe.Length)
+        var comRva = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd + 14 * 8));
+        var comSize = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd + 14 * 8 + 4));
+        if (comRva == 0 || comSize < 40)
             return false;
 
-        var snRva = BitConverter.ToInt32(pe, comOff + 32);
-        size = BitConverter.ToInt32(pe, comOff + 36);
-        if (snRva == 0 || size <= 0)
+        if (!TryRvaToOffset(pe, (int)sectionStart, numberOfSections, comRva, 40u, out var comOff))
             return false;
-        if (!TryRvaToOffset(pe, sectionStart, numberOfSections, snRva, out offset))
+
+        var snRva = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(comOff + 32));
+        var snSizeU = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(comOff + 36));
+        if (snRva == 0 || snSizeU == 0 || snSizeU > int.MaxValue)
             return false;
-        return offset >= 0 && offset + size <= pe.Length;
+
+        if (!TryRvaToOffset(pe, (int)sectionStart, numberOfSections, snRva, snSizeU, out offset))
+            return false;
+
+        if ((long)offset < (long)comOff + 40L && (long)offset + snSizeU > comOff)
+            return false;
+
+        size = (int)snSizeU;
+        return true;
     }
 
-    private static bool TryRvaToOffset(byte[] pe, int sectionStart, int numberOfSections, int rva, out int offset)
+    private static bool TryRvaToOffset(
+        byte[] pe, int sectionStart, int numberOfSections, uint rva, uint dataSize, out int offset)
     {
         offset = 0;
         for (var i = 0; i < numberOfSections; i++)
         {
-            var rec = sectionStart + i * 40;
-            if (rec + 24 > pe.Length)
+            var recLong = (long)sectionStart + (long)i * 40;
+            if (recLong < 0 || recLong > (long)pe.Length - 40)
                 return false;
-            var va = BitConverter.ToInt32(pe, rec + 12);
-            var rawSize = BitConverter.ToInt32(pe, rec + 16);
-            var rawPtr = BitConverter.ToInt32(pe, rec + 20);
-            if (rva >= va && rva < va + Math.Max(rawSize, 1))
+            var rec = (int)recLong;
+            var va = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(rec + 12));
+            var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(rec + 16));
+            var rawPtr = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(rec + 20));
+            if (rva >= va && (ulong)(rva - va) < rawSize)
             {
-                offset = rawPtr + (rva - va);
+                var within = (ulong)(rva - va);
+                if (within + dataSize > rawSize)
+                    return false;
+                var fileOff = (ulong)rawPtr + within;
+                if (fileOff + dataSize > (ulong)pe.Length || fileOff > int.MaxValue)
+                    return false;
+                offset = (int)fileOff;
                 return true;
             }
         }

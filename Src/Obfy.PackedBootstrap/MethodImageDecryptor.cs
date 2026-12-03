@@ -58,17 +58,19 @@ internal static class MethodImageDecryptor
             if (rva == 0 || ilSize <= 0 || headerSize <= 0 || key == 0)
                 continue;
 
-            var fileOffset = RvaToOffset(pe, rva);
+            var bodySize = (ulong)headerSize + (ulong)ilSize;
+            var fileOffset = RvaToOffset(pe, rva, bodySize);
             if (fileOffset < 0)
                 throw new InvalidOperationException($"Could not map method RVA 0x{rva:X}.");
 
-            var ilOffset = fileOffset + headerSize;
+            var ilOffset = (long)fileOffset + headerSize;
             if (ilOffset < 0 || ilOffset + ilSize > pe.Length)
                 throw new InvalidOperationException($"Method body at RVA 0x{rva:X} exceeds the PE image.");
 
             var keyByte = (byte)key;
+            var baseOffset = (int)ilOffset;
             for (var b = 0; b < ilSize; b++)
-                pe[ilOffset + b] ^= keyByte;
+                pe[baseOffset + b] ^= keyByte;
         }
 
         BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(header), 0);
@@ -77,51 +79,60 @@ internal static class MethodImageDecryptor
     private static int FindMagic(byte[] pe)
     {
         var magic = Magic;
-        var max = pe.Length - (magic.Length + HeaderBytes);
-        for (var i = 0; i <= max; i++)
+        var foundAt = -1;
+        for (var i = 0; i <= pe.Length - magic.Length; i++)
         {
-            var match = true;
-            for (var j = 0; j < magic.Length; j++)
-            {
-                if (pe[i + j] != magic[j])
-                {
-                    match = false;
-                    break;
-                }
-            }
+            if (!pe.AsSpan(i, magic.Length).SequenceEqual(magic))
+                continue;
 
-            if (match)
-                return i;
+            if (foundAt >= 0)
+                throw new InvalidOperationException("Method-encryption blob marker appeared more than once; cannot decrypt methods.");
+
+            foundAt = i;
         }
 
-        return -1;
+        return foundAt;
     }
 
-    private static int RvaToOffset(byte[] pe, uint rva)
+    private static int RvaToOffset(byte[] pe, uint rva, ulong bodySize)
     {
         if (pe.Length < 0x40)
             return -1;
         var eLfanew = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(0x3C));
-        if (eLfanew < 0 || eLfanew + 24 + 2 + 2 + 16 > pe.Length)
+        if (eLfanew < 0 || (long)eLfanew + 24 > pe.Length)
             return -1;
 
-        var numberOfSections = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(eLfanew + 6));
-        var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(eLfanew + 20));
-        var sectionStart = eLfanew + 24 + sizeOfOptional;
+        var peOff = eLfanew;
+        var numberOfSections = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 6));
+        var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 20));
+        var sectionStart = (long)peOff + 24 + sizeOfOptional;
+        if (sectionStart < 0 || sectionStart > pe.Length)
+            return -1;
         const int sectionSize = 40;
 
         for (var i = 0; i < numberOfSections; i++)
         {
-            var s = sectionStart + i * sectionSize;
-            if (s + sectionSize > pe.Length)
+            var sLong = sectionStart + (long)i * sectionSize;
+            if (sLong + sectionSize > pe.Length)
                 break;
+            var s = (int)sLong;
             var virtAddr = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(s + 12));
             var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(s + 16));
             var rawPtr = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(s + 20));
-            var virtSize = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(s + 8));
-            var span = Math.Max(rawSize, virtSize);
-            if (rva >= virtAddr && rva < virtAddr + span)
-                return (int)(rawPtr + (rva - virtAddr));
+            if (rva < virtAddr)
+                continue;
+
+            var within = (ulong)(rva - virtAddr);
+            if (within < rawSize)
+            {
+                if (bodySize > rawSize - within)
+                    return -1;
+
+                var offset = (ulong)rawPtr + within;
+                return offset <= (ulong)pe.Length && bodySize <= (ulong)pe.Length - offset
+                    ? (int)offset
+                    : -1;
+            }
         }
 
         return -1;

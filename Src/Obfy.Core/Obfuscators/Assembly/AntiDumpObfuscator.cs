@@ -379,18 +379,24 @@ public class AntiDumpObfuscator : IObfuscator
         var addrLocal = new Local(module.CorLibTypes.IntPtr);
         var peLocal = new Local(module.CorLibTypes.Int32);
         var oldProtect = new Local(module.CorLibTypes.UInt32);
+        var restoredProtect = new Local(module.CorLibTypes.UInt32);
+        var protectApplied = new Local(module.CorLibTypes.Boolean);
         var magicLocal = new Local(module.CorLibTypes.Int32);
         var dirBaseLocal = new Local(module.CorLibTypes.Int32);
         body.Variables.Add(addrLocal);
         body.Variables.Add(peLocal);
         body.Variables.Add(oldProtect);
+        body.Variables.Add(restoredProtect);
+        body.Variables.Add(protectApplied);
         body.Variables.Add(magicLocal);
         body.Variables.Add(dirBaseLocal);
 
         var tryStart = Instruction.Create(OpCodes.Ldtoken, declaringType);
+        var afterTry = Instruction.Create(OpCodes.Ldloc, protectApplied);
         var neutralizeCall = Instruction.Create(OpCodes.Call, neutralize);
         var ret = Instruction.Create(OpCodes.Ret);
         var catchPop = Instruction.Create(OpCodes.Pop);
+        var leaveToRestore = Instruction.Create(OpCodes.Leave, afterTry);
         var leaveEnd = Instruction.Create(OpCodes.Leave, neutralizeCall);
         var catchNeutralize = Instruction.Create(OpCodes.Pop);
 
@@ -417,6 +423,8 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, leaveEnd));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, protectApplied));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addrLocal));
         body.Instructions.Add(Instruction.CreateLdcI4(0x3C));
@@ -432,10 +440,10 @@ public class AntiDumpObfuscator : IObfuscator
         // Skip optional-header writes when e_lfanew is outside the 0x1000 VirtualProtect window.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peLocal));
         body.Instructions.Add(Instruction.CreateLdcI4(64));
-        body.Instructions.Add(Instruction.Create(OpCodes.Blt, leaveEnd));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, leaveToRestore));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peLocal));
         body.Instructions.Add(Instruction.CreateLdcI4(0xC00));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, leaveEnd));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, leaveToRestore));
 
         // Magic at optional+0 (e_lfanew+24). 0x20B = PE32+, otherwise PE32 data-directory layout.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addrLocal));
@@ -469,10 +477,23 @@ public class AntiDumpObfuscator : IObfuscator
 
         // IAT RVA (data directory 12)
         EmitWriteZeroAtDir(body, addrLocal, peLocal, dirBaseLocal, 96, writeInt32);
+        body.Instructions.Add(leaveToRestore);
         body.Instructions.Add(leaveEnd);
 
         body.Instructions.Add(catchPop);
-        body.Instructions.Add(Instruction.Create(OpCodes.Leave, neutralizeCall));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
+
+        // Restore original PE-header page protection before continuing so the page does not stay RWX.
+        body.Instructions.Add(afterTry);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, neutralizeCall));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addrLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x1000));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, oldProtect));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, restoredProtect));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
+        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+
         // NeutralizeDumpers loads dbghelp and RuntimeInformation. A missing library or
         // architecture helper must not fail the module initializer. The call still runs
         // after the PE wipe, including when that wipe leaves early.
@@ -487,7 +508,7 @@ public class AntiDumpObfuscator : IObfuscator
             TryStart = tryStart,
             TryEnd = catchPop,
             HandlerStart = catchPop,
-            HandlerEnd = neutralizeCall,
+            HandlerEnd = afterTry,
             CatchType = module.CorLibTypes.Object.ToTypeDefOrRef()
         });
         body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)

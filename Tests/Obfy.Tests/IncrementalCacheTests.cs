@@ -74,10 +74,16 @@ public class IncrementalCacheTests : IDisposable
     {
         var (input, output, settings) = Seed();
         settings.Packing.Enabled = true;
-        var packed = new byte[8];
+        var header = NativePacker.BuildHeader(
+            payloadLength: 8,
+            nonce: new byte[NativePacker.OverlayHeader.NonceSize],
+            shareA: new byte[NativePacker.OverlayHeader.KeySize],
+            shareB: new byte[NativePacker.OverlayHeader.KeySize],
+            tfmMajor: NativePacker.MinPayloadMajor);
+        var packed = new byte[4 + header.Length + 8];
         packed[0] = (byte)'M';
         packed[1] = (byte)'Z';
-        "OBP1"u8.CopyTo(packed.AsSpan(4));
+        header.CopyTo(packed, 4);
         File.WriteAllBytes(output, packed);
         File.WriteAllText(NativePacker.RuntimeConfigPathFor(output), "{}");
         // The entry fingerprints the files as they are when it is written, so they come first.

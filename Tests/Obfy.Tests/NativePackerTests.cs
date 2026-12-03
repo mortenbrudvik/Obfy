@@ -96,11 +96,15 @@ public class NativePackerTests
             var packed1 = File.ReadAllBytes(output1);
             var packed2 = File.ReadAllBytes(output2);
             var cacheHex = IncrementalCache.ComputeKey(input, settings);
-            var key1 = Convert.ToHexString(ReadOverlayKey(packed1));
-            var key2 = Convert.ToHexString(ReadOverlayKey(packed2));
-            key1.ShouldNotBe(cacheHex);
-            key2.ShouldNotBe(cacheHex);
-            key1.ShouldNotBe(key2);
+            var key1 = ReadOverlayKey(packed1);
+            var key2 = ReadOverlayKey(packed2);
+            var key1Hex = Convert.ToHexString(key1);
+            var key2Hex = Convert.ToHexString(key2);
+            key1Hex.ShouldNotBe(cacheHex);
+            key2Hex.ShouldNotBe(cacheHex);
+            key1Hex.ShouldNotBe(key2Hex);
+            packed1.AsSpan().IndexOf(key1).ShouldBe(-1, "raw AES key must not appear verbatim in packed output");
+            packed2.AsSpan().IndexOf(key2).ShouldBe(-1, "raw AES key must not appear verbatim in packed output");
             DecryptOverlay(packed1).ShouldBe(managed);
             DecryptOverlay(packed2).ShouldBe(managed);
         }
@@ -171,7 +175,7 @@ public class NativePackerTests
     }
 
     [Fact]
-    public void Pack_OverlayAtPatchedOffset_RoundTripsAesWithoutPrependingIv()
+    public void Pack_OverlayAtPatchedOffset_RoundTripsAesGcmWithMaskedKeyAndAad()
     {
         var dir = Path.Combine(Path.GetTempPath(), $"obfy-native-pack-overlay-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
@@ -204,32 +208,28 @@ public class NativePackerTests
             BinaryPrimitives.ReadUInt32LittleEndian(header[NativePacker.OverlayHeader.HeaderSizeOffset..])
                 .ShouldBe((uint)NativePacker.OverlayHeader.Size);
             BinaryPrimitives.ReadUInt32LittleEndian(header[NativePacker.OverlayHeader.FlagsOffset..])
-                .ShouldBe(NativePacker.OverlayHeader.FlagAes);
+                .ShouldBe(NativePacker.OverlayHeader.FlagAesGcm);
             var payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(
                 header[NativePacker.OverlayHeader.PayloadLengthOffset..]);
-            payloadLength.ShouldBeGreaterThan(0u);
+            payloadLength.ShouldBe((uint)managed.Length);
 
-            var key = header.Slice(NativePacker.OverlayHeader.KeyOffset, 32).ToArray();
+            var key = NativePacker.ReconstructKey(header);
             var cacheHex = IncrementalCache.ComputeKey(input, settings);
             Convert.ToHexString(key).ShouldNotBe(cacheHex);
+            packed.AsSpan().IndexOf(key).ShouldBe(-1, "raw AES key must not appear verbatim in packed output");
             IncrementalCache.Write(input, output, settings);
             using (var entry = System.Text.Json.JsonDocument.Parse(File.ReadAllText(IncrementalCache.CachePath(output))))
                 entry.RootElement.GetProperty("key").GetString().ShouldBe(cacheHex);
 
-            var iv = HMACSHA256.HashData(key, "obfy-pack-iv"u8)[..16];
-            header.Slice(NativePacker.OverlayHeader.IvOffset, 16).SequenceEqual(iv).ShouldBeTrue();
+            var nonce = header.Slice(NativePacker.OverlayHeader.NonceOffset, NativePacker.OverlayHeader.NonceSize);
+            var tag = header.Slice(NativePacker.OverlayHeader.TagOffset, NativePacker.OverlayHeader.TagSize);
+            var aad = header[..NativePacker.OverlayHeader.AadSize];
+            var ciphertext = packed.AsSpan(overlayOffset + NativePacker.OverlayHeader.Size, (int)payloadLength);
+            var plaintext = new byte[ciphertext.Length];
 
-            var ciphertext = packed[(overlayOffset + NativePacker.OverlayHeader.Size)..];
-            ciphertext.Length.ShouldBe((int)payloadLength);
-            ciphertext.AsSpan().StartsWith(iv).ShouldBeFalse();
-
-            using var aes = Aes.Create();
-            aes.Key = key;
-            aes.IV = iv;
-            aes.Mode = CipherMode.CBC;
-            aes.Padding = PaddingMode.PKCS7;
-            using var decryptor = aes.CreateDecryptor();
-            decryptor.TransformFinalBlock(ciphertext, 0, ciphertext.Length).ShouldBe(managed);
+            using var aes = new AesGcm(key, NativePacker.OverlayHeader.TagSize);
+            aes.Decrypt(nonce, ciphertext, tag, plaintext, aad);
+            plaintext.ShouldBe(managed);
 
             NativePacker.LooksLikePackedHost(output).ShouldBeTrue();
         }
@@ -335,6 +335,158 @@ public class NativePackerTests
         }
     }
 
+    [Fact]
+    public void LooksLikePackedHost_ValidatesHeaderFields_AndHandlesChunkBoundaries()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"obfy-native-pack-bounds-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            // Bare MZ + OBP1 without a full valid header must be rejected.
+            var barePath = Path.Combine(dir, "bare.exe");
+            var bare = new byte[16];
+            bare[0] = (byte)'M';
+            bare[1] = (byte)'Z';
+            NativePacker.Magic.CopyTo(bare.AsSpan(4));
+            File.WriteAllBytes(barePath, bare);
+            NativePacker.LooksLikePackedHost(barePath).ShouldBeFalse();
+
+            // Valid header whose payload_length exceeds remaining file bytes must be rejected.
+            var truncatedPath = Path.Combine(dir, "trunc.exe");
+            var header = NativePacker.BuildHeader(
+                payloadLength: 64,
+                nonce: new byte[NativePacker.OverlayHeader.NonceSize],
+                shareA: new byte[NativePacker.OverlayHeader.KeySize],
+                shareB: new byte[NativePacker.OverlayHeader.KeySize],
+                tfmMajor: NativePacker.MinPayloadMajor);
+            var trunc = new byte[4 + header.Length + 16];
+            trunc[0] = (byte)'M';
+            trunc[1] = (byte)'Z';
+            header.CopyTo(trunc, 4);
+            File.WriteAllBytes(truncatedPath, trunc);
+            NativePacker.LooksLikePackedHost(truncatedPath).ShouldBeFalse();
+
+            // Bad version / flags / headerSize / tfmMajor must be rejected even when payload length fits.
+            foreach (var (offset, badValue) in new[]
+                     {
+                         (NativePacker.OverlayHeader.VersionOffset, 1u),
+                         (NativePacker.OverlayHeader.HeaderSizeOffset, 72u),
+                         (NativePacker.OverlayHeader.FlagsOffset, 1u),
+                         (NativePacker.OverlayHeader.TfmMajorOffset, 7u),
+                         (NativePacker.OverlayHeader.PayloadLengthOffset, 0u)
+                     })
+            {
+                var badHeader = header.ToArray();
+                BinaryPrimitives.WriteUInt32LittleEndian(badHeader.AsSpan(offset), badValue);
+                var badFile = new byte[4 + badHeader.Length + 64];
+                badFile[0] = (byte)'M';
+                badFile[1] = (byte)'Z';
+                badHeader.CopyTo(badFile, 4);
+                var badPath = Path.Combine(dir, $"bad_{offset}.exe");
+                File.WriteAllBytes(badPath, badFile);
+                NativePacker.LooksLikePackedHost(badPath).ShouldBeFalse($"offset {offset} = {badValue} must be rejected");
+            }
+
+            // Minimal valid packed file (2-byte MZ + 116-byte header + 1-byte payload) must be accepted.
+            var minimalHeader = NativePacker.BuildHeader(
+                payloadLength: 1,
+                nonce: new byte[NativePacker.OverlayHeader.NonceSize],
+                shareA: new byte[NativePacker.OverlayHeader.KeySize],
+                shareB: new byte[NativePacker.OverlayHeader.KeySize],
+                tfmMajor: NativePacker.MinPayloadMajor);
+            var minimalFile = new byte[2 + NativePacker.OverlayHeader.Size + 1];
+            minimalFile[0] = (byte)'M';
+            minimalFile[1] = (byte)'Z';
+            minimalHeader.CopyTo(minimalFile, 2);
+            var minimalPath = Path.Combine(dir, "minimal.exe");
+            File.WriteAllBytes(minimalPath, minimalFile);
+            NativePacker.LooksLikePackedHost(minimalPath).ShouldBeTrue(
+                "minimal 2 + OverlayHeader.Size + 1 packed file must be accepted");
+
+            // Header straddling the 64 KiB streaming boundary (offsets 64 KiB - 2 .. 64 KiB + 4,
+            // covering buffer indices 65534..65536 and the next chunk's start) and 1 MiB boundary must be accepted.
+            var boundaryOffsets = Enumerable.Range(64 * 1024 - 2, 7)
+                .Append(1024 * 1024 - 2);
+            foreach (var boundaryOffset in boundaryOffsets)
+            {
+                var boundaryPath = Path.Combine(dir, $"boundary_{boundaryOffset}.exe");
+                var buf = new byte[boundaryOffset + header.Length + 64];
+                buf[0] = (byte)'M';
+                buf[1] = (byte)'Z';
+                header.CopyTo(buf, boundaryOffset);
+                File.WriteAllBytes(boundaryPath, buf);
+                NativePacker.LooksLikePackedHost(boundaryPath).ShouldBeTrue(
+                    $"valid overlay starting at {boundaryOffset} must not fail on chunk boundary");
+            }
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public void Pack_TamperedCiphertextOrHeader_FailsGcmAuthenticationAndRefusesBoot()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"obfy-native-pack-aead-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var input = CompileToExe("public static class Program { public static int Main() => 11; }", dir, "AeadApp");
+            var output = Path.Combine(dir, "AeadApp.obf.exe");
+            File.Copy(input, output);
+            NativePacker.Pack(output, PackingSettings(), input);
+
+            var packed = File.ReadAllBytes(output);
+            var overlayOffset = OverlayMagicIndex(packed);
+
+            // 1. Flip one bit in ciphertext -> managed AesGcm throws AuthenticationTagMismatchException.
+            var tamperedCipher = packed.ToArray();
+            tamperedCipher[overlayOffset + NativePacker.OverlayHeader.Size + 8] ^= 0x01;
+            Should.Throw<AuthenticationTagMismatchException>(() => DecryptOverlay(tamperedCipher));
+
+            // 2. Flip one bit in AAD header fields (tfm_major, nonce, shareA, shareB) or tag -> all fail auth.
+            var offsetsToTamper = new[]
+            {
+                NativePacker.OverlayHeader.TfmMajorOffset,
+                NativePacker.OverlayHeader.NonceOffset,
+                NativePacker.OverlayHeader.KeyShareAOffset,
+                NativePacker.OverlayHeader.KeyShareBOffset,
+                NativePacker.OverlayHeader.TagOffset,
+                NativePacker.OverlayHeader.Size + 8 // ciphertext
+            };
+
+            foreach (var relOffset in offsetsToTamper)
+            {
+                var mutated = packed.ToArray();
+                mutated[overlayOffset + relOffset] ^= 0x01;
+                Should.Throw<AuthenticationTagMismatchException>(() => DecryptOverlay(mutated));
+
+                if (OperatingSystem.IsWindows())
+                {
+                    File.WriteAllBytes(output, mutated);
+                    var start = new System.Diagnostics.ProcessStartInfo(output)
+                    {
+                        RedirectStandardError = true,
+                        RedirectStandardOutput = true,
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using var proc = System.Diagnostics.Process.Start(start)!;
+                    var stderr = proc.StandardError.ReadToEnd();
+                    proc.StandardOutput.ReadToEnd();
+                    proc.WaitForExit(15000).ShouldBeTrue();
+                    proc.ExitCode.ShouldBe(1, $"tampered offset {relOffset} must fail boot");
+                    stderr.ShouldContain("invalid payload");
+                }
+            }
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
     private static ObfySettings PackingSettings() => new()
     {
         Level = ObfuscationLevel.Custom,
@@ -394,25 +546,24 @@ public class NativePackerTests
     private static byte[] ReadOverlayKey(byte[] packed)
     {
         var index = OverlayMagicIndex(packed);
-        return packed.AsSpan(index + NativePacker.OverlayHeader.KeyOffset, 32).ToArray();
+        return NativePacker.ReconstructKey(packed.AsSpan(index, NativePacker.OverlayHeader.Size));
     }
 
     private static byte[] DecryptOverlay(byte[] packed)
     {
         var index = OverlayMagicIndex(packed);
         var header = packed.AsSpan(index, NativePacker.OverlayHeader.Size);
-        var key = header.Slice(NativePacker.OverlayHeader.KeyOffset, 32).ToArray();
-        var iv = header.Slice(NativePacker.OverlayHeader.IvOffset, 16).ToArray();
+        var key = NativePacker.ReconstructKey(header);
+        var nonce = header.Slice(NativePacker.OverlayHeader.NonceOffset, NativePacker.OverlayHeader.NonceSize);
+        var tag = header.Slice(NativePacker.OverlayHeader.TagOffset, NativePacker.OverlayHeader.TagSize);
+        var aad = header[..NativePacker.OverlayHeader.AadSize];
         var payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(
             header[NativePacker.OverlayHeader.PayloadLengthOffset..]);
-        var ciphertext = packed.AsSpan(index + NativePacker.OverlayHeader.Size, (int)payloadLength).ToArray();
-        using var aes = Aes.Create();
-        aes.Key = key;
-        aes.IV = iv;
-        aes.Mode = CipherMode.CBC;
-        aes.Padding = PaddingMode.PKCS7;
-        using var decryptor = aes.CreateDecryptor();
-        return decryptor.TransformFinalBlock(ciphertext, 0, ciphertext.Length);
+        var ciphertext = packed.AsSpan(index + NativePacker.OverlayHeader.Size, (int)payloadLength);
+        var plaintext = new byte[(int)payloadLength];
+        using var aes = new AesGcm(key, NativePacker.OverlayHeader.TagSize);
+        aes.Decrypt(nonce, ciphertext, tag, plaintext, aad);
+        return plaintext;
     }
 
     private static int OverlayMagicIndex(byte[] packed)

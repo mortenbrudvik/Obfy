@@ -12,8 +12,9 @@ namespace Obfy.Core.Utilities;
 
 /// <summary>
 /// Replaces a managed entry-point assembly with the embedded win-x64 native host plus an
-/// AES-256-CBC overlay of the obfuscated managed PE (72-byte header + ciphertext; key and IV
-/// live in the header). Writes a sibling <c>.runtimeconfig.json</c>. Not a sibling launcher:
+/// AES-256-GCM authenticated overlay of the obfuscated managed PE (116-byte header + ciphertext;
+/// masked key shares, nonce, and GCM tag live in the header with the header prefix authenticated
+/// as AAD). Writes a sibling <c>.runtimeconfig.json</c>. Not a sibling launcher:
 /// the managed PE is gone on success. Runtimeconfig TFM prefers
 /// <c>TargetFrameworkAttribute</c> / the input sibling JSON, then the framework references of the
 /// payload. The payload must target .NET 8 or newer; anything else is refused before any file
@@ -35,53 +36,131 @@ public static class NativePacker
     /// <summary>Overlay header layout matching <c>ObfyOverlayHeader</c> in host.c.</summary>
     internal static class OverlayHeader
     {
-        public const int Size = 72;
-        public const uint Version = 1;
-        public const uint FlagAes = 1;
+        public const int Size = 116;
+        public const uint Version = 2;
+        public const uint FlagAesGcm = 2;
+        public const int NonceSize = 12;
+        public const int KeySize = 32;
+        public const int TagSize = 16;
         public const int MagicOffset = 0;
         public const int VersionOffset = 4;
         public const int HeaderSizeOffset = 8;
         public const int FlagsOffset = 12;
         public const int TfmMajorOffset = 16;
         public const int PayloadLengthOffset = 20;
-        public const int IvOffset = 24;
-        public const int KeyOffset = 40;
+        public const int NonceOffset = 24;
+        public const int KeyShareAOffset = 36;
+        public const int KeyShareBOffset = 68;
+        public const int TagOffset = 100;
+        public const int AadSize = TagOffset;
     }
 
     public static string RuntimeConfigPathFor(string assemblyPath) =>
         Path.ChangeExtension(assemblyPath, ".runtimeconfig.json");
 
     /// <summary>
-    /// True when <paramref name="path"/> looks like a stamped native host (MZ + overlay magic).
+    /// True when <paramref name="path"/> looks like a stamped native host (MZ + valid overlay header).
     /// Used by incremental cache hits so a leftover managed PE plus dummy JSON is not a hit.
     /// </summary>
     public static bool LooksLikePackedHost(string path)
     {
         try
         {
-            if (!File.Exists(path))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 return false;
             using var fs = File.OpenRead(path);
-            if (fs.Length < Magic.Length + 2)
+            if (fs.Length < 2 + OverlayHeader.Size + 1)
                 return false;
+
             Span<byte> mz = stackalloc byte[2];
-            if (fs.Read(mz) != 2 || mz[0] != (byte)'M' || mz[1] != (byte)'Z')
+            fs.ReadExactly(mz);
+            if (mz[0] != (byte)'M' || mz[1] != (byte)'Z')
                 return false;
-            fs.Position = 0;
-            var buffer = new byte[checked((int)Math.Min(fs.Length, 1024 * 1024))];
-            var read = fs.Read(buffer);
-            if (buffer.AsSpan(0, read).IndexOf(Magic) >= 0)
-                return true;
-            if (fs.Length <= buffer.Length)
-                return false;
-            var rest = new byte[fs.Length - buffer.Length];
-            fs.ReadExactly(rest);
-            return rest.AsSpan().IndexOf(Magic) >= 0;
+
+            const int chunkSize = 64 * 1024;
+            var buffer = new byte[chunkSize + OverlayHeader.Size];
+            var buffered = 0;
+            long bufferFileOffset = fs.Position;
+
+            while (true)
+            {
+                var toRead = buffer.Length - buffered;
+                var bytesRead = ReadUpTo(fs, buffer.AsSpan(buffered, toRead));
+                buffered += bytesRead;
+                if (buffered < OverlayHeader.Size)
+                    return false;
+
+                var searchLimit = buffered - OverlayHeader.Size + 1;
+                var searchEnd = buffered - OverlayHeader.Size + Magic.Length;
+                var pos = 0;
+                while (pos < searchLimit)
+                {
+                    var rel = buffer.AsSpan(pos, searchEnd - pos).IndexOf(Magic);
+                    if (rel < 0)
+                        break;
+
+                    var candidateAt = pos + rel;
+                    var filePos = bufferFileOffset + candidateAt;
+                    if (IsValidHeader(buffer.AsSpan(candidateAt, OverlayHeader.Size), filePos, fs.Length))
+                        return true;
+
+                    pos = candidateAt + 1;
+                }
+
+                if (bytesRead < toRead)
+                    return false;
+
+                const int keep = OverlayHeader.Size - 1;
+                buffer.AsSpan(buffered - keep, keep).CopyTo(buffer);
+                bufferFileOffset += buffered - keep;
+                buffered = keep;
+            }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OverflowException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OverflowException or EndOfStreamException)
         {
             return false;
         }
+    }
+
+    private static int ReadUpTo(Stream stream, Span<byte> destination)
+    {
+        var total = 0;
+        while (total < destination.Length)
+        {
+            var read = stream.Read(destination[total..]);
+            if (read == 0)
+                break;
+            total += read;
+        }
+
+        return total;
+    }
+
+    internal static bool IsValidHeader(ReadOnlySpan<byte> header, long filePos, long fileLength)
+    {
+        if (header.Length < OverlayHeader.Size)
+            return false;
+        if (!header[..Magic.Length].SequenceEqual(Magic))
+            return false;
+
+        var version = BinaryPrimitives.ReadUInt32LittleEndian(header[OverlayHeader.VersionOffset..]);
+        var headerSize = BinaryPrimitives.ReadUInt32LittleEndian(header[OverlayHeader.HeaderSizeOffset..]);
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(header[OverlayHeader.FlagsOffset..]);
+        var tfmMajor = BinaryPrimitives.ReadUInt32LittleEndian(header[OverlayHeader.TfmMajorOffset..]);
+        var payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(header[OverlayHeader.PayloadLengthOffset..]);
+
+        if (version != OverlayHeader.Version ||
+            headerSize != OverlayHeader.Size ||
+            flags != OverlayHeader.FlagAesGcm ||
+            tfmMajor < MinPayloadMajor ||
+            payloadLength == 0 ||
+            payloadLength > int.MaxValue)
+        {
+            return false;
+        }
+
+        var remaining = fileLength - filePos - headerSize;
+        return remaining >= payloadLength;
     }
 
     /// <summary>
@@ -122,9 +201,7 @@ public static class NativePacker
                 subsystem = (ushort)peHeader.Subsystem;
             }
 
-            var key = RandomNumberGenerator.GetBytes(32);
-            var iv = HMACSHA256.HashData(key, "obfy-pack-iv"u8)[..16];
-            var ciphertext = EncryptAes(managed, key, iv);
+            EncryptOverlay(managed, tfmMajor, out var header, out var ciphertext);
 
             var stub = LoadEmbeddedStub();
             StampStub(stub, subsystem);
@@ -132,7 +209,7 @@ public static class NativePacker
             using (var output = File.Create(tempPath))
             {
                 output.Write(stub);
-                output.Write(BuildHeader(ciphertext, iv, key, tfmMajor));
+                output.Write(header);
                 output.Write(ciphertext);
             }
 
@@ -243,30 +320,69 @@ public static class NativePacker
         BinaryPrimitives.WriteUInt16LittleEndian(stub.AsSpan(subsystemOffset), subsystem);
     }
 
-    // Ciphertext does not prepend the IV (EncryptionHelper.EncryptBytesAes does).
-    private static byte[] EncryptAes(byte[] plaintext, byte[] key, byte[] iv)
+    private static void EncryptOverlay(
+        byte[] plaintext,
+        uint tfmMajor,
+        out byte[] header,
+        out byte[] ciphertext)
     {
-        using var aes = Aes.Create();
-        aes.Key = key;
-        aes.IV = iv;
-        aes.Mode = CipherMode.CBC;
-        aes.Padding = PaddingMode.PKCS7;
-        using var encryptor = aes.CreateEncryptor();
-        return encryptor.TransformFinalBlock(plaintext, 0, plaintext.Length);
+        var key = RandomNumberGenerator.GetBytes(OverlayHeader.KeySize);
+        var nonce = RandomNumberGenerator.GetBytes(OverlayHeader.NonceSize);
+        var shareA = RandomNumberGenerator.GetBytes(OverlayHeader.KeySize);
+        var shareB = new byte[OverlayHeader.KeySize];
+        try
+        {
+            for (var i = 0; i < OverlayHeader.KeySize; i++)
+                shareB[i] = (byte)(key[i] ^ shareA[i] ^ nonce[i % OverlayHeader.NonceSize]);
+
+            ciphertext = new byte[plaintext.Length];
+            header = BuildHeader((uint)ciphertext.Length, nonce, shareA, shareB, tfmMajor);
+
+            using var aes = new AesGcm(key, OverlayHeader.TagSize);
+            aes.Encrypt(
+                nonce,
+                plaintext,
+                ciphertext,
+                header.AsSpan(OverlayHeader.TagOffset, OverlayHeader.TagSize),
+                header.AsSpan(0, OverlayHeader.AadSize));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(shareA);
+            CryptographicOperations.ZeroMemory(shareB);
+        }
     }
 
-    internal static byte[] BuildHeader(byte[] ciphertext, byte[] iv, byte[] key, uint tfmMajor)
+    internal static byte[] BuildHeader(
+        uint payloadLength,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> shareA,
+        ReadOnlySpan<byte> shareB,
+        uint tfmMajor)
     {
         var header = new byte[OverlayHeader.Size];
         Magic.CopyTo(header.AsSpan(OverlayHeader.MagicOffset));
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.VersionOffset), OverlayHeader.Version);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.HeaderSizeOffset), (uint)OverlayHeader.Size);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.FlagsOffset), OverlayHeader.FlagAes);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.FlagsOffset), OverlayHeader.FlagAesGcm);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.TfmMajorOffset), tfmMajor);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.PayloadLengthOffset), (uint)ciphertext.Length);
-        iv.CopyTo(header.AsSpan(OverlayHeader.IvOffset));
-        key.CopyTo(header.AsSpan(OverlayHeader.KeyOffset));
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.PayloadLengthOffset), payloadLength);
+        nonce.CopyTo(header.AsSpan(OverlayHeader.NonceOffset, OverlayHeader.NonceSize));
+        shareA.CopyTo(header.AsSpan(OverlayHeader.KeyShareAOffset, OverlayHeader.KeySize));
+        shareB.CopyTo(header.AsSpan(OverlayHeader.KeyShareBOffset, OverlayHeader.KeySize));
         return header;
+    }
+
+    internal static byte[] ReconstructKey(ReadOnlySpan<byte> header)
+    {
+        var nonce = header.Slice(OverlayHeader.NonceOffset, OverlayHeader.NonceSize);
+        var shareA = header.Slice(OverlayHeader.KeyShareAOffset, OverlayHeader.KeySize);
+        var shareB = header.Slice(OverlayHeader.KeyShareBOffset, OverlayHeader.KeySize);
+        var key = new byte[OverlayHeader.KeySize];
+        for (var i = 0; i < OverlayHeader.KeySize; i++)
+            key[i] = (byte)(shareA[i] ^ shareB[i] ^ nonce[i % OverlayHeader.NonceSize]);
+        return key;
     }
 
     /// <summary>

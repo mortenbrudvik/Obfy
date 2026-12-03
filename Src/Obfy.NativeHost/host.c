@@ -6,6 +6,7 @@
 #include <wincon.h>
 #include <bcrypt.h>
 #include <stdio.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,8 +15,13 @@
 #include <coreclr_delegates.h>
 #include <hostfxr.h>
 
-#define OBFY_HEADER_SIZE 72u
-#define OBFY_FLAG_AES 1u
+#define OBFY_HEADER_SIZE 116u
+#define OBFY_OVERLAY_VERSION 2u
+#define OBFY_FLAG_AES_GCM 2u
+#define OBFY_NONCE_SIZE 12u
+#define OBFY_KEY_SIZE 32u
+#define OBFY_TAG_SIZE 16u
+#define OBFY_AAD_SIZE 100u
 #define OBFY_PATH_CCH 32768
 
 #pragma pack(push, 1)
@@ -27,15 +33,18 @@ typedef struct ObfyOverlayHeader
     uint32_t flags;
     uint32_t tfm_major;
     uint32_t payload_length;
-    uint8_t iv[16];
-    uint8_t key[32];
+    uint8_t nonce[OBFY_NONCE_SIZE];
+    uint8_t key_share_a[OBFY_KEY_SIZE];
+    uint8_t key_share_b[OBFY_KEY_SIZE];
+    uint8_t tag[OBFY_TAG_SIZE];
 } ObfyOverlayHeader;
 #pragma pack(pop)
 
-static_assert(sizeof(ObfyOverlayHeader) == OBFY_HEADER_SIZE, "overlay header must be 72 bytes");
+static_assert(sizeof(ObfyOverlayHeader) == OBFY_HEADER_SIZE, "overlay header must be 116 bytes");
+static_assert(offsetof(ObfyOverlayHeader, tag) == OBFY_AAD_SIZE, "AAD must cover header prefix before tag");
 
 /* ASCII "OBPYOVL1" as little-endian uint64. Must appear once in the image. */
-uint64_t ObfyOverlayOffset = 0x314C564F5950424FULL;
+volatile uint64_t ObfyOverlayOffset = 0x314C564F5950424FULL;
 
 typedef int32_t (__stdcall *obfy_packed_run_fn)(uint8_t *payload, int32_t length);
 
@@ -94,9 +103,26 @@ static int overlay_is_unpatched(uint64_t offset)
     return offset == sentinel;
 }
 
-static int decrypt_aes256_cbc(
+static int read_exact(HANDLE file, void *buf, uint32_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+    uint32_t total = 0;
+    while (total < len)
+    {
+        DWORD chunk = 0;
+        if (!ReadFile(file, p + total, len - total, &chunk, NULL) || chunk == 0)
+            return 0;
+        total += (uint32_t)chunk;
+    }
+    return 1;
+}
+
+static int decrypt_aes256_gcm(
     const uint8_t *key,
-    const uint8_t *iv,
+    const uint8_t *nonce,
+    const uint8_t *aad,
+    uint32_t aad_len,
+    const uint8_t *tag,
     const uint8_t *cipher,
     uint32_t cipher_len,
     uint8_t **plain,
@@ -110,8 +136,9 @@ static int decrypt_aes256_cbc(
     DWORD obj_len = 0;
     DWORD cb = 0;
     DWORD out_len = 0;
-    UCHAR iv_copy[16];
+    BCRYPT_AUTHENTICATED_CIPHER_MODE_INFO auth_info;
 
+    BCRYPT_INIT_AUTH_MODE_INFO(auth_info);
     st = BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, NULL, 0);
     if (!BCRYPT_SUCCESS(st))
         return 0;
@@ -119,8 +146,8 @@ static int decrypt_aes256_cbc(
     st = BCryptSetProperty(
         alg,
         BCRYPT_CHAINING_MODE,
-        (PUCHAR)BCRYPT_CHAIN_MODE_CBC,
-        sizeof(BCRYPT_CHAIN_MODE_CBC),
+        (PUCHAR)BCRYPT_CHAIN_MODE_GCM,
+        sizeof(BCRYPT_CHAIN_MODE_GCM),
         0);
     if (!BCRYPT_SUCCESS(st))
         goto fail;
@@ -133,60 +160,61 @@ static int decrypt_aes256_cbc(
     if (!key_obj)
         goto fail;
 
-    st = BCryptGenerateSymmetricKey(alg, &hkey, key_obj, obj_len, (PUCHAR)key, 32, 0);
+    st = BCryptGenerateSymmetricKey(alg, &hkey, key_obj, obj_len, (PUCHAR)key, OBFY_KEY_SIZE, 0);
     if (!BCRYPT_SUCCESS(st))
         goto fail;
 
-    memcpy(iv_copy, iv, sizeof(iv_copy));
-    st = BCryptDecrypt(
-        hkey,
-        (PUCHAR)cipher,
-        cipher_len,
-        NULL,
-        iv_copy,
-        (ULONG)sizeof(iv_copy),
-        NULL,
-        0,
-        &out_len,
-        BCRYPT_BLOCK_PADDING);
-    if (!BCRYPT_SUCCESS(st) || out_len == 0)
-        goto fail;
-
-    buf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, out_len);
+    buf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, cipher_len);
     if (!buf)
         goto fail;
 
-    memcpy(iv_copy, iv, sizeof(iv_copy));
+    BCRYPT_INIT_AUTH_MODE_INFO(auth_info);
+    auth_info.pbNonce = (PUCHAR)nonce;
+    auth_info.cbNonce = OBFY_NONCE_SIZE;
+    auth_info.pbAuthData = (PUCHAR)aad;
+    auth_info.cbAuthData = aad_len;
+    auth_info.pbTag = (PUCHAR)tag;
+    auth_info.cbTag = OBFY_TAG_SIZE;
+
     st = BCryptDecrypt(
         hkey,
         (PUCHAR)cipher,
         cipher_len,
+        &auth_info,
         NULL,
-        iv_copy,
-        (ULONG)sizeof(iv_copy),
+        0,
         buf,
-        out_len,
+        cipher_len,
         &out_len,
-        BCRYPT_BLOCK_PADDING);
-    if (!BCRYPT_SUCCESS(st))
+        0);
+    SecureZeroMemory(&auth_info, sizeof(auth_info));
+    if (!BCRYPT_SUCCESS(st) || out_len != cipher_len)
         goto fail;
 
     BCryptDestroyKey(hkey);
     BCryptCloseAlgorithmProvider(alg, 0);
+    SecureZeroMemory(key_obj, obj_len);
     HeapFree(GetProcessHeap(), 0, key_obj);
     *plain = buf;
     *plain_len = out_len;
     return 1;
 
 fail:
+    SecureZeroMemory(&auth_info, sizeof(auth_info));
     if (buf)
+    {
+        SecureZeroMemory(buf, cipher_len);
         HeapFree(GetProcessHeap(), 0, buf);
+    }
     if (hkey)
         BCryptDestroyKey(hkey);
     if (alg)
         BCryptCloseAlgorithmProvider(alg, 0);
     if (key_obj)
+    {
+        SecureZeroMemory(key_obj, obj_len);
         HeapFree(GetProcessHeap(), 0, key_obj);
+    }
     return 0;
 }
 
@@ -402,6 +430,7 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
     }
 
     result = run(plain, plain_len);
+    SecureZeroMemory(plain, (size_t)plain_len);
     exit_code = (int)result;
 
 cleanup:
@@ -418,12 +447,19 @@ int wmain(int argc, wchar_t **argv)
     HANDLE file;
     LARGE_INTEGER li;
     uint64_t size;
+    uint64_t overlay_offset;
     LARGE_INTEGER off;
     ObfyOverlayHeader hdr;
-    DWORD read = 0;
+    uint32_t payload_len = 0;
+    uint8_t key[OBFY_KEY_SIZE];
+    uint8_t nonce[OBFY_NONCE_SIZE];
+    uint8_t tag[OBFY_TAG_SIZE];
+    uint8_t aad[OBFY_AAD_SIZE];
+    size_t i;
     uint8_t *cipher = NULL;
     uint8_t *plain = NULL;
     uint32_t plain_len = 0;
+    int decrypted;
     int rc;
 
     /* Args are read in PackedBootstrap via GetCommandLineArgs, not wmain. */
@@ -461,23 +497,26 @@ int wmain(int argc, wchar_t **argv)
     }
     size = (uint64_t)li.QuadPart;
 
-    if (overlay_is_unpatched(ObfyOverlayOffset) ||
-        ObfyOverlayOffset > size ||
-        size - ObfyOverlayOffset < OBFY_HEADER_SIZE)
+    overlay_offset = ObfyOverlayOffset;
+    if (overlay_is_unpatched(overlay_offset) ||
+        overlay_offset > (uint64_t)INT64_MAX ||
+        overlay_offset > size ||
+        size - overlay_offset < OBFY_HEADER_SIZE)
     {
         CloseHandle(file);
         return invalid_payload();
     }
 
-    off.QuadPart = (LONGLONG)ObfyOverlayOffset;
+    off.QuadPart = (LONGLONG)overlay_offset;
     if (!SetFilePointerEx(file, off, NULL, FILE_BEGIN))
     {
         CloseHandle(file);
         return invalid_payload();
     }
 
-    if (!ReadFile(file, &hdr, sizeof(hdr), &read, NULL) || read != sizeof(hdr))
+    if (!read_exact(file, &hdr, (uint32_t)sizeof(hdr)))
     {
+        SecureZeroMemory(&hdr, sizeof(hdr));
         CloseHandle(file);
         return invalid_payload();
     }
@@ -486,45 +525,74 @@ int wmain(int argc, wchar_t **argv)
         hdr.magic[1] != (uint8_t)'B' ||
         hdr.magic[2] != (uint8_t)'P' ||
         hdr.magic[3] != (uint8_t)'1' ||
-        hdr.version != 1u ||
+        hdr.version != OBFY_OVERLAY_VERSION ||
         hdr.header_size != OBFY_HEADER_SIZE ||
-        hdr.flags != OBFY_FLAG_AES ||
+        hdr.flags != OBFY_FLAG_AES_GCM ||
         hdr.payload_length == 0u ||
         hdr.payload_length > (uint32_t)INT32_MAX ||
-        size - ObfyOverlayOffset - OBFY_HEADER_SIZE < hdr.payload_length)
+        size - overlay_offset - OBFY_HEADER_SIZE < hdr.payload_length)
     {
+        SecureZeroMemory(&hdr, sizeof(hdr));
         CloseHandle(file);
         return invalid_payload();
     }
 
-    cipher = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, hdr.payload_length);
+    payload_len = hdr.payload_length;
+    memcpy(aad, &hdr, OBFY_AAD_SIZE);
+    memcpy(nonce, hdr.nonce, OBFY_NONCE_SIZE);
+    memcpy(tag, hdr.tag, OBFY_TAG_SIZE);
+    for (i = 0; i < OBFY_KEY_SIZE; i++)
+        key[i] = (uint8_t)(hdr.key_share_a[i] ^ hdr.key_share_b[i] ^ nonce[i % OBFY_NONCE_SIZE]);
+    SecureZeroMemory(&hdr, sizeof(hdr));
+
+    cipher = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, payload_len);
     if (!cipher)
     {
+        SecureZeroMemory(key, sizeof(key));
+        SecureZeroMemory(nonce, sizeof(nonce));
+        SecureZeroMemory(tag, sizeof(tag));
+        SecureZeroMemory(aad, sizeof(aad));
         CloseHandle(file);
         return invalid_payload();
     }
 
-    if (!ReadFile(file, cipher, hdr.payload_length, &read, NULL) || read != hdr.payload_length)
+    if (!read_exact(file, cipher, payload_len))
     {
+        SecureZeroMemory(cipher, payload_len);
         HeapFree(GetProcessHeap(), 0, cipher);
+        SecureZeroMemory(key, sizeof(key));
+        SecureZeroMemory(nonce, sizeof(nonce));
+        SecureZeroMemory(tag, sizeof(tag));
+        SecureZeroMemory(aad, sizeof(aad));
         CloseHandle(file);
         return invalid_payload();
     }
     CloseHandle(file);
 
-    if (!decrypt_aes256_cbc(hdr.key, hdr.iv, cipher, hdr.payload_length, &plain, &plain_len) ||
+    decrypted = decrypt_aes256_gcm(key, nonce, aad, OBFY_AAD_SIZE, tag, cipher, payload_len, &plain, &plain_len);
+    SecureZeroMemory(key, sizeof(key));
+    SecureZeroMemory(nonce, sizeof(nonce));
+    SecureZeroMemory(tag, sizeof(tag));
+    SecureZeroMemory(aad, sizeof(aad));
+    SecureZeroMemory(cipher, payload_len);
+    HeapFree(GetProcessHeap(), 0, cipher);
+    cipher = NULL;
+
+    if (!decrypted ||
         plain == NULL ||
         plain_len == 0u ||
         plain_len > (uint32_t)INT32_MAX)
     {
-        HeapFree(GetProcessHeap(), 0, cipher);
         if (plain)
+        {
+            SecureZeroMemory(plain, plain_len);
             HeapFree(GetProcessHeap(), 0, plain);
+        }
         return invalid_payload();
     }
-    HeapFree(GetProcessHeap(), 0, cipher);
 
     rc = load_and_run(plain, (int32_t)plain_len);
+    SecureZeroMemory(plain, plain_len);
     HeapFree(GetProcessHeap(), 0, plain);
     return rc;
 }

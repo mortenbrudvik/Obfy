@@ -1773,6 +1773,170 @@ public class EndToEndObfuscationTests
     }
 
     [Fact]
+    public async Task AntiTamper_ForgedSelfHashAndTamperedClrStrongNameDirectory_FailVerification()
+    {
+        const string source = "public static class Lib { public static int Get() => 7; }";
+        const string runnerSource = """
+            using System.Reflection;
+            using System.Runtime.Loader;
+            public static class Program
+            {
+                public static int Main(string[] args)
+                {
+                    var alc = new AssemblyLoadContext("tamper");
+                    var asm = alc.LoadFromAssemblyPath(args[0]);
+                    var lib = asm.GetTypes()[0];
+                    foreach (var t in asm.GetTypes())
+                        if (t.Name == "Lib") lib = t;
+                    return (int)lib.GetMethod("Get")!.Invoke(null, null)!;
+                }
+            }
+            """;
+        var dir = Path.Combine(Path.GetTempPath(), $"obfy-e2e-tamper-c2-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var input = CompileToAssembly(source, dir, "TamperC2Lib");
+            var runner = CompileToExe(runnerSource, dir, "TamperC2Runner");
+            WriteRuntimeConfig(runner);
+
+            var module = ModuleDefMD.Load(File.ReadAllBytes(input));
+            var settings = new ObfySettings
+            {
+                Level = ObfuscationLevel.Custom,
+                Protection = { AntiTamper = { Enabled = true, CheckModuleInitializer = true } }
+            };
+            var context = PipelineContext.ForAssembly(module, settings);
+            (await new AntiTamperObfuscator(new Mock<ILogger<AntiTamperObfuscator>>().Object)
+                .ObfuscateAsync(context)).Success.ShouldBeTrue();
+
+            var output = Path.Combine(dir, "TamperC2Lib.obf.dll");
+            await new AssemblyProcessor(new Mock<ILogger<AssemblyProcessor>>().Object).SaveAsync(context, output);
+
+            RunLauncher(runner, $"\"{output}\"").ShouldBe(7);
+
+            var baseline = File.ReadAllBytes(output);
+            var hashOffset = AssemblyHashComputer.FindHashOffset(baseline);
+            hashOffset.ShouldBeGreaterThan(0);
+
+            // Attack 1: Old (snOffset=0, snSize=fileLength) self-hash forgery — overwrite the 32-byte hash
+            // with SHA256(new byte[fileLength]) and patch bytes after the blob (if padding/unused) + flip a byte.
+            var forgedAllZero = baseline.ToArray();
+            forgedAllZero[^1] ^= 0xFF;
+            var allZeroDigest = SHA256.HashData(new byte[forgedAllZero.Length]);
+            Buffer.BlockCopy(allZeroDigest, 0, forgedAllZero, hashOffset, AssemblyHashComputer.HashSize);
+            var forgedPath = Path.Combine(dir, "TamperC2Lib.forged-zero.dll");
+            File.WriteAllBytes(forgedPath, forgedAllZero);
+
+            var (exit1, stderr1) = RunLauncherCapture(runner, $"\"{forgedPath}\"");
+            exit1.ShouldNotBe(0);
+            exit1.ShouldNotBe(7);
+            stderr1.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
+
+            // Locate CLR header and .text section for Attack 2 & 3.
+            var lfanew = BinaryPrimitives.ReadInt32LittleEndian(baseline.AsSpan(0x3C));
+            var opt = lfanew + 24;
+            var peMagic = BinaryPrimitives.ReadUInt16LittleEndian(baseline.AsSpan(opt));
+            var dd = peMagic == 0x20B ? opt + 112 : opt + 96;
+            var numSections = BinaryPrimitives.ReadUInt16LittleEndian(baseline.AsSpan(lfanew + 6));
+            var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(baseline.AsSpan(lfanew + 20));
+            var sectionStart = opt + sizeOfOptional;
+            var comRva = BinaryPrimitives.ReadUInt32LittleEndian(baseline.AsSpan(dd + 14 * 8));
+            uint textVa = 0, textRawPtr = 0, textRawSize = 0;
+            var textRec = -1;
+            var comOff = -1;
+            for (var s = 0; s < numSections; s++)
+            {
+                var rec = sectionStart + s * 40;
+                var va = BinaryPrimitives.ReadUInt32LittleEndian(baseline.AsSpan(rec + 12));
+                var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(baseline.AsSpan(rec + 16));
+                var rawPtr = BinaryPrimitives.ReadUInt32LittleEndian(baseline.AsSpan(rec + 20));
+                if (comRva >= va && comRva - va < rawSize)
+                {
+                    textRec = rec;
+                    textVa = va;
+                    textRawSize = rawSize;
+                    textRawPtr = rawPtr;
+                    comOff = (int)(rawPtr + (comRva - va));
+                    break;
+                }
+            }
+            comOff.ShouldBeGreaterThan(0);
+
+            // Attack 2a: Tamper CLR StrongNameSignature directory to snRva=textVa, snSize=fileLength (rejected by loader or Verify).
+            var outOfBoundsSn = baseline.ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(outOfBoundsSn.AsSpan(comOff + 32), textVa);
+            BinaryPrimitives.WriteUInt32LittleEndian(outOfBoundsSn.AsSpan(comOff + 36), (uint)outOfBoundsSn.Length);
+            var outOfBoundsPath = Path.Combine(dir, "TamperC2Lib.sn-oob.dll");
+            File.WriteAllBytes(outOfBoundsPath, outOfBoundsSn);
+
+            var (exit2, _) = RunLauncherCapture(runner, $"\"{outOfBoundsPath}\"");
+            exit2.ShouldNotBe(0);
+            exit2.ShouldNotBe(7);
+
+            // Attack 2b: StrongNameSignature fits in VirtualSize (so CLR loads) but spills past section RawSize -> Verify fails closed.
+            var pastRawSn = baseline.ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(pastRawSn.AsSpan(textRec + 8), textRawSize + 0x100u);
+            BinaryPrimitives.WriteUInt32LittleEndian(pastRawSn.AsSpan(comOff + 32), textVa + textRawSize - 16u);
+            BinaryPrimitives.WriteUInt32LittleEndian(pastRawSn.AsSpan(comOff + 36), 64u);
+            var pastRawPath = Path.Combine(dir, "TamperC2Lib.sn-pastraw.dll");
+            File.WriteAllBytes(pastRawPath, pastRawSn);
+
+            var (exit2b, stderr2b) = RunLauncherCapture(runner, $"\"{pastRawPath}\"");
+            exit2b.ShouldNotBe(0);
+            exit2b.ShouldNotBe(7);
+            stderr2b.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
+
+            // Attack 3: Tamper CLR StrongNameSignature to cover _blob (within section rawSize) and forge hash.
+            var blobRva = textVa + (uint)(hashOffset - AssemblyHashComputer.Magic.Length - (int)textRawPtr);
+            var blobOverlapSn = baseline.ToArray();
+            BinaryPrimitives.WriteUInt32LittleEndian(blobOverlapSn.AsSpan(comOff + 32), blobRva);
+            BinaryPrimitives.WriteUInt32LittleEndian(blobOverlapSn.AsSpan(comOff + 36), (uint)AssemblyHashComputer.BlobSize);
+            var zeroedForAttack3 = blobOverlapSn.ToArray();
+            Array.Clear(zeroedForAttack3, hashOffset - AssemblyHashComputer.Magic.Length, AssemblyHashComputer.BlobSize);
+            var attack3Hash = SHA256.HashData(zeroedForAttack3);
+            Buffer.BlockCopy(attack3Hash, 0, blobOverlapSn, hashOffset, AssemblyHashComputer.HashSize);
+            var overlapPath = Path.Combine(dir, "TamperC2Lib.sn-overlap.dll");
+            File.WriteAllBytes(overlapPath, blobOverlapSn);
+
+            var (exit3, stderr3) = RunLauncherCapture(runner, $"\"{overlapPath}\"");
+            exit3.ShouldNotBe(0);
+            exit3.ShouldNotBe(7);
+            stderr3.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
+
+            // Attack 4: On a strong-name-signed assembly, tampering with any byte outside the SN signature fails.
+            var snkPath = Path.Combine(dir, "signed.snk");
+            WriteSnk(snkPath);
+            var signedSettings = new ObfySettings
+            {
+                Level = ObfuscationLevel.Custom,
+                Protection = { AntiTamper = { Enabled = true, CheckModuleInitializer = true } },
+                Signing = { Enabled = true, KeyFile = snkPath }
+            };
+            var signedMod = ModuleDefMD.Load(File.ReadAllBytes(input));
+            var signedCtx = PipelineContext.ForAssembly(signedMod, signedSettings);
+            (await new AntiTamperObfuscator(new Mock<ILogger<AntiTamperObfuscator>>().Object)
+                .ObfuscateAsync(signedCtx)).Success.ShouldBeTrue();
+            var signedOut = Path.Combine(dir, "TamperC2Signed.obf.dll");
+            await new AssemblyProcessor(new Mock<ILogger<AssemblyProcessor>>().Object).SaveAsync(signedCtx, signedOut);
+            RunLauncher(runner, $"\"{signedOut}\"").ShouldBe(7);
+
+            var tamperedSigned = File.ReadAllBytes(signedOut);
+            tamperedSigned[^1] ^= 0x55;
+            var tamperedSignedPath = Path.Combine(dir, "TamperC2Signed.tampered.dll");
+            File.WriteAllBytes(tamperedSignedPath, tamperedSigned);
+            var (exit4, stderr4) = RunLauncherCapture(runner, $"\"{tamperedSignedPath}\"");
+            exit4.ShouldNotBe(0);
+            exit4.ShouldNotBe(7);
+            stderr4.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
     public async Task SymbolRenaming_RewritesReferences_AndRunsOnRealAssembly()
     {
         // Renames private members and rewrites every reference; the public API is preserved so the

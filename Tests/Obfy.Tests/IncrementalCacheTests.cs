@@ -1,7 +1,9 @@
 using System.ComponentModel.DataAnnotations;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Autofac;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
@@ -165,8 +167,10 @@ public class IncrementalCacheTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void TryWrite_LockedCacheFile_ReturnsFalse()
     {
+        // On POSIX, File.Move(..., overwrite: true) invokes rename(2), which replaces open files regardless of FileShare.None.
         var (input, output, settings) = Seed();
         IncrementalCache.Write(input, output, settings);
         using var _ = new FileStream(
@@ -497,6 +501,50 @@ public class IncrementalCacheTests : IDisposable
         IncrementalCache.TryHit(input, output, nullLists).ShouldBeTrue();
     }
 
+    [Fact]
+    public void CacheEntryDtoProperties_DeclareExplicitJsonPropertyNames_AndPreserveWireKeys()
+    {
+        var entryFileType = typeof(IncrementalCache).GetNestedType("EntryFile", BindingFlags.NonPublic);
+        entryFileType.ShouldNotBeNull();
+
+        foreach (var dtoType in new[] { entryFileType!, typeof(FileFingerprint) })
+        {
+            var props = dtoType.GetProperties(BindingFlags.Public | BindingFlags.Instance)
+                .Where(p => p.GetCustomAttribute<JsonIgnoreAttribute>() is null)
+                .ToList();
+            props.ShouldNotBeEmpty(dtoType.Name);
+
+            foreach (var prop in props)
+            {
+                var attr = prop.GetCustomAttribute<JsonPropertyNameAttribute>();
+                attr.ShouldNotBeNull($"{dtoType.Name}.{prop.Name} must declare [JsonPropertyName] so self-obfuscation cannot scramble .obfycache keys");
+                var expectedCamel = char.ToLowerInvariant(prop.Name[0]) + prop.Name[1..];
+                attr!.Name.ShouldBe(expectedCamel);
+            }
+        }
+
+        // Serializing FileFingerprint without a naming policy still emits exact camelCase keys.
+        var (input, output, settings) = Seed();
+        var fingerprintJson = JsonSerializer.Serialize(FileFingerprint.Of(output));
+        using (var fpDoc = JsonDocument.Parse(fingerprintJson))
+        {
+            fpDoc.RootElement.EnumerateObject().Select(p => p.Name).ShouldBe(["length", "sha256"], ignoreOrder: true);
+        }
+
+        // Written .obfycache files use the pinned wire keys and round-trip through TryReadHit.
+        var key = IncrementalCache.ComputeKey(input, settings);
+        var run = new CachedRun(new ObfuscationStatistics { StringsEncrypted = 2 }, SymbolMapEntries: 3, SkippedItems: 1, Warnings: 1);
+        IncrementalCache.TryWrite(output, key, run, settings.Packing).ShouldBeTrue();
+
+        using var entryDoc = JsonDocument.Parse(File.ReadAllText(IncrementalCache.CachePath(output)));
+        var root = entryDoc.RootElement;
+        root.EnumerateObject().Select(p => p.Name).ShouldBe(
+            ["format", "key", "statistics", "symbolMapEntries", "skippedItems", "warnings", "output", "companions"],
+            ignoreOrder: true);
+        root.GetProperty("output").EnumerateObject().Select(p => p.Name).ShouldBe(["length", "sha256"], ignoreOrder: true);
+        IncrementalCache.TryReadHit(output, settings, key).ShouldNotBeNull();
+    }
+
     private static ObfySettings CreateCustomSettingsWithLists(bool empty) => new()
     {
         Level = ObfuscationLevel.Custom,
@@ -556,7 +604,7 @@ public class IncrementalCacheTests : IDisposable
         assembly.Modules.Add(module);
         var type = new TypeDefUser("App", "Program", module.CorLibTypes.Object.TypeDefOrRef)
         {
-            Attributes = TypeAttributes.Public | TypeAttributes.Class
+            Attributes = dnlib.DotNet.TypeAttributes.Public | dnlib.DotNet.TypeAttributes.Class
         };
         module.Types.Add(type);
         var libRef = new AssemblyRefUser(referencedName, new Version(1, 0, 0, 0));
@@ -569,8 +617,8 @@ public class IncrementalCacheTests : IDisposable
         var method = new MethodDefUser(
             "Go",
             MethodSig.CreateStatic(module.CorLibTypes.Int32),
-            MethodImplAttributes.IL,
-            MethodAttributes.Public | MethodAttributes.Static);
+            dnlib.DotNet.MethodImplAttributes.IL,
+            dnlib.DotNet.MethodAttributes.Public | dnlib.DotNet.MethodAttributes.Static);
         method.Body = new CilBody();
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Call, callee));
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));

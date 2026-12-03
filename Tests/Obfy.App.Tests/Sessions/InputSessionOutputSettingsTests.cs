@@ -74,6 +74,7 @@ public sealed class InputSessionOutputSettingsTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void SetOutputFolder_OrdinaryUncShare_StillWorks()
     {
         // A probe that finds nothing, so the test does not wait on a network lookup.
@@ -88,8 +89,9 @@ public sealed class InputSessionOutputSettingsTests
     public void SetOutputFolder_APathThatIsAFile_IsStillRefused()
     {
         var session = new InputSession(_settings, null, new FakeShell(), null, NullLogger<InputSession>.Instance, TimeSpan.Zero, new EverythingIsAFile());
+        var filePath = OperatingSystem.IsWindows() ? @"C:\some\file.dll" : "/some/file.dll";
 
-        Should.Throw<ObfyApiException>(() => session.SetOutputFolder(@"C:\some\file.dll")).Code.ShouldBe("output.isFile");
+        Should.Throw<ObfyApiException>(() => session.SetOutputFolder(filePath)).Code.ShouldBe("output.isFile");
     }
 
     private sealed class NothingThere : Obfy.App.Services.IPathProbe

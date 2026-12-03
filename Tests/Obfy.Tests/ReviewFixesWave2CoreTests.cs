@@ -352,7 +352,7 @@ public class ReviewFixesWave2CoreTests : IDisposable
     public async Task PortablePack_WithSigning_SignsLauncher_AndRuns()
     {
         var snkPath = Path.Combine(_dir, "portable.snk");
-        WriteCrossPlatformSnk(snkPath);
+        CoreServicesTestSupport.WriteSnk(snkPath);
 
         var input = CoreServicesTestSupport.CompileExe(
             _dir,
@@ -386,7 +386,7 @@ public class ReviewFixesWave2CoreTests : IDisposable
     public async Task ClosedSet_PortablePack_WithSigning_SignsLauncher()
     {
         var snkPath = Path.Combine(_dir, "closed.snk");
-        WriteCrossPlatformSnk(snkPath);
+        CoreServicesTestSupport.WriteSnk(snkPath);
 
         var libPath = CoreServicesTestSupport.CompileLibrary(
             _dir,
@@ -428,7 +428,7 @@ public class ReviewFixesWave2CoreTests : IDisposable
     public async Task NativePack_WithSigning_DoesNotAttemptToSignNativeStub()
     {
         var snkPath = Path.Combine(_dir, "native.snk");
-        WriteCrossPlatformSnk(snkPath);
+        CoreServicesTestSupport.WriteSnk(snkPath);
 
         var input = CoreServicesTestSupport.CompileExe(
             _dir,
@@ -1173,44 +1173,6 @@ public class ReviewFixesWave2CoreTests : IDisposable
         var stderr = process.StandardError.ReadToEnd();
         process.WaitForExit(30000).ShouldBeTrue("managed probe timed out: " + stderr);
         return process.ExitCode;
-    }
-
-    private static void WriteCrossPlatformSnk(string path)
-    {
-        using var rsa = RSA.Create(2048);
-        var p = rsa.ExportParameters(includePrivateParameters: true);
-        using var ms = new MemoryStream();
-        using var writer = new BinaryWriter(ms);
-
-        writer.Write((byte)0x07);
-        writer.Write((byte)0x02);
-        writer.Write((ushort)0);
-        writer.Write(0x00002400u);
-        writer.Write(0x32415352u);
-        writer.Write(2048u);
-
-        uint pubExp = 0;
-        foreach (var b in p.Exponent!)
-            pubExp = (pubExp << 8) | b;
-        writer.Write(pubExp);
-
-        WriteReversedPadded(writer, p.Modulus!, 256);
-        WriteReversedPadded(writer, p.P!, 128);
-        WriteReversedPadded(writer, p.Q!, 128);
-        WriteReversedPadded(writer, p.DP!, 128);
-        WriteReversedPadded(writer, p.DQ!, 128);
-        WriteReversedPadded(writer, p.InverseQ!, 128);
-        WriteReversedPadded(writer, p.D!, 256);
-
-        File.WriteAllBytes(path, ms.ToArray());
-
-        static void WriteReversedPadded(BinaryWriter w, byte[] bigEndian, int length)
-        {
-            var le = new byte[length];
-            for (var i = 0; i < bigEndian.Length; i++)
-                le[i] = bigEndian[bigEndian.Length - 1 - i];
-            w.Write(le);
-        }
     }
 
     private sealed class CapturingTraceListener(List<string> sink) : TraceListener

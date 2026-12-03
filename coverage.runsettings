@@ -5,7 +5,7 @@
       <DataCollector friendlyName="XPlat code coverage">
         <Configuration>
           <Format>cobertura</Format>
-          <Include>[Obfy.Core]*,[obfy]*,[ObfyUI]*,[Settings.Core]*,[Logging.Core]*,[Obfy.VmRuntime]*,[Obfy.PackedBootstrap]*</Include>
+          <Include>[Obfy.Core]*,[obfy]*,[ObfyUI]*,[Obfy.App]*,[Obfy.Interop]*,[Obfy.WebView]*,[Obfy.Common]*,[Logging.Core]*,[Obfy.VmRuntime]*,[Obfy.PackedBootstrap]*</Include>
         </Configuration>
       </DataCollector>
     </DataCollectors>

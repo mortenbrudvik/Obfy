@@ -1,4 +1,3 @@
-using System.ComponentModel.DataAnnotations;
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
@@ -20,7 +19,6 @@ using Obfy.Core.Utilities;
 using Obfy.Core.Virtualization;
 using Obfy.Tests.CoreServices;
 using Obfy.Tests.Virtualization;
-using Settings.Core.Validation;
 using Shouldly;
 
 namespace Obfy.Tests;
@@ -578,7 +576,7 @@ public class ReviewFixesCoreAndVmTests : IDisposable
         var slnDir = Path.Combine(_dir, "sln");
         Directory.CreateDirectory(slnDir);
 
-        WriteFile(Path.Combine(slnDir, @"App\App.csproj"), """
+        WriteFile(Path.Combine(slnDir, "App", "App.csproj"), """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <OutputType>Exe</OutputType>
@@ -589,7 +587,7 @@ public class ReviewFixesCoreAndVmTests : IDisposable
               </ItemGroup>
             </Project>
             """);
-        WriteFile(Path.Combine(slnDir, @"LibA\LibA.csproj"), """
+        WriteFile(Path.Combine(slnDir, "LibA", "LibA.csproj"), """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <TargetFramework>net8.0</TargetFramework>
@@ -599,14 +597,14 @@ public class ReviewFixesCoreAndVmTests : IDisposable
               </ItemGroup>
             </Project>
             """);
-        WriteFile(Path.Combine(slnDir, @"LibB\LibB.csproj"), """
+        WriteFile(Path.Combine(slnDir, "LibB", "LibB.csproj"), """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <TargetFramework>net8.0</TargetFramework>
               </PropertyGroup>
             </Project>
             """);
-        WriteFile(Path.Combine(slnDir, @"Extra\Extra.csproj"), """
+        WriteFile(Path.Combine(slnDir, "Extra", "Extra.csproj"), """
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup>
                 <TargetFramework>net8.0</TargetFramework>
@@ -614,10 +612,10 @@ public class ReviewFixesCoreAndVmTests : IDisposable
             </Project>
             """);
 
-        WriteFile(Path.Combine(slnDir, @"App\bin\Release\net8.0\App.dll"), "");
-        WriteFile(Path.Combine(slnDir, @"LibA\bin\Release\net8.0\LibA.dll"), "");
-        WriteFile(Path.Combine(slnDir, @"LibB\bin\Release\net8.0\LibB.dll"), "");
-        WriteFile(Path.Combine(slnDir, @"Extra\bin\Release\net8.0\Extra.dll"), "");
+        WriteFile(Path.Combine(slnDir, "App", "bin", "Release", "net8.0", "App.dll"), "");
+        WriteFile(Path.Combine(slnDir, "LibA", "bin", "Release", "net8.0", "LibA.dll"), "");
+        WriteFile(Path.Combine(slnDir, "LibB", "bin", "Release", "net8.0", "LibB.dll"), "");
+        WriteFile(Path.Combine(slnDir, "Extra", "bin", "Release", "net8.0", "Extra.dll"), "");
 
         var slnPath = Path.Combine(slnDir, "Chain.slnx");
         WriteFile(slnPath, """
@@ -878,7 +876,7 @@ public class ReviewFixesCoreAndVmTests : IDisposable
 
     #endregion
 
-    #region WildcardMatcher & FrameworkReferences & SettingsValidator
+    #region WildcardMatcher & FrameworkReferences
 
     [Fact]
     public void WildcardMatcher_AdversarialReDoSPattern_FinishesImmediately()
@@ -901,51 +899,6 @@ public class ReviewFixesCoreAndVmTests : IDisposable
         var scope = (AssemblyRef)FrameworkReferences.Type(module, "System.Security.Cryptography", "SHA256").ResolutionScope;
         scope.Name.String.ShouldBe("System.Security.Cryptography");
         scope.PublicKeyOrToken.Token.ToString().ShouldBe("b03f5f7f11d50a3a");
-    }
-
-    [Fact]
-    public void SettingsValidator_ValidatesMultiLevelNesting_SkipsIndexers_AndHandlesCycles()
-    {
-        var results = new List<ValidationResult>();
-        var root = new DeepRootSettings { Level1 = { Level2 = { Value = 99 } } };
-
-        SettingsValidator.TryValidate(root, results).ShouldBeFalse();
-        results.ShouldContain(r => r.ErrorMessage != null && r.ErrorMessage.StartsWith("Level1.Level2.", StringComparison.Ordinal));
-
-        var validResults = new List<ValidationResult>();
-        SettingsValidator.TryValidate(new DeepRootSettings(), validResults).ShouldBeTrue();
-
-        var a = new CyclicSettings { Count = 1 };
-        var b = new CyclicSettings { Count = 99, Next = a };
-        a.Next = b;
-        var cycleResults = new List<ValidationResult>();
-        SettingsValidator.TryValidate(a, cycleResults).ShouldBeFalse();
-        cycleResults.ShouldContain(r => r.ErrorMessage != null && r.ErrorMessage.StartsWith("Next.", StringComparison.Ordinal));
-    }
-
-    private sealed class DeepLevel2Settings
-    {
-        [Range(1, 10)]
-        public int Value { get; set; } = 5;
-    }
-
-    private sealed class DeepLevel1Settings
-    {
-        public DeepLevel2Settings Level2 { get; set; } = new();
-    }
-
-    private sealed class DeepRootSettings
-    {
-        public DeepLevel1Settings Level1 { get; set; } = new();
-        public string this[int index] => index.ToString();
-    }
-
-    private sealed class CyclicSettings
-    {
-        public CyclicSettings? Next { get; set; }
-
-        [Range(1, 10)]
-        public int Count { get; set; } = 5;
     }
 
     #endregion

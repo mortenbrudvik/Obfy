@@ -222,8 +222,7 @@
         "dependencies": {
           "Mediator.Abstractions": "[3.0.2, )",
           "Obfy.App": "[2.0.0, )",
-          "Obfy.Common": "[2.0.0, )",
-          "Obfy.WebView": "[2.0.0, )"
+          "Obfy.Common": "[2.0.0, )"
         }
       },
       "obfy.webview": {
@@ -231,7 +230,8 @@
         "dependencies": {
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.12, )",
           "Microsoft.Web.WebView2": "[1.0.4314.35, )",
-          "Obfy.Common": "[2.0.0, )"
+          "Obfy.Common": "[2.0.0, )",
+          "Obfy.Interop": "[2.0.0, )"
         }
       },
       "Autofac": {

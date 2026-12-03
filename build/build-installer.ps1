@@ -1,3 +1,4 @@
+#Requires -Version 7
 # Build Obfy Installer
 # Requires: Inno Setup 6 (https://jrsoftware.org/isinfo.php)
 
@@ -505,7 +506,7 @@ function Assert-ProcessedUi {
             throw "The Files screen did not render in the protected desktop app. $(Get-LatestObfyLogTail)"
         }
 
-        $checkJs = '(async () => { const bridge = window.chrome.webview.hostObjects.apibridge; const info = JSON.parse(await bridge.InvokeMethod("app", "info", "{}")); const files = JSON.parse(await bridge.InvokeMethod("files", "get", "{}")); const before = JSON.parse(await bridge.InvokeMethod("settings", "get", "{}")); const applied = JSON.parse(await bridge.InvokeMethod("settings", "applyLevel", JSON.stringify({ level: "Minimal" }))); const after = JSON.parse(await bridge.InvokeMethod("settings", "get", "{}")); const back = JSON.parse(await bridge.InvokeMethod("settings", "applyLevel", JSON.stringify({ level: "Standard" }))); const run = JSON.parse(await bridge.InvokeMethod("run", "get", "{}")); const row = files.data && files.data.files && files.data.files[0]; return JSON.stringify({ infoSuccess: info.success === true, version: info.data && info.data.version, filesKey: !!(files.data && Object.prototype.hasOwnProperty.call(files.data, "files")), hasIncluded: !!(files.data && files.data.hasIncludedFiles), fileName: row && row.name, outputFolder: files.data && files.data.outputFolder, levelBefore: before.data && before.data.level, levelApplied: applied.data && applied.data.level, levelAfter: after.data && after.data.level, techniques: Array.isArray(after.data && after.data.techniques), levelBack: back.data && back.data.level, canStart: !!(run.data && run.data.canStart), blocked: run.data && run.data.blockedReason }); })()'
+        $checkJs = '(async () => { const bridge = window.chrome.webview.hostObjects.apibridge; const info = JSON.parse(await bridge.InvokeMethod("app", "info", "{}")); const files = JSON.parse(await bridge.InvokeMethod("files", "get", "{}")); const before = JSON.parse(await bridge.InvokeMethod("settings", "get", "{}")); const applied = JSON.parse(await bridge.InvokeMethod("settings", "applyLevel", JSON.stringify({ level: "Minimal" }))); const after = JSON.parse(await bridge.InvokeMethod("settings", "get", "{}")); const updated = JSON.parse(await bridge.InvokeMethod("settings", "update", JSON.stringify({ patch: { "controlFlow.enabled": true } }))); const back = JSON.parse(await bridge.InvokeMethod("settings", "applyLevel", JSON.stringify({ level: "Standard" }))); const run = JSON.parse(await bridge.InvokeMethod("run", "get", "{}")); const row = files.data && files.data.files && files.data.files[0]; const cfTech = updated.data && Array.isArray(updated.data.techniques) && updated.data.techniques.find(t => t.id === "controlFlow"); return JSON.stringify({ infoSuccess: info.success === true, version: info.data && info.data.version, filesKey: !!(files.data && Object.prototype.hasOwnProperty.call(files.data, "files")), hasIncluded: !!(files.data && files.data.hasIncludedFiles), fileName: row && row.name, outputFolder: files.data && files.data.outputFolder, levelBefore: before.data && before.data.level, levelApplied: applied.data && applied.data.level, levelAfter: after.data && after.data.level, techniques: Array.isArray(after.data && after.data.techniques), updateSuccess: updated.success === true, updateLevel: updated.data && updated.data.level, updateControlFlow: !!(cfTech && cfTech.enabled === true), levelBack: back.data && back.data.level, canStart: !!(run.data && run.data.canStart), blocked: run.data && run.data.blockedReason }); })()'
         $state = Invoke-DevTools -WebSocketUrl $socketUrl -Expression $checkJs -TimeoutSec 30 | ConvertFrom-Json
         if ($state.infoSuccess -ne $true -or -not $state.version) {
             throw "app.info did not return { success, data.version }. The bridge envelope or AppInfo was renamed."
@@ -515,6 +516,9 @@ function Assert-ProcessedUi {
         }
         if ($state.levelApplied -ne "Minimal" -or $state.levelAfter -ne "Minimal" -or $state.techniques -ne $true) {
             throw "settings.applyLevel did not stick. before=$($state.levelBefore) applied=$($state.levelApplied) after=$($state.levelAfter)"
+        }
+        if ($state.updateSuccess -ne $true -or $state.updateLevel -ne "Custom" -or $state.updateControlFlow -ne $true) {
+            throw "settings.update did not apply controlFlow.enabled=true. success=$($state.updateSuccess) level=$($state.updateLevel) controlFlow=$($state.updateControlFlow)"
         }
         if ($state.levelBack -ne "Standard") {
             throw "settings.applyLevel did not restore Standard before the run (got $($state.levelBack))."
@@ -543,6 +547,18 @@ function Assert-ProcessedUi {
         }
         if (-not $done -or $done.status -ne "Done" -or [int]$done.failed -ne 0 -or -not $done.finished) {
             throw "The protected desktop app did not finish a run. status=$($done.status) failed=$($done.failed) finished=$($done.finished) message=$($done.message)"
+        }
+
+        $postRunJs = '(async () => { const bridge = window.chrome.webview.hostObjects.apibridge; const log = JSON.parse(await bridge.InvokeMethod("log", "get", "{}")); const results = JSON.parse(await bridge.InvokeMethod("results", "summary", "{}")); const symbols = JSON.parse(await bridge.InvokeMethod("results", "symbols", JSON.stringify({ text: null, parentId: null, offset: 0, limit: 20 }))); const firstLine = log.data && Array.isArray(log.data.lines) ? log.data.lines[0] : null; return JSON.stringify({ logSuccess: log.success === true, logCount: log.data && Array.isArray(log.data.lines) ? log.data.lines.length : -1, logHasFields: !!(firstLine && firstLine.timestamp && firstLine.level && firstLine.message), resultsSuccess: results.success === true, resultsState: results.data && results.data.state, resultsGroups: results.data && Array.isArray(results.data.groups) ? results.data.groups.length : -1, symbolsSuccess: symbols.success === true, symbolsItems: Array.isArray(symbols.data && symbols.data.items) }); })()'
+        $postRun = Invoke-DevTools -WebSocketUrl $socketUrl -Expression $postRunJs -TimeoutSec 30 | ConvertFrom-Json
+        if ($postRun.logSuccess -ne $true -or [int]$postRun.logCount -lt 1 -or $postRun.logHasFields -ne $true) {
+            throw "log.get did not return populated log lines under documented fields. success=$($postRun.logSuccess) count=$($postRun.logCount) hasFields=$($postRun.logHasFields)"
+        }
+        if ($postRun.resultsSuccess -ne $true -or $postRun.resultsState -ne "Finished" -or [int]$postRun.resultsGroups -lt 1) {
+            throw "results.summary did not return Finished results with statistic groups. success=$($postRun.resultsSuccess) state=$($postRun.resultsState) groups=$($postRun.resultsGroups)"
+        }
+        if ($postRun.symbolsSuccess -ne $true -or $postRun.symbolsItems -ne $true) {
+            throw "results.symbols did not return a symbols page. success=$($postRun.symbolsSuccess) items=$($postRun.symbolsItems)"
         }
 
         $produced = Join-Path $output "InstallerProbe.dll"
@@ -808,7 +824,6 @@ if (-not $SkipObfuscation -and -not $SkipPublish) {
         "Obfy.Interop.dll",
         "Obfy.WebView.dll",
         "Obfy.Common.dll",
-        "Settings.Core.dll",
         "Logging.Core.dll"
     )
 

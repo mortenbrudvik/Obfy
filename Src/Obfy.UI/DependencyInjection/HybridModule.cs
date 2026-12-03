@@ -26,6 +26,8 @@ public class HybridModule : Module
 
         builder.RegisterType<ApiEventAggregator>().AsSelf().SingleInstance();
 
+        builder.RegisterType<WpfUiDispatcher>().As<IUiDispatcher>().SingleInstance();
+
         // What the application layer publishes events through; resolves the aggregator (and so the web view) on first use.
         builder.RegisterType<ApiEventPublisher>().As<IEventPublisher>().SingleInstance();
 

@@ -18,8 +18,8 @@ public class SymbolMapKeyTests
             "Event:Ns.MyType.Changed",
             "Namespace:Ns",
             "Parameter:index",
-            "Field:Settings.Core.SettingsServiceBase`1._filePath",
-            "Type:Settings.Core.SettingsServiceBase`1"
+            "Field:Ns.SettingsBox`1._filePath",
+            "Type:Ns.SettingsBox`1"
         };
 
         var parsed = SymbolMapKey.ParseAll(keys).ToDictionary(entry => entry.Key);
@@ -34,9 +34,9 @@ public class SymbolMapKeyTests
         parsed["Namespace:Ns"].TypeFullName.ShouldBeNull();
         parsed["Namespace:Ns"].DisplayName.ShouldBe("Ns");
         parsed["Parameter:index"].Kind.ShouldBe(SymbolMapKey.ParameterKind);
-        parsed["Field:Settings.Core.SettingsServiceBase`1._filePath"].TypeFullName
-            .ShouldBe("Settings.Core.SettingsServiceBase`1");
-        parsed["Field:Settings.Core.SettingsServiceBase`1._filePath"].DisplayName.ShouldBe("_filePath");
+        parsed["Field:Ns.SettingsBox`1._filePath"].TypeFullName
+            .ShouldBe("Ns.SettingsBox`1");
+        parsed["Field:Ns.SettingsBox`1._filePath"].DisplayName.ShouldBe("_filePath");
     }
 
     [Fact]

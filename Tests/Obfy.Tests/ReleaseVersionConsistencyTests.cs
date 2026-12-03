@@ -98,7 +98,10 @@ public class ReleaseVersionConsistencyTests
     [Theory]
     [InlineData("Src/Obfy.Console/Obfy.Console.csproj")]
     [InlineData("Src/Obfy.Core/Obfy.Core.csproj")]
-    [InlineData("Src/Settings.Core/Settings.Core.csproj")]
+    [InlineData("Src/Logging.Core/Logging.Core.csproj")]
+    [InlineData("Src/Obfy.App/Obfy.App.csproj")]
+    [InlineData("Src/Obfy.Interop/Obfy.Interop.csproj")]
+    [InlineData("Src/Obfy.Common/Obfy.Common.csproj")]
     public void SrcProjects_EvaluateToTheVersionInVersionJson(string project)
     {
         EvaluateVersion(project).ShouldBe(VersionJsonVersion(), $"{project} Version");

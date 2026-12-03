@@ -13,6 +13,7 @@ using Obfy.Core.DependencyInjection;
 using Obfy.Core.Models;
 using Obfy.Core.Pipeline;
 using Obfy.Core.Services;
+using Obfy.Tests.CoreServices;
 using Shouldly;
 
 namespace Obfy.Tests;
@@ -75,15 +76,6 @@ public class OutputWriteTests
 
     private static bool ContainsUtf16(byte[] bytes, string text) =>
         bytes.AsSpan().IndexOf(Encoding.Unicode.GetBytes(text)) >= 0;
-
-    private static void WriteSnk(string path)
-    {
-#pragma warning disable SYSLIB0028, CA1416
-        var cspParams = new CspParameters { KeyNumber = (int)KeyNumber.Signature };
-        using var csp = new RSACryptoServiceProvider(1024, cspParams);
-        File.WriteAllBytes(path, csp.ExportCspBlob(includePrivateParameters: true));
-#pragma warning restore SYSLIB0028, CA1416
-    }
 
     private static string InvokeFirstStringReturningInstanceMethod(string assemblyPath)
     {
@@ -168,13 +160,14 @@ public class OutputWriteTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task Output_WithMethodEncryptionAntiTamperAndSigning_StillRunsStaysSignedAndLeaksNothing()
     {
         var dir = NewDir("heaps-features");
         try
         {
             var snk = Path.Combine(dir, "test.snk");
-            WriteSnk(snk);
+            CoreServicesTestSupport.WriteSnk(snk);
             var input = Compile(SecretSource, dir, "SecretFeatLib");
             var output = Path.Combine(dir, "SecretFeatLib.obf.dll");
 
@@ -492,8 +485,12 @@ public class OutputWriteTests
             await ok.SaveAsync(okContext, target);
 
             logger.Lines.ShouldNotBeEmpty();
-            logger.Lines.ShouldContain(l => l.Contains("temporary output file (IOException)"),
-                "the locked temp file must produce the type-only cleanup warning");
+            // On POSIX, unlink(2) succeeds on open files, so temp cleanup only fails under Windows FileShare.None locking.
+            if (OperatingSystem.IsWindows())
+            {
+                logger.Lines.ShouldContain(l => l.Contains("temporary output file (IOException)"),
+                    "the locked temp file must produce the type-only cleanup warning");
+            }
             foreach (var line in logger.Lines)
             {
                 line.ShouldNotContain("UniqueDirMarker7431");

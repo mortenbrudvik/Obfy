@@ -18,6 +18,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Obfy.Common\Obfy.Common.csproj" />
+    <ProjectReference Include="..\Obfy.Interop\Obfy.Interop.csproj" />
   </ItemGroup>
 
 </Project>

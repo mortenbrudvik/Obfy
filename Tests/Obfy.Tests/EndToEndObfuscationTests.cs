@@ -18,6 +18,7 @@ using Obfy.Core.Obfuscators.Assembly;
 using Obfy.Core.Pipeline;
 using Obfy.Core.Services;
 using Obfy.Core.Utilities;
+using Obfy.Tests.CoreServices;
 using Shouldly;
 
 namespace Obfy.Tests;
@@ -1914,7 +1915,7 @@ public class EndToEndObfuscationTests
 
             // Attack 4: On a strong-name-signed assembly, tampering with any byte outside the SN signature fails.
             var snkPath = Path.Combine(dir, "signed.snk");
-            WriteSnk(snkPath);
+            CoreServicesTestSupport.WriteSnk(snkPath);
             var signedSettings = new ObfySettings
             {
                 Level = ObfuscationLevel.Custom,
@@ -2069,6 +2070,7 @@ public class EndToEndObfuscationTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task MethodEncryption_RoundTripsOnRealAssembly()
     {
         const string source = """
@@ -2117,6 +2119,7 @@ public class EndToEndObfuscationTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task MethodEncryption_TwoMethods_RoundTripWithDistinctKeys()
     {
         const string source = """
@@ -2171,6 +2174,7 @@ public class EndToEndObfuscationTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task Aggressive_FullPipeline_RunsOnRealAssembly()
     {
         // Individual technique tests would not catch interactions such as switch flattening after
@@ -2267,6 +2271,7 @@ public class EndToEndObfuscationTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task MethodEncryptionAndAntiTamper_WithSnk_StillRunsAndStaysSigned()
     {
         const string source = """
@@ -2286,7 +2291,7 @@ public class EndToEndObfuscationTests
         try
         {
             var snkPath = Path.Combine(dir, "test.snk");
-            WriteSnk(snkPath);
+            CoreServicesTestSupport.WriteSnk(snkPath);
 
             var input = CompileToAssembly(source, dir, "SignMcLib");
             var output = Path.Combine(dir, "SignMcLib.obf.dll");
@@ -2843,6 +2848,7 @@ public class EndToEndObfuscationTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task AntiDump_WindowsAssemblyStillStarts()
     {
         OperatingSystem.IsWindows().ShouldBeTrue();
@@ -3112,15 +3118,6 @@ public class EndToEndObfuscationTests
         {
             alc.Unload();
         }
-    }
-
-    private static void WriteSnk(string path)
-    {
-#pragma warning disable SYSLIB0028, CA1416
-        var cspParams = new CspParameters { KeyNumber = (int)KeyNumber.Signature };
-        using var csp = new RSACryptoServiceProvider(1024, cspParams);
-        File.WriteAllBytes(path, csp.ExportCspBlob(includePrivateParameters: true));
-#pragma warning restore SYSLIB0028, CA1416
     }
 
     [Fact]

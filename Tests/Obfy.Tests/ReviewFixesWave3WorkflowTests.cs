@@ -142,6 +142,65 @@ public class ReviewFixesWave3WorkflowTests
         stepBlock.ShouldNotContain("if: success() || failure()");
     }
 
+    [Fact]
+    public void CiWorkflow_NativeHostStep_FailsOnBinaryDrift()
+    {
+        var ci = ReadWorkflow("ci.yml");
+        var buildJob = ExtractJobBlock(ci, "build");
+        var stepBlock = ExtractStepBlock(buildJob, "Native host sources match the committed stamp");
+
+        stepBlock.ShouldContain("git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe");
+        stepBlock.ShouldContain("::error::");
+        stepBlock.ShouldNotContain("::warning::");
+        stepBlock.ShouldContain("exit $LASTEXITCODE");
+    }
+
+    [Fact]
+    public void CiWorkflow_UiTests_CleanUpWebView2PolicyOnAlways()
+    {
+        var ci = ReadWorkflow("ci.yml");
+        var buildJob = ExtractJobBlock(ci, "build");
+        var stepBlock = ExtractStepBlock(buildJob, "Cleanup WebView2 policy");
+
+        stepBlock.ShouldContain("if: always()");
+        stepBlock.ShouldContain("AdditionalBrowserArguments");
+        stepBlock.ShouldContain("Remove-ItemProperty");
+        stepBlock.ShouldContain("ObfyUI.exe");
+    }
+
+    [Fact]
+    public void CiWorkflow_LinuxAndMacOsJobs_RunAppAndCoreCrossPlatformTests()
+    {
+        var ci = ReadWorkflow("ci.yml");
+        foreach (var jobName in new[] { "linux-cli", "macos-cli" })
+        {
+            var jobBlock = ExtractJobBlock(ci, jobName);
+            jobBlock.ShouldContain("Tests/Obfy.Console.Tests/Obfy.Console.Tests.csproj");
+            jobBlock.ShouldContain("Tests/Obfy.App.Tests/Obfy.App.Tests.csproj");
+            jobBlock.ShouldContain("Tests/Obfy.Tests/Obfy.Tests.csproj");
+            jobBlock.ShouldContain("Category!=WindowsOnly");
+            jobBlock.ShouldNotContain("dotnet build");
+        }
+    }
+
+    [Fact]
+    public void PackageWorkflow_RebuildsAndVerifiesNativeHostBeforePackaging()
+    {
+        var packageYaml = ReadWorkflow("package.yml");
+        var jobBlock = ExtractJobBlock(packageYaml, "package");
+        var verifyStep = ExtractStepBlock(jobBlock, "Rebuild and verify native packer host");
+
+        verifyStep.ShouldContain("Src/Obfy.NativeHost/build.ps1");
+        verifyStep.ShouldContain("Test-NativeHostSourceStamp.ps1 -FromGitHead");
+        verifyStep.ShouldContain("git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe");
+
+        var verifyIdx = jobBlock.IndexOf("Rebuild and verify native packer host", StringComparison.Ordinal);
+        var msixIdx = jobBlock.IndexOf("Build MSIX", StringComparison.Ordinal);
+        var installerIdx = jobBlock.IndexOf("Build Inno installer", StringComparison.Ordinal);
+        verifyIdx.ShouldBeLessThan(msixIdx);
+        verifyIdx.ShouldBeLessThan(installerIdx);
+    }
+
     private static void AssertDependabotEcosystem(string yaml, string ecosystem, string expectedDirectory)
     {
         var pattern = $@"-[ \t]*package-ecosystem:[ \t]*[""']?{Regex.Escape(ecosystem)}[""']?[ \t]*\r?\n[ \t]*directory:[ \t]*[""']?{Regex.Escape(expectedDirectory)}[""']?[ \t]*\r?\n[ \t]*schedule:[ \t]*\r?\n[ \t]*interval:[ \t]*[""']?weekly[""']?";

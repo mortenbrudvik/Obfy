@@ -4,7 +4,6 @@ using Obfy.App.Features.App;
 using Obfy.Interop;
 using Obfy.UI.ViewModels;
 using Obfy.UI.Views;
-using Obfy.WebView;
 using Shouldly;
 
 namespace Obfy.UI.Tests.Shell;

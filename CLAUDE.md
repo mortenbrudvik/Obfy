@@ -7,16 +7,16 @@ Obfy is a professional .NET obfuscation tool that protects C# assemblies and sou
 ```
 Obfy/
 ├── Src/
-│   ├── Obfy.Console/          # CLI entry point (System.CommandLine)
+│   ├── Obfy.Console/          # CLI entry point (System.CommandLine; builder, runner, planner, loader, renderer, Wizard/)
 │   ├── Obfy.UI/               # WPF shell hosting WebView2; composition root
 │   │   ├── Views/             # ShellWindow (title bar, WebView2, native failure panel)
 │   │   ├── ViewModels/        # ShellViewModel (the only ViewModel)
-│   │   ├── Services/          # Theme sync, native file dialogs, shutdown coordination
+│   │   ├── Services/          # Theme sync, native file dialogs, shutdown coordination, WpfUiDispatcher
 │   │   └── DependencyInjection/ # Autofac modules, HybridBootstrap (Mediator + bridge wiring)
 │   ├── Obfy.App/              # WPF-free UI logic: sessions and Mediator requests/handlers
 │   │   ├── Sessions/          # ProtectionSession, InputSession, LogBuffer, ResultsStore, RunCoordinator
 │   │   └── Features/<Area>/   # One folder per bridge area: App, Files, Log, Output, Preview, Results, Run, Settings
-│   ├── Obfy.Interop/          # The bridge: ApiBridge, ApiRegistry, ApiRegistrations, IpcNames, event aggregator
+│   ├── Obfy.Interop/          # The bridge (net10.0, WPF-free): ApiBridge, ApiRegistry, ApiRegistrations, IpcNames, IWebViewInterop, IUiDispatcher, event aggregator
 │   ├── Obfy.WebView/          # WebView2 control + handler (virtual host, allowed origins, host object)
 │   ├── Obfy.Common/           # JsonUtils (camelCase IPC/config JSON)
 │   ├── WebApp/                # React + Vite + TypeScript page (not a .NET project)
@@ -30,10 +30,10 @@ Obfy/
 │   │   ├── Pipeline/          # Obfuscation pipeline orchestration
 │   │   ├── Services/          # Core services
 │   │   └── Utilities/         # Helper classes (NativePacker, ManagedLauncherPacker)
+│   ├── Obfy.VmRuntime/        # netstandard2.0 bytecode interpreter imported into protected assemblies by Virtualization
 │   ├── Obfy.NativeHost/       # Prebuilt win-x64 CLR-host stub (not in Obfy.sln)
 │   ├── Obfy.PackedBootstrap/  # Managed bootstrap loaded by the native host
 │   ├── Obfy.VSCode/           # VS Code stub (schema + problem matcher)
-│   ├── Settings.Core/         # JSON settings persistence
 │   └── Logging.Core/          # NLog logging infrastructure
 ├── Tests/
 │   ├── Obfy.Tests/            # Core unit tests
@@ -49,13 +49,18 @@ Obfy/
 ├── package/                   # MSIX manifest and Store assets
 ├── version.json               # The product version: the only place it is written
 ├── build/                     # Build scripts and installer
-│   ├── build-installer.ps1    # Installer build: publish, self-protect, start checks, Inno Setup
+│   ├── build-installer.ps1    # Installer build (PowerShell 7+): publish, self-protect, start checks, Inno Setup
 │   ├── self-obfuscation.json  # Settings the installer protects Obfy's own assemblies with
 │   ├── Get-ProductVersion.ps1 # Reads and validates version.json
-│   ├── build-msix.ps1         # MSIX package for Store / sideload
+│   ├── Resolve-PackageVersion.ps1 # Validates release tag/version against version.json
+│   ├── build-msix.ps1         # MSIX package for Store / sideload (with CLI --version smoke check)
 │   ├── generate-msix-assets.ps1 # Store logo/splash assets from app.png
 │   ├── ObfySetup.iss          # Inno Setup script
-│   └── generate-icon.ps1      # Icon generation
+│   ├── generate-icon.ps1      # Icon generation
+│   ├── Get-NativeHostSourceStamp.ps1 # Computes SHA-256 over native host sources
+│   ├── Test-NativeHostSourceStamp.ps1 # Verifies checked-in dist/sources.sha256 matches sources
+│   ├── Assert-NoSkippedTests.ps1 # Fails TRX runs if any selected test was skipped or missing
+│   └── copy-to-onedrive.ps1   # Copies release artifacts to OneDrive staging folder
 └── .claude/                   # Claude Code configuration
 ```
 
@@ -225,12 +230,12 @@ Uses Autofac with module-based registration (`ObfuscationModule`).
 | `Obfy.Core/Obfuscators/IObfuscator.cs` | Core interface for all obfuscators |
 | `Obfy.Core/Pipeline/ObfuscationPipeline.cs` | Orchestrates obfuscator execution |
 | `Obfy.Core/Models/ObfySettings.cs` | Complete configuration model |
-| `Obfy.Console/Program.cs` | CLI entry point |
+| `Obfy.Console/Program.cs` | CLI entry point (delegating to `CliCommandBuilder`, `CliExecutionRunner`, `CliOutputPlanner`, `CliSettingsLoader`, `CliConsoleRenderer`) |
 | `Obfy.UI/Views/ShellWindow.xaml` | Shell window: title bar, WebView2, native failure panel |
 | `Obfy.UI/ViewModels/ShellViewModel.cs` | Shell VM: WebView2 setup (dev server vs `Assets\`), profile folder, failure-panel commands |
 | `Obfy.UI/DependencyInjection/HybridBootstrap.cs` | Wires Mediator, the bridge and the sessions |
 | `Obfy.App/Sessions/*.cs` | ProtectionSession, InputSession, LogBuffer, ResultsStore, RunCoordinator (all UI logic) |
-| `Obfy.Interop/ApiBridge.cs` | The `apibridge` host object |
+| `Obfy.Interop/ApiBridge.cs`, `IWebViewInterop.cs`, `IUiDispatcher.cs` | The `apibridge` host object, WebView posting contract, and dispatcher abstraction (`net10.0`, WPF-free) |
 | `Obfy.Interop/ApiRegistrations.cs`, `IpcNames.cs` | Every endpoint the page may call, and the names it uses |
 | `Obfy.App/Features/App/GuideLinks.cs` | Allowlist of online-guide section ids the page may open (`app.openGuide`) |
 | `Obfy.Interop/ApiEventAggregator.cs` | Host-to-page event push |
@@ -273,8 +278,8 @@ git worktree add .worktrees/<branch-name> -b <branch-name>
 ## Version and installer
 
 - **Version**: `version.json` holds exactly three integer keys, `major`, `minor` and `patch` (0 to 65535, no leading zeros, nothing else), and is the only place the product version is written. `Directory.Build.props` gives it to every project under `Src` as `Version` (assembly, file, informational and NuGet package version), except `Obfy.PackedBootstrap` and `Obfy.VmRuntime`. `build-installer.ps1` reads it through `build/Get-ProductVersion.ps1` and passes `/DMyAppVersion` to ISCC (`ObfySetup.iss` has no default and stops with `#error` without it). `build-msix.ps1` stamps the package `Identity Version` from it. `publish.yml` runs `build/Resolve-PackageVersion.ps1 -VersionFile`, so a release tag (or the manual input) must carry the same `major.minor.patch`; a prerelease suffix on the tag is allowed, and `-p:Version=...` overrides the file for the build. The publish job runs in the GitHub Environment `nuget-publish` (a required reviewer; `main` and `v*` tags only; set in the repository settings), so every publish waits for approval before its first step. The one copy kept by hand is the `Identity Version` snapshot in `package/AppxManifest.xml` (`major.minor.patch.0`): a test fails until it matches. A test also fails if a project or props file states a `<Version>`, so never add one
-- **Installer build** (`build/build-installer.ps1`, seven steps: find Inno Setup, clean the publish folders, publish the CLI, publish the UI, protect and check, prepare the output folder and the WebView2 bootstrapper, compile the installer). Step 5 protects Obfy's own assemblies (`obfy.dll`, `ObfyUI.dll`, `Obfy.App`, `Obfy.Core`, `Obfy.Interop`, `Obfy.WebView`, `Obfy.Common`, `Settings.Core`, `Logging.Core`) with a copy of the freshly published `obfy.exe`, in **one closed-set run per publish folder** (`build/publish` for the CLI, `build/publish-ui` for the app), because the assemblies call each other: protecting them one at a time renames public types in Obfy.Core while the CLI still calls the old names (`InstallerSelfProtectionScenarioTests` runs both ways). Nothing is copied back until every output exists. The settings are the whole of `build/self-obfuscation.json`, passed with `-c` and no technique flags: string encryption, control flow (switch mode, intensity 50), symbol renaming (`preservePublicApi: false`, `preserveXaml: true`) and metadata removal, with `exclusions` for the names the shipped programs read at run time (`Obfy.Core.Models`, `Obfy.App.Models`, `*Request`, `AppInfo`, `ApiError`, `UiPreferences`, `<>*`). A name that a program reads and the renamer takes will fail the checks below; add it to `exclusions` there
-- **Start checks** (still step 5, before the temp folders are removed and before any packaging). `Assert-ProcessedCli` runs the protected `obfy.exe`: `--version` prints a version; it builds a throw-away net10.0 console project under `%TEMP%`, protects it at `-l standard` (the output must report encrypted strings) and runs the result; `config generate` must write `"level"` and `"stringEncryption"`; and a handwritten configuration with every protection off must load without "Unknown configuration key", report "No transformations were applied", and give an output that runs. `Assert-ProcessedUi` starts the protected `ObfyUI.exe` on that probe with its own WebView2 profile and preferences (`OBFY_WEBVIEW2_USER_DATA`, `OBFY_UI_PREFERENCES`) and a debug port, then reads the page over the DevTools protocol: the Files screen is shown (not the crash view) and the bridge exists; `app.info`, `files.get` and `settings.applyLevel` answer with the documented names; a run started through `run.start` finishes with no failures within 120 seconds; and the assembly it wrote runs. It needs an interactive Windows session and the WebView2 Runtime, and when the shell is elevated it sets the machine policy `HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments` for `ObfyUI.exe` (an elevated WebView2 host ignores the environment variable, as in the CI UI-test step) and puts it back afterwards. It does not prove every screen, the native file dialog or a machine with no desktop
+- **Installer build** (`build/build-installer.ps1`, `#Requires -Version 7`, seven steps: find Inno Setup, clean the publish folders, publish the CLI, publish the UI, protect and check, prepare the output folder and the WebView2 bootstrapper, compile the installer). Step 5 protects Obfy's own assemblies (`obfy.dll`, `ObfyUI.dll`, `Obfy.App`, `Obfy.Core`, `Obfy.Interop`, `Obfy.WebView`, `Obfy.Common`, `Logging.Core`) with a copy of the freshly published `obfy.exe`, in **one closed-set run per publish folder** (`build/publish` for the CLI, `build/publish-ui` for the app), because the assemblies call each other: protecting them one at a time renames public types in Obfy.Core while the CLI still calls the old names (`InstallerSelfProtectionScenarioTests` runs both ways). Nothing is copied back until every output exists. The settings are the whole of `build/self-obfuscation.json`, passed with `-c` and no technique flags: string encryption, control flow (switch mode, intensity 50), symbol renaming (`preservePublicApi: false`, `preserveXaml: true`) and metadata removal, with `exclusions` for the names the shipped programs read at run time (`Obfy.Core.Models`, `Obfy.App.Models`, `*Request`, `AppInfo`, `ApiError`, `UiPreferences`, `<>*`). `build/build-msix.ps1` also runs an `obfy.exe --version` smoke check after publishing and before `makeappx.exe`. A name that a program reads and the renamer takes will fail the checks below; add it to `exclusions` there
+- **Start checks** (still step 5, before the temp folders are removed and before any packaging). `Assert-ProcessedCli` runs the protected `obfy.exe`: `--version` prints a version; it builds a throw-away net10.0 console project under `%TEMP%`, protects it at `-l standard` (the output must report encrypted strings) and runs the result; `config generate` must write `"level"` and `"stringEncryption"`; and a handwritten configuration with every protection off must load without "Unknown configuration key", report "No transformations were applied", and give an output that runs. `Assert-ProcessedUi` starts the protected `ObfyUI.exe` on that probe with its own WebView2 profile and preferences (`OBFY_WEBVIEW2_USER_DATA`, `OBFY_UI_PREFERENCES`) and a debug port, then reads the page over the DevTools protocol: the Files screen is shown (not the crash view) and the bridge exists; `app.info`, `files.get`, `settings.applyLevel`, `settings.update`, `log.get`, `results.summary` and `results.symbols` answer with the documented shapes; a run started through `run.start` finishes with no failures within 120 seconds; and the assembly it wrote runs. It needs an interactive Windows session and the WebView2 Runtime, and when the shell is elevated it sets the machine policy `HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments` for `ObfyUI.exe` (an elevated WebView2 host ignores the environment variable, as in the CI UI-test step) and puts it back afterwards. It does not prove every screen, the native file dialog or a machine with no desktop
 - **When a check fails** the script throws and no installer is built. The error carries the command's own output, and the failures where the app exits early, opens no debug port or page, does not draw the Files screen, or exits during the run end with the tail of the newest log in `%LOCALAPPDATA%\Obfy\Logs`. The protected files stay in `build/publish` and `build/publish-ui`, so run `build\publish\obfy.exe` or `build\publish-ui\ObfyUI.exe` by hand; `build/temp-obfy`, `obfuscated-cli` and `obfuscated-ui` are removed by the next run. `-SkipObfuscation` and `-SkipPublish` skip protection and the checks. `.github/workflows/package.yml` runs the script on the Windows runner
 
 ## Data Storage

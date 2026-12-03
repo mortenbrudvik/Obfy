@@ -62,12 +62,14 @@ Obfy/
 │   ├── Obfy.Core/          # Core obfuscation logic
 │   ├── Obfy.Common/        # JsonUtils (camelCase IPC/config JSON)
 │   ├── Obfy.App/           # WPF-free UI logic: sessions + Mediator requests/handlers (Features/<Area>)
-│   ├── Obfy.Interop/       # The bridge: ApiBridge, ApiRegistry, ApiRegistrations, IpcNames, events
+│   ├── Obfy.Interop/       # The bridge (`net10.0`, WPF-free): ApiBridge, ApiRegistry, ApiRegistrations, IpcNames, IWebViewInterop, IUiDispatcher, events
 │   ├── Obfy.WebView/       # WebView2 control + handler
 │   ├── Obfy.UI/            # WPF shell (ShellWindow) hosting WebView2
 │   ├── WebApp/             # React + Vite + TypeScript page (tests: npm run test:run)
+│   ├── Obfy.VmRuntime/     # netstandard2.0 bytecode interpreter imported into protected assemblies by Virtualization
+│   ├── Obfy.NativeHost/    # Prebuilt win-x64 CLR-host stub (not in Obfy.sln)
+│   ├── Obfy.PackedBootstrap/ # Managed bootstrap loaded by the native host
 │   ├── Obfy.VSCode/        # VS Code stub (schema + problem matcher)
-│   ├── Settings.Core/      # Configuration management
 │   └── Logging.Core/       # Logging infrastructure
 ├── Tests/
 │   ├── Obfy.Tests/              # Core unit tests

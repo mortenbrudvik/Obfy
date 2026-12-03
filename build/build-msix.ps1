@@ -321,6 +321,18 @@ if ($MakePri -and -not $SkipPri) {
     }
 }
 
+# Lightweight post-publish smoke check before MakeAppx packs the layout
+Write-Host "  Verifying published CLI ($cliExe --version)..." -ForegroundColor Gray
+$expectedCliVersion = $PackageVersion -replace '\.0$', ''
+$cliVersionOutput = (& $cliExe --version 2>&1 | Out-String).Trim()
+if ($LASTEXITCODE -ne 0) {
+    throw "Published obfy.exe --version failed (exit $LASTEXITCODE): $cliVersionOutput"
+}
+if (-not $cliVersionOutput.StartsWith($expectedCliVersion, [System.StringComparison]::Ordinal)) {
+    throw "Published obfy.exe --version printed '$cliVersionOutput', expected prefix '$expectedCliVersion'"
+}
+Write-Host "  CLI smoke check passed: $cliVersionOutput" -ForegroundColor Green
+
 # Step 6: Pack
 Write-Host "[6/7] Packing MSIX..." -ForegroundColor Yellow
 $PackageFileName = "Obfy-$PackageVersion-x64.msix"

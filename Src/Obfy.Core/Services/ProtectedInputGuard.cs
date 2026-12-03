@@ -12,8 +12,8 @@ namespace Obfy.Core.Services;
 /// Benign metadata attributes (<c>Obfy.Runtime.WatermarkAttribute</c>) are ignored so re-obfuscating a
 /// watermarked assembly triggers watermark replacement rather than failing.
 /// Helper types that symbol renaming already renamed away are not recognisable and do not collide with the
-/// next run's hard-coded names. The repo's own self-obfuscation inputs (obfy, Obfy.Core, Settings.Core,
-/// Logging.Core) define no <c>Obfy.Runtime</c> types: Obfy.VmRuntime travels as an embedded resource.
+/// next run's hard-coded names. The repo's own self-obfuscation inputs (obfy, Obfy.Core, Logging.Core, etc.)
+/// define no <c>Obfy.Runtime</c> types: Obfy.VmRuntime travels as an embedded resource.
 /// </summary>
 internal static class ProtectedInputGuard
 {

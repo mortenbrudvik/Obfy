@@ -200,11 +200,10 @@ public class CoreServicesWarningsTests : IDisposable
 
     [Theory]
     [InlineData("Obfy.Core.dll")]
-    [InlineData("Settings.Core.dll")]
     [InlineData("Logging.Core.dll")]
     public void ProtectedInputGuard_DoesNotFlagObfysOwnSelfObfuscationInputs(string assemblyFile)
     {
-        // build/build-installer.ps1 runs Obfy over obfy.dll, Obfy.Core.dll, Settings.Core.dll and Logging.Core.dll.
+        // build/build-installer.ps1 runs Obfy over obfy.dll, Obfy.Core.dll, and Logging.Core.dll (plus UI/App/Interop/WebView/Common).
         // None of them may carry Obfy.Runtime.* types, or the release build would be refused.
         using var module = dnlib.DotNet.ModuleDefMD.Load(Path.Combine(AppContext.BaseDirectory, assemblyFile));
 

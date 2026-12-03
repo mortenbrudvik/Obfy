@@ -5,6 +5,7 @@ using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Obfy.Core.Models;
 
 namespace Obfy.Core.Utilities;
@@ -436,13 +437,28 @@ public static class IncrementalCache
     /// <summary>The wire shape of the file. Numbers, hashes and the key, nothing else.</summary>
     private sealed class EntryFile
     {
+        [JsonPropertyName("format")]
         public int Format { get; set; }
+
+        [JsonPropertyName("key")]
         public string? Key { get; set; }
+
+        [JsonPropertyName("statistics")]
         public ObfuscationStatistics? Statistics { get; set; }
+
+        [JsonPropertyName("symbolMapEntries")]
         public int SymbolMapEntries { get; set; }
+
+        [JsonPropertyName("skippedItems")]
         public int SkippedItems { get; set; }
+
+        [JsonPropertyName("warnings")]
         public int Warnings { get; set; }
+
+        [JsonPropertyName("output")]
         public FileFingerprint? Output { get; set; }
+
+        [JsonPropertyName("companions")]
         public List<FileFingerprint>? Companions { get; set; }
     }
 
@@ -624,11 +640,14 @@ internal sealed record CachedRun(ObfuscationStatistics Statistics, int SymbolMap
 /// </summary>
 internal sealed class FileFingerprint
 {
+    [JsonPropertyName("length")]
     public long Length { get; set; }
+
+    [JsonPropertyName("sha256")]
     public string? Sha256 { get; set; }
 
     /// <summary>A stored value that can be compared: a length and a 64-digit hex hash.</summary>
-    [System.Text.Json.Serialization.JsonIgnore]
+    [JsonIgnore]
     public bool IsWellFormed =>
         Length >= 0 && Sha256 is { Length: 64 } hash && hash.All(static c => char.IsAsciiHexDigit(c));
 

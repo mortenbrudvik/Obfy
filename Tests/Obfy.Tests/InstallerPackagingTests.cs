@@ -86,16 +86,29 @@ public class InstallerPackagingTests
         {
             "obfy.dll", "ObfyUI.dll", "Obfy.App.dll", "Obfy.Core.dll",
             "Obfy.Interop.dll", "Obfy.WebView.dll", "Obfy.Common.dll",
-            "Settings.Core.dll", "Logging.Core.dll"
+            "Logging.Core.dll"
         })
         {
             step.ShouldContain("\"" + name + "\"");
         }
 
+        step.ShouldNotContain("\"Settings.Core.dll\"");
         step.ShouldNotContain("\"Obfy.UI.dll\"");
 
         step.ShouldContain("Protect-ProductAssemblies $PublishDir $ObfuscatedCliDir");
         step.ShouldContain("Protect-ProductAssemblies $PublishDirUI $ObfuscatedUiDir");
+    }
+
+    [Fact]
+    public void InstallerScript_RequiresPowerShell7_AndProbesExtendedUiEndpoints()
+    {
+        var script = File.ReadAllText(InstallerScriptPath);
+
+        script.Split('\n').First().TrimEnd('\r').ShouldBe("#Requires -Version 7");
+        script.ShouldContain("InvokeMethod(\"settings\", \"update\"");
+        script.ShouldContain("InvokeMethod(\"log\", \"get\"");
+        script.ShouldContain("InvokeMethod(\"results\", \"summary\"");
+        script.ShouldContain("InvokeMethod(\"results\", \"symbols\"");
     }
 
     [Fact]

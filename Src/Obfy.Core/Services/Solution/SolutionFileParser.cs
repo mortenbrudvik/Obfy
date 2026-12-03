@@ -13,8 +13,10 @@ public readonly record struct SolutionProjectRef(string Name, string RelativePat
 /// </summary>
 public static class SolutionFileParser
 {
+    private const string SolutionFolderTypeGuid = "{2150E333-8FDC-42A3-9474-1A3956D46DE8}";
+
     private static readonly Regex SlnProjectLine = new(
-        @"^Project\(""[^""]+""\)\s*=\s*""([^""]+)""\s*,\s*""([^""]+)""",
+        @"^Project\(""([^""]+)""\)\s*=\s*""([^""]+)""\s*,\s*""([^""]+)""",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     /// <summary>
@@ -48,8 +50,12 @@ public static class SolutionFileParser
             if (!match.Success)
                 continue;
 
-            var name = UnescapeQuotes(match.Groups[1].Value);
-            var relativePath = UnescapeQuotes(match.Groups[2].Value);
+            var typeGuid = match.Groups[1].Value;
+            if (typeGuid.Equals(SolutionFolderTypeGuid, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var name = UnescapeQuotes(match.Groups[2].Value);
+            var relativePath = UnescapeQuotes(match.Groups[3].Value);
             results.Add(new SolutionProjectRef(name, relativePath));
         }
 

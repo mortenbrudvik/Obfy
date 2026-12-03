@@ -269,6 +269,18 @@ public class MsixPackageTests
     }
 
     [Fact]
+    public void BuildScript_RunsCliVersionSmokeCheckBeforeMakeAppx()
+    {
+        var script = ReadBuildScript();
+        var smoke = script.IndexOf("$cliExe --version", StringComparison.Ordinal);
+        var pack = script.IndexOf("Invoke-NativeLogged -FilePath $MakeAppx", StringComparison.Ordinal);
+
+        smoke.ShouldBeGreaterThanOrEqualTo(0);
+        pack.ShouldBeGreaterThan(smoke);
+        script.ShouldContain("expected prefix '$expectedCliVersion'");
+    }
+
+    [Fact]
     public void AssetGenerator_RequiresStaAndWpfAssemblies()
     {
         var script = File.ReadAllText(AssetGeneratorPath);

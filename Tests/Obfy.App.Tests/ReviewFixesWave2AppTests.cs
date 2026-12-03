@@ -142,13 +142,13 @@ public sealed class ReviewFixesWave2AppTests : IDisposable
             var adsCollision = OutputCollisions.Find([input], plan, defaultPlan: null, symbolMapPath: adsPath);
             adsCollision.ShouldNotBeNull();
             adsCollision.Message.ShouldContain("alternate data stream");
-        }
 
-        var uncListed = @"\\?\UNC\server\share\out\App.dll";
-        var uncOutput = @"\\server\share\out\App.dll";
-        var uncPlan = new OutputPlan(OutputMode.Each, @"\\server\share\out", null, "hint", [new PlannedOutput(input, uncOutput)]);
-        var uncCollision = OutputCollisions.Find([uncListed], uncPlan, defaultPlan: null, probe: new NoopProbe());
-        uncCollision.ShouldNotBeNull();
+            var uncListed = @"\\?\UNC\server\share\out\App.dll";
+            var uncOutput = @"\\server\share\out\App.dll";
+            var uncPlan = new OutputPlan(OutputMode.Each, @"\\server\share\out", null, "hint", [new PlannedOutput(input, uncOutput)]);
+            var uncCollision = OutputCollisions.Find([uncListed], uncPlan, defaultPlan: null, probe: new NoopProbe());
+            uncCollision.ShouldNotBeNull();
+        }
     }
 
     [Fact]

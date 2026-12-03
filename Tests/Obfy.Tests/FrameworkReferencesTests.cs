@@ -343,13 +343,13 @@ public class FrameworkReferencesTests
     }
 
     /// <summary>
-    /// A real SDK-built assembly (Settings.Core, core library System.Runtime) protected with every technique that
+    /// A real SDK-built assembly (Logging.Core, core library System.Runtime) protected with every technique that
     /// injects code resolves on the runtime these tests run on.
     /// </summary>
     [Fact]
     public async Task SdkBuiltAssembly_AfterProtection_ReferencesOnlyWhatTheRunningFrameworkHas()
     {
-        var input = typeof(Settings.Core.SettingsServiceBase<>).Assembly.Location;
+        var input = typeof(Logging.Core.DependencyInjection.LoggingModule).Assembly.Location;
         var directory = Path.Combine(Path.GetTempPath(), "obfy-fwref-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(directory);
         try
@@ -373,7 +373,7 @@ public class FrameworkReferencesTests
             settings.Watermark.Id = "framework-references";
             settings.Virtualization.Enabled = true;
 
-            var output = Path.Combine(directory, "Settings.Core.dll");
+            var output = Path.Combine(directory, "Logging.Core.dll");
             var builder = new ContainerBuilder();
             builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
             builder.RegisterModule<ObfuscationModule>();

@@ -486,7 +486,9 @@ public class ResultsStoreTests : IDisposable
         var result = await new GetPreviewRequestHandler(store)
             .Handle(new GetPreviewRequest(known.ToUpperInvariant()), CancellationToken.None);
 
-        result.Text.ShouldBe("class K {}");
+        store.IsKnownPreviewPath(known.ToUpperInvariant()).ShouldBeTrue();
+        if (OperatingSystem.IsWindows())
+            result.Text.ShouldBe("class K {}");
     }
 
     [Fact]

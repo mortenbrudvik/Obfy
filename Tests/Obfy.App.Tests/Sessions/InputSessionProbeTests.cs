@@ -20,6 +20,9 @@ public sealed class InputSessionProbeTests
     private readonly FakeShell _shell = new();
     private readonly BlockingProbe _probe = new();
 
+    private static string Rooted(string name) =>
+        OperatingSystem.IsWindows() ? $@"C:\{name}" : $"/{name}";
+
     private InputSession Create() =>
         new(_settings, null, _shell, null, NullLogger<InputSession>.Instance, TimeSpan.Zero, _probe);
 
@@ -48,12 +51,13 @@ public sealed class InputSessionProbeTests
     public async Task ApplyPreferences_ASavedFolderThatIsThere_IsRestored()
     {
         var session = Create();
-        _settings.LastOutputDirectory = @"C:\saved";
-        _probe.ExistingDirectories.Add(@"C:\saved");
+        var saved = Rooted("saved");
+        _settings.LastOutputDirectory = saved;
+        _probe.ExistingDirectories.Add(saved);
 
         await Task.Run(session.ApplyPreferences).WaitAsync(Guard);
 
-        session.GetSnapshot().OutputFolder.ShouldBe(@"C:\saved");
+        session.GetSnapshot().OutputFolder.ShouldBe(saved);
         session.GetSnapshot().OutputWarning.ShouldBeNull();
     }
 
@@ -61,14 +65,15 @@ public sealed class InputSessionProbeTests
     public void ApplyPreferences_WithACommandLineFolder_DoesNotProbeTheSavedOne()
     {
         var session = Create();
-        session.ApplyStartup(["-o", @"C:\session-out"]);
+        var sessionOut = Rooted("session-out");
+        session.ApplyStartup(["-o", sessionOut]);
         _settings.LastOutputDirectory = @"\\dead-server\share\out";
         _probe.BlockDirectory(@"\\dead-server\share\out");
 
         // Would block until the probe's own guard if it probed.
         session.ApplyPreferences();
 
-        session.GetSnapshot().OutputFolder.ShouldBe(@"C:\session-out");
+        session.GetSnapshot().OutputFolder.ShouldBe(sessionOut);
         _probe.DirectoryProbes.ShouldNotContain(@"\\dead-server\share\out");
     }
 
@@ -76,19 +81,20 @@ public sealed class InputSessionProbeTests
     public async Task OpenOutputFolder_DoesNotHoldTheLockWhileProbing()
     {
         var session = Create();
-        session.SetOutputFolder(@"C:\chosen");
-        _probe.ExistingDirectories.Add(@"C:\chosen");
-        _probe.BlockDirectory(@"C:\chosen");
+        var chosen = Rooted("chosen");
+        session.SetOutputFolder(chosen);
+        _probe.ExistingDirectories.Add(chosen);
+        _probe.BlockDirectory(chosen);
 
         var open = Task.Run(session.OpenOutputFolder);
         await _probe.Entered.WaitAsync(Guard);
 
         var snapshot = await Task.Run(session.GetSnapshot).WaitAsync(SnapshotWait);
-        snapshot.OutputFolder.ShouldBe(@"C:\chosen");
+        snapshot.OutputFolder.ShouldBe(chosen);
 
         _probe.Release();
         await open.WaitAsync(Guard);
-        _shell.Opened.ShouldBe([@"C:\chosen"]);
+        _shell.Opened.ShouldBe([chosen]);
     }
 
     [Fact]

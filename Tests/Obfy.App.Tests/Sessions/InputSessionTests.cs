@@ -26,6 +26,11 @@ public sealed class InputSessionTests : IDisposable
     private static readonly string AggressiveConfigJson =
         Obfy.Common.JsonUtils.Serialize(ObfySettings.ForLevel(ObfuscationLevel.Aggressive));
 
+    private static string Rooted(params string[] segments) =>
+        OperatingSystem.IsWindows()
+            ? Path.Combine([@"C:\", .. segments])
+            : Path.Combine(["/", .. segments]);
+
     private readonly FakeSettings _settings = new();
     private readonly FakeDialogs _dialogs = new();
     private readonly FakeShell _shell = new();
@@ -54,11 +59,12 @@ public sealed class InputSessionTests : IDisposable
         }
     }
 
-    // A zero delay saves at once, so a test sees the save the change caused.
+    // A zero delay saves at once, so a test sees the save the change caused; 15s probe avoids false timeouts under parallel solution load.
     private InputSession Create(
         ISettingsService? settings = null, ISolutionAnalyzer? analyzer = null, IEventPublisher? events = null,
         TimeSpan? delay = null) =>
-        new(settings ?? _settings, analyzer, _shell, events, NullLogger<InputSession>.Instance, delay ?? TimeSpan.Zero);
+        new(settings ?? _settings, analyzer, _shell, events, NullLogger<InputSession>.Instance,
+            delay ?? TimeSpan.Zero, new BoundedPathProbe(TimeSpan.FromSeconds(15)));
 
     private InputIntake Intake(InputSession input, ProtectionSession? protection = null)
     {
@@ -245,9 +251,10 @@ public sealed class InputSessionTests : IDisposable
     [Fact]
     public void TypingOutputDirectory_SavesPreferences()
     {
-        Create().SetOutputFolder(@"C:\Typed\Output");
+        var output = Rooted("Typed", "Output");
+        Create().SetOutputFolder(output);
 
-        _settings.OutputAssignments.ShouldBe([@"C:\Typed\Output"]);
+        _settings.OutputAssignments.ShouldBe([output]);
         _settings.Saves.ShouldBe(1);
     }
 
@@ -529,7 +536,7 @@ public sealed class InputSessionTests : IDisposable
     {
         var session = Create();
 
-        Should.NotThrow(() => session.AddPaths(["\0invalid", "", @"C:\nope\missing.dll"]));
+        Should.NotThrow(() => session.AddPaths(["\0invalid", "", Rooted("nope", "missing.dll")]));
 
         session.GetSnapshot().Files.Count.ShouldBe(0);
     }
@@ -626,27 +633,29 @@ public sealed class InputSessionTests : IDisposable
     [Fact]
     public async Task BrowseOutputDirectoryCommand_SetsOutputDirectory()
     {
-        _dialogs.Folder = @"C:\Selected\Output";
+        var selected = Rooted("Selected", "Output");
+        _dialogs.Folder = selected;
 
         var snapshot = await PickFolderHandler(Create()).Handle(new PickOutputFolderRequest(), default);
 
-        snapshot.OutputFolder.ShouldBe(@"C:\Selected\Output");
+        snapshot.OutputFolder.ShouldBe(selected);
     }
 
     [Fact]
     public async Task BrowseOutputDirectoryCommand_SavesToSettings()
     {
-        _dialogs.Folder = @"C:\Selected\Output";
+        var selected = Rooted("Selected", "Output");
+        _dialogs.Folder = selected;
 
         await PickFolderHandler(Create()).Handle(new PickOutputFolderRequest(), default);
 
-        _settings.OutputAssignments.ShouldBe([@"C:\Selected\Output"]);
+        _settings.OutputAssignments.ShouldBe([selected]);
     }
 
     [Fact]
     public async Task BrowseOutputDirectoryCommand_CallsSavePreferencesAsync()
     {
-        _dialogs.Folder = @"C:\Selected\Output";
+        _dialogs.Folder = Rooted("Selected", "Output");
 
         await PickFolderHandler(Create()).Handle(new PickOutputFolderRequest(), default);
 
@@ -657,12 +666,13 @@ public sealed class InputSessionTests : IDisposable
     public async Task BrowseOutputDirectoryCommand_WhenCancelled_DoesNotChangeOutput()
     {
         var session = Create();
-        session.SetOutputFolder(@"C:\Original");
+        var original = Rooted("Original");
+        session.SetOutputFolder(original);
         _dialogs.Folder = null;
 
         var snapshot = await PickFolderHandler(session).Handle(new PickOutputFolderRequest(), default);
 
-        snapshot.OutputFolder.ShouldBe(@"C:\Original");
+        snapshot.OutputFolder.ShouldBe(original);
     }
 
     [Fact]
@@ -670,12 +680,13 @@ public sealed class InputSessionTests : IDisposable
     {
         var session = Create();
         session.SetWriteSymbolMap(true);
-        _dialogs.SavePath = @"C:\Maps\my.json";
+        var mapPath = Rooted("Maps", "my.json");
+        _dialogs.SavePath = mapPath;
 
         var snapshot = await PickMapHandler(session).Handle(new PickSymbolMapRequest(), default);
 
         _dialogs.SavePicks.ShouldBe(1);
-        snapshot.SymbolMapPath.ShouldBe(@"C:\Maps\my.json");
+        snapshot.SymbolMapPath.ShouldBe(mapPath);
     }
 
     [Fact]
@@ -967,7 +978,7 @@ public sealed class InputSessionTests : IDisposable
     {
         var session = Create();
 
-        session.SetOutputFolder(@$"  {_tempDirectory}\sub\..\out\  ");
+        session.SetOutputFolder($"  {_tempDirectory}{Path.DirectorySeparatorChar}sub{Path.DirectorySeparatorChar}..{Path.DirectorySeparatorChar}out{Path.DirectorySeparatorChar}  ");
         session.GetSnapshot().OutputFolder.ShouldBe(Path.Combine(_tempDirectory, "out"));
 
         session.SetOutputFolder("   ");
@@ -1232,9 +1243,11 @@ public sealed class InputSessionTests : IDisposable
     public async Task PreferenceSaves_AreDebounced()
     {
         var session = Create(delay: TimeSpan.FromMilliseconds(500));
+        var one = Rooted("One");
+        var two = Rooted("Two");
 
-        session.SetOutputFolder(@"C:\One");
-        session.SetOutputFolder(@"C:\Two");
+        session.SetOutputFolder(one);
+        session.SetOutputFolder(two);
         session.SetWriteSymbolMap(true);
 
         Volatile.Read(ref _settings.Saves).ShouldBe(0);
@@ -1242,7 +1255,7 @@ public sealed class InputSessionTests : IDisposable
         while (Volatile.Read(ref _settings.Saves) == 0 && elapsed.Elapsed < TimeSpan.FromSeconds(5))
             await Task.Delay(25);
         Volatile.Read(ref _settings.Saves).ShouldBe(1);
-        _settings.LastOutputDirectory.ShouldBe(@"C:\Two");
+        _settings.LastOutputDirectory.ShouldBe(two);
         _settings.GenerateSymbolMap.ShouldBeTrue();
     }
 
@@ -1250,7 +1263,8 @@ public sealed class InputSessionTests : IDisposable
     public async Task PersistPreferences_FlushesAPendingDebounceWithoutWaitingItOut()
     {
         var session = Create(delay: TimeSpan.FromSeconds(30));
-        session.SetOutputFolder(@"C:\One");
+        var one = Rooted("One");
+        session.SetOutputFolder(one);
         _settings.Saves.ShouldBe(0);
 
         var persist = session.PersistPreferencesAsync();
@@ -1258,7 +1272,7 @@ public sealed class InputSessionTests : IDisposable
         await persist;
 
         _settings.Saves.ShouldBe(1);
-        _settings.LastOutputDirectory.ShouldBe(@"C:\One");
+        _settings.LastOutputDirectory.ShouldBe(one);
     }
 
     // ---- Reveal and open ----
@@ -1479,7 +1493,9 @@ public sealed class InputSessionTests : IDisposable
 
     // ---- GetSnapshot can not be broken by a typed path ----
 
+    // POSIX Path.GetFullPath has no Win32 32K path-length cap, so these PathTooLongException cases are Windows-only.
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void SetSymbolMapPath_RejectsAPathGetFullPathWouldReject_AndGetSnapshotStillWorks()
     {
         var session = Create();
@@ -1494,6 +1510,7 @@ public sealed class InputSessionTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void GetSnapshot_NeverThrows_WhenATypedSymbolMapPathCannotBeCombinedWithTheOutputFolder()
     {
         // Each part is a usable path alone (so the setters accept them); together they are too long for GetFullPath.

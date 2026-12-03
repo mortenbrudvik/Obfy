@@ -3,7 +3,6 @@ using Obfy.App;
 using Obfy.App.Sessions;
 using Microsoft.Extensions.Logging.Abstractions;
 using Obfy.Interop;
-using Obfy.WebView;
 using Shouldly;
 
 namespace Obfy.Interop.Tests;
@@ -72,5 +71,86 @@ public class ApiEventPublisherTests
         session.UpdateSetting("controlFlow.enabled", false);
 
         webView.Posted.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void OffThreadPublishBeforeAggregatorExists_MarshalsThroughUiDispatcher_WithoutEagerBuild()
+    {
+        var webView = new CapturingWebView();
+        var dispatcher = new RecordingDispatcher { HasAccess = false };
+        var built = 0;
+        var publisher = new ApiEventPublisher(
+            new Lazy<ApiEventAggregator>(() =>
+            {
+                built++;
+                return new ApiEventAggregator(webView, new IpcLogger(NullLogger<IpcLogger>.Instance));
+            }),
+            dispatcher);
+
+        publisher.Publish("files.changed", new { Count = 1 });
+
+        built.ShouldBe(0);
+        dispatcher.Queued.Count.ShouldBe(1);
+
+        dispatcher.HasAccess = true;
+        dispatcher.Drain();
+
+        built.ShouldBe(1);
+        webView.Posted.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public void PublishBeforeAggregatorExists_WhenDispatcherIsShuttingDown_IsDroppedWithoutBuilding()
+    {
+        var webView = new CapturingWebView();
+        var dispatcher = new RecordingDispatcher { IsShuttingDown = true, HasAccess = false };
+        var built = 0;
+        var publisher = new ApiEventPublisher(
+            new Lazy<ApiEventAggregator>(() =>
+            {
+                built++;
+                return new ApiEventAggregator(webView, new IpcLogger(NullLogger<IpcLogger>.Instance));
+            }),
+            dispatcher);
+
+        publisher.Publish("files.changed", new { Count = 1 });
+
+        built.ShouldBe(0);
+        dispatcher.Queued.ShouldBeEmpty();
+        webView.Posted.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void OffThreadPublishAfterAggregatorExists_PublishesDirectlyWithoutExtraDispatch()
+    {
+        var webView = new CapturingWebView();
+        var dispatcher = new RecordingDispatcher { HasAccess = true };
+        var publisher = new ApiEventPublisher(
+            new Lazy<ApiEventAggregator>(() => new ApiEventAggregator(webView, new IpcLogger(NullLogger<IpcLogger>.Instance))),
+            dispatcher);
+
+        publisher.Publish("first", null);
+        dispatcher.HasAccess = false;
+        publisher.Publish("second", null);
+
+        dispatcher.Queued.ShouldBeEmpty();
+        webView.Posted.Count.ShouldBe(2);
+    }
+
+    private sealed class RecordingDispatcher : IUiDispatcher
+    {
+        public bool IsShuttingDown { get; set; }
+        public bool HasAccess { get; set; } = true;
+        public Queue<Action> Queued { get; } = new();
+
+        public bool CheckAccess() => HasAccess;
+
+        public void BeginInvoke(Action action) => Queued.Enqueue(action);
+
+        public void Drain()
+        {
+            while (Queued.TryDequeue(out var next))
+                next();
+        }
     }
 }

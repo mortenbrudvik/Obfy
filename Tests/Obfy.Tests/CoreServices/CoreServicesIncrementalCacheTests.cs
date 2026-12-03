@@ -154,8 +154,10 @@ public class CoreServicesIncrementalCacheTests : IDisposable
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task CacheFileCannotBeWritten_ResultCarriesAWarning()
     {
+        // On POSIX, File.Move(..., overwrite: true) invokes rename(2), which replaces open files regardless of FileShare.None.
         using var container = CoreServicesTestSupport.BuildContainer();
         var service = container.Resolve<IObfuscationService>();
         var input = CompileInput();

@@ -108,7 +108,10 @@ public sealed class ConfigFileReviewTests : IDisposable
     {
         var path = PathOf("obfy.json");
         await File.WriteAllTextAsync(path, """{ "level": "minimal" }""");
-        File.SetAttributes(path, FileAttributes.ReadOnly);
+        if (OperatingSystem.IsWindows())
+            File.SetAttributes(path, FileAttributes.ReadOnly);
+        else
+            File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
         {
             await Should.ThrowAsync<ObfyApiException>(async () =>
@@ -116,7 +119,10 @@ public sealed class ConfigFileReviewTests : IDisposable
         }
         finally
         {
-            File.SetAttributes(path, FileAttributes.Normal);
+            if (OperatingSystem.IsWindows())
+                File.SetAttributes(path, FileAttributes.Normal);
+            else
+                File.SetUnixFileMode(_dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
 
         (await File.ReadAllTextAsync(path)).ShouldBe("""{ "level": "minimal" }""");

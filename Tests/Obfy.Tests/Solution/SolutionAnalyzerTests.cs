@@ -159,16 +159,16 @@ public class SolutionAnalyzerTests
     }
 
     [Fact]
-    public void Analyze_SolutionFolderAndVcxproj_AreSkipUnsupported_MissingCsprojIsSkipMissingProject()
+    public void Analyze_ExtensionlessAndVcxproj_AreSkipUnsupported_MissingCsprojIsSkipMissingProject()
     {
         using var fixture = new TempDir();
         var sln = WriteSln(fixture, "App.sln",
-            ("src", "src"),
+            ("Unknown", "Unknown"),
             ("Native", @"Native\Native.vcxproj"),
             ("Ghost", @"Ghost\Ghost.csproj"),
             ("Lib", @"Lib\Lib.csproj"));
 
-        Directory.CreateDirectory(Path.Combine(fixture.Root, "src"));
+        Directory.CreateDirectory(Path.Combine(fixture.Root, "Unknown"));
         fixture.Write(@"Native\Native.vcxproj", "<Project></Project>");
         WriteLibrary(fixture, @"Lib\Lib.csproj");
         fixture.WriteEmpty(@"Lib\bin\Release\net8.0\Lib.dll");
@@ -177,10 +177,10 @@ public class SolutionAnalyzerTests
 
         session.Entries.Count.ShouldBe(4);
 
-        var folder = session.Entries.Single(e => e.ProjectName == "src");
-        folder.IsIncluded.ShouldBeFalse();
-        folder.SkipReason.ShouldBe(ProjectSkipReason.Unsupported);
-        folder.SkipMessage.ShouldBe("Unsupported project type");
+        var unknown = session.Entries.Single(e => e.ProjectName == "Unknown");
+        unknown.IsIncluded.ShouldBeFalse();
+        unknown.SkipReason.ShouldBe(ProjectSkipReason.Unsupported);
+        unknown.SkipMessage.ShouldBe("Unsupported project type");
 
         var native = session.Entries.Single(e => e.ProjectName == "Native");
         native.IsIncluded.ShouldBeFalse();
@@ -195,6 +195,30 @@ public class SolutionAnalyzerTests
         var lib = session.Entries.Single(e => e.ProjectName == "Lib");
         lib.IsIncluded.ShouldBeTrue();
         lib.SkipReason.ShouldBe(ProjectSkipReason.None);
+    }
+
+    [Fact]
+    public void Analyze_SolutionFolders_AreExcludedAndDoNotAppearAsUnsupported()
+    {
+        using var fixture = new TempDir();
+        var sln = fixture.Write("WithFolders.sln", """
+            Microsoft Visual Studio Solution File, Format Version 12.00
+            Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "Src", "Src", "{11111111-1111-1111-1111-111111111111}"
+            EndProject
+            Project("{2150e333-8fdc-42a3-9474-1a3956d46de8}") = "Docs", "Docs", "{22222222-2222-2222-2222-222222222222}"
+            EndProject
+            Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lib", "Lib\Lib.csproj", "{33333333-3333-3333-3333-333333333333}"
+            EndProject
+            """);
+        WriteLibrary(fixture, @"Lib\Lib.csproj");
+        fixture.WriteEmpty(@"Lib\bin\Release\net8.0\Lib.dll");
+
+        var session = new SolutionAnalyzer().Analyze(sln);
+
+        var entry = session.Entries.ShouldHaveSingleItem();
+        entry.ProjectName.ShouldBe("Lib");
+        entry.IsIncluded.ShouldBeTrue();
+        session.Entries.ShouldNotContain(e => e.SkipReason == ProjectSkipReason.Unsupported);
     }
 
     [Fact]
@@ -590,9 +614,12 @@ internal sealed class TempDir : IDisposable
 
     public TempDir() => Directory.CreateDirectory(Root);
 
+    private string ResolvePath(string relativePath) =>
+        Path.Combine(Root, relativePath.Replace('\\', Path.DirectorySeparatorChar));
+
     public string Write(string relativePath, string contents)
     {
-        var full = Path.Combine(Root, relativePath);
+        var full = ResolvePath(relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         File.WriteAllText(full, contents);
         return full;
@@ -600,7 +627,7 @@ internal sealed class TempDir : IDisposable
 
     public string WriteEmpty(string relativePath)
     {
-        var full = Path.Combine(Root, relativePath);
+        var full = ResolvePath(relativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(full)!);
         File.WriteAllBytes(full, Array.Empty<byte>());
         return full;

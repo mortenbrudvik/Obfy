@@ -1,4 +1,4 @@
-namespace Obfy.WebView;
+namespace Obfy.Interop;
 
 /// <summary>What the bridge needs of the WebView: a way to push a JSON message to the page.</summary>
 public interface IWebViewInterop

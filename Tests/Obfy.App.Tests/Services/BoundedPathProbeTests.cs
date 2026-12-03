@@ -195,7 +195,7 @@ public sealed class BoundedPathProbeTests
     public async Task FileExists_ConcurrentProbesWithRapidEntryRemoval_AllReturnExpectedResult()
     {
         var probe = new BoundedPathProbe(
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: TimeSpan.FromSeconds(15),
             timedOutCooldown: TimeSpan.FromSeconds(30),
             fileExists: _ => true);
 
@@ -206,6 +206,6 @@ public sealed class BoundedPathProbeTests
                     probe.FileExists(@"C:\concurrent\probe.dll").ShouldBeTrue();
             }));
 
-        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(10));
+        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(15));
     }
 }

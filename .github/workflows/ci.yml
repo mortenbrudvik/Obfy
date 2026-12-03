@@ -41,10 +41,9 @@ jobs:
         name: native-host
         path: Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe
 
-    # MSVC versions rewrite the exe without a source change (windows-2025-vs2026 is 14.51).
     # Fail when host.c, build.ps1, or PackedBootstrap disagree with the committed
-    # stamp. build.ps1 rewrites the working-tree stamp, so the check reads HEAD.
-    # A compiler-only byte diff stays a warning. Tests still use the rebuild.
+    # stamp, or when the rebuilt Obfy.NativeHost.exe differs from the checked-in binary.
+    # build.ps1 rewrites the working-tree stamp, so the check reads HEAD.
     - name: Native host sources match the committed stamp
       shell: pwsh
       run: |
@@ -52,9 +51,9 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe
         if ($LASTEXITCODE -ne 0) {
-          Write-Host "::warning::Rebuilt Obfy.NativeHost.exe differs from the checked-in binary, and the source stamp still matches. This is compiler output, not a source change. Download the native-host artifact and commit the exe to refresh the checked-in stub."
+          Write-Host "::error::Rebuilt Obfy.NativeHost.exe differs from the checked-in binary. Download the native-host artifact and commit the exe (and matching sources.sha256) to refresh the checked-in stub."
+          exit $LASTEXITCODE
         }
-        exit 0
 
     # Node must be on PATH before "Build": Obfy.UI.csproj runs npm (ci + run build) for the web app, which the Release
     # exe serves. Lint and the web tests run here too, so a broken page fails before the .NET build starts.
@@ -184,6 +183,13 @@ jobs:
         $log = if (Test-Path $logs) { Get-ChildItem $logs -Filter 'Obfy.UI-*.log' | Sort-Object LastWriteTime | Select-Object -Last 1 }
         if ($log) { Write-Host "=== $($log.Name)"; Get-Content $log.FullName -Tail 60 } else { Write-Host "No Obfy.UI log under $logs" }
 
+    - name: Cleanup WebView2 policy
+      if: always()
+      shell: pwsh
+      run: |
+        $policy = 'HKLM:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+        Remove-ItemProperty -Path $policy -Name 'ObfyUI.exe' -ErrorAction SilentlyContinue
+
   linux-cli:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -200,6 +206,12 @@ jobs:
     - name: Test CLI on Linux
       run: dotnet test Tests/Obfy.Console.Tests/Obfy.Console.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true
 
+    - name: Test App on Linux
+      run: dotnet test Tests/Obfy.App.Tests/Obfy.App.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true --filter "Category!=WindowsOnly&Category!=UI&Category!=Platform"
+
+    - name: Test Core on Linux
+      run: dotnet test Tests/Obfy.Tests/Obfy.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true --filter "Category!=WindowsOnly&Category!=UI&Category!=Platform"
+
   macos-cli:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -215,3 +227,9 @@ jobs:
 
     - name: Test CLI on macOS
       run: dotnet test Tests/Obfy.Console.Tests/Obfy.Console.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true
+
+    - name: Test App on macOS
+      run: dotnet test Tests/Obfy.App.Tests/Obfy.App.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true --filter "Category!=WindowsOnly&Category!=UI&Category!=Platform"
+
+    - name: Test Core on macOS
+      run: dotnet test Tests/Obfy.Tests/Obfy.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true --filter "Category!=WindowsOnly&Category!=UI&Category!=Platform"

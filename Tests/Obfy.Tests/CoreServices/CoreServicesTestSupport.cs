@@ -148,12 +148,42 @@ internal static class CoreServicesTestSupport
 
     public static string WriteSnk(string path)
     {
-#pragma warning disable SYSLIB0028, CA1416
-        var cspParams = new CspParameters { KeyNumber = (int)KeyNumber.Signature };
-        using var csp = new RSACryptoServiceProvider(1024, cspParams);
-        File.WriteAllBytes(path, csp.ExportCspBlob(includePrivateParameters: true));
-#pragma warning restore SYSLIB0028, CA1416
+        // Generate an RSA 2048-bit key and write the legacy CryptoAPI PRIVATEKEYBLOB (.snk) cross-platform.
+        using var rsa = RSA.Create(2048);
+        var p = rsa.ExportParameters(includePrivateParameters: true);
+        using var ms = new MemoryStream();
+        using var writer = new BinaryWriter(ms);
+
+        writer.Write((byte)0x07); // PRIVATEKEYBLOB
+        writer.Write((byte)0x02); // CUR_BLOB_VERSION
+        writer.Write((ushort)0);
+        writer.Write(0x00002400u); // CALG_RSA_SIGN
+        writer.Write(0x32415352u); // "RSA2"
+        writer.Write(2048u);
+
+        uint pubExp = 0;
+        foreach (var b in p.Exponent!)
+            pubExp = (pubExp << 8) | b;
+        writer.Write(pubExp);
+
+        WriteReversedPadded(writer, p.Modulus!, 256);
+        WriteReversedPadded(writer, p.P!, 128);
+        WriteReversedPadded(writer, p.Q!, 128);
+        WriteReversedPadded(writer, p.DP!, 128);
+        WriteReversedPadded(writer, p.DQ!, 128);
+        WriteReversedPadded(writer, p.InverseQ!, 128);
+        WriteReversedPadded(writer, p.D!, 256);
+
+        File.WriteAllBytes(path, ms.ToArray());
         return path;
+
+        static void WriteReversedPadded(BinaryWriter w, byte[] bigEndian, int length)
+        {
+            var le = new byte[length];
+            for (var i = 0; i < bigEndian.Length; i++)
+                le[i] = bigEndian[bigEndian.Length - 1 - i];
+            w.Write(le);
+        }
     }
 
     /// <summary>A Custom settings bag with every technique off, so a test turns on only what it exercises.</summary>

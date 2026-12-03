@@ -125,6 +125,7 @@ public class PackingTargetTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public void NativePack_RuntimeConfigCannotBePublished_KeepsAnExistingRuntimeConfig()
     {
         var dir = NewDir("txn-cfg");
@@ -486,6 +487,7 @@ public class PackingTargetTests
     }
 
     [Fact]
+    [Trait("Category", "WindowsOnly")]
     public async Task SingleFile_InPlacePackingCommitFailure_RestoresOriginalExeAndRuntimeConfig()
     {
         var dir = NewDir("pack-commit-fail");

@@ -8,7 +8,7 @@ How to run the current suite: [Testing.md](Testing.md).
 
 ## Current position (2026-09)
 
-Eight .NET test projects plus the `Src/WebApp` Vitest suite; layout and commands live in [Testing.md](Testing.md). That volume is real. What it proves is narrower than a raw count implies.
+Seven .NET test projects plus the `Src/WebApp` Vitest suite; layout and commands live in [Testing.md](Testing.md). That volume is real. What it proves is narrower than a raw count implies.
 
 | Layer | Quality | What it actually proves |
 |-------|---------|-------------------------|
@@ -147,7 +147,7 @@ These are the product `PS-*` items. Do not advertise first-class support until t
 | TR-40 | Visual Studio: unit-test `ObfuscationServiceWrapper` / settings JSON / `GetOutputAssemblyPathAsync` without a VS hive. Optional vsix integration later. | M | Medium | Removed (the Visual Studio extension and its tests were dropped) |
 | TR-41 | Rider: JVM unit tests for settings + `AssemblyLocator`. | M | Low | Removed (the Rider plugin and its tests were dropped) |
 | TR-42 | FlaUI: one path that adds a built fixture DLL and clicks Obfuscate (needs TR-02). Still local-or-trait-filtered. | M | Low | ✅ Done for the old WPF UI (`ObfuscateFlowTests`, deleted with it). The hybrid UI's equivalent is `WebUiTests.Obfuscate_FromStartupArguments_WritesTheOutputAndShowsResults` (Playwright; `Category=UI`, run on the Windows CI job) |
-| TR-43 | Dedicated tests for `Settings.Core` validation if scenario work does not already hit it. | S | Low | ✅ Done (`SettingsValidatorTests`) |
+| TR-43 | Dedicated tests for `Settings.Core` validation if scenario work does not already hit it. | S | Low | Removed (the unused `Settings.Core` project and `SettingsValidatorTests` were removed) |
 
 Do not start TR-42 until Phase 0 and TR-10 exist — driving the UI to obfuscate needs a real input assembly.
 
@@ -180,7 +180,7 @@ dotnet test Obfy.sln -c Release --filter "Category!=UI&Category!=Platform"
 |-----|--------|------|
 | Default (every PR) | exclude `UI`, `Platform` | Always (`ci.yml` `build`) |
 | Coverage | same as default | Always (80% *warning*, not a hard fail; PR comment is best-effort) |
-| Linux CLI | `Obfy.Console.Tests` | Always (`ci.yml` `linux-cli` on `ubuntu-latest`) |
+| Linux / macOS CLI | `Obfy.Console.Tests`; `Obfy.App.Tests` & `Obfy.Tests` (`Category!=WindowsOnly&Category!=UI&Category!=Platform`) | Always (`ci.yml` `linux-cli` on `ubuntu-latest`, `macos-cli` on `macos-latest`) |
 | UI | `Category=UI` | Windows `ci.yml` `build` job, after the default suite |
 | Platform | `Category=Platform` | `platform.yml`: NativeAOT on pull requests; full set weekly and on `workflow_dispatch`. A skipped test fails the job |
 

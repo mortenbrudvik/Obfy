@@ -26,7 +26,10 @@ public class VirtualizationObfuscator : IObfuscator
     public string Name => "Virtualization";
     public int Priority => (int)ObfuscationPhase.Virtualization;
     public bool SupportsTargetType(TargetType targetType) => targetType == TargetType.Assembly;
-    public bool IsEnabled(ObfySettings settings) => settings.Virtualization.Enabled;
+    public bool IsEnabled(ObfySettings settings) => IsActive(settings);
+
+    internal static bool IsActive(ObfySettings settings) =>
+        settings.Virtualization.Enabled && RuntimeProfileGating.AllowsManagedVm(settings.RuntimeProfile);
 
     public Task<ObfuscationResult> ObfuscateAsync(PipelineContext context, CancellationToken cancellationToken = default)
     {
@@ -41,15 +44,13 @@ public class VirtualizationObfuscator : IObfuscator
 
         try
         {
-            var candidates = CollectCandidates(module, context);
-            var selected = VmEncoder.Select(candidates, max);
-            var selectedSet = selected.ToHashSet();
+            var plan = GetOrCreateSelectionPlan(context);
             var eligible = 0;
             var overflowNames = new List<string>();
-            foreach (var method in candidates)
+            foreach (var method in plan.Candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (selectedSet.Contains(method))
+                if (plan.InitialSelectedSet.Contains(method))
                 {
                     eligible++;
                     continue;
@@ -86,7 +87,14 @@ public class VirtualizationObfuscator : IObfuscator
                 _logger.LogWarning("{Warning}", warning);
             }
 
-            if (selected.Count == 0)
+            foreach (var (droppedMethod, reason) in plan.DroppedInSelection)
+            {
+                context.SkippedItems.Add(SkippedItem.UnsupportedMethod(
+                    droppedMethod.FullName, reason ?? VmSkipReasons.UnsupportedOpcode));
+                _logger.LogDebug("Virtualization dropped a selected method at selection encode: {Reason}", reason);
+            }
+
+            if (plan.FinalSelected.Count == 0)
             {
                 const string unused = "Virtualization was enabled but no eligible methods were encoded.";
                 context.Warnings.Add(unused);
@@ -94,12 +102,22 @@ public class VirtualizationObfuscator : IObfuscator
                 return Task.FromResult(ObfuscationResult.Successful(stats));
             }
 
-            var (encoded, tables) = EncodeFinal(selected, (method, reason) =>
+            var droppedAtFinal = new List<MethodDef>();
+            var (encoded, tables) = EncodeFinal(plan.FinalSelected, (method, reason) =>
             {
+                droppedAtFinal.Add(method);
                 context.SkippedItems.Add(SkippedItem.UnsupportedMethod(
                     method.FullName, reason ?? VmSkipReasons.UnsupportedOpcode));
                 _logger.LogDebug("Virtualization dropped a selected method at final encode: {Reason}", reason);
             }, cancellationToken);
+
+            if (droppedAtFinal.Count > 0)
+            {
+                if (context.ConstantEncryptionFallback is not null)
+                    stats.ConstantsEncrypted += context.ConstantEncryptionFallback.EncryptDroppedMethods(droppedAtFinal, cancellationToken);
+                if (context.StringEncryptionFallback is not null)
+                    stats.StringsEncrypted += context.StringEncryptionFallback.EncryptDroppedMethods(droppedAtFinal, cancellationToken);
+            }
 
             if (encoded.Count == 0)
             {
@@ -169,7 +187,7 @@ public class VirtualizationObfuscator : IObfuscator
         var candidates = new List<MethodDef>();
         foreach (var type in module.GetTypes())
         {
-            if (ObfuscatorHelpers.IsRuntimeHelper(type) || type.IsGlobalModuleType)
+            if (RuntimeInjection.IsInjectedHelper(context, type) || type.IsGlobalModuleType)
                 continue;
             if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.Virtualization, context.Warnings))
                 continue;
@@ -186,10 +204,82 @@ public class VirtualizationObfuscator : IObfuscator
 
     internal static HashSet<MethodDef> SelectSet(PipelineContext context)
     {
+        if (!IsActive(context.Settings) || context.Settings.Virtualization.MaxMethods is < 1 or > 256)
+            return new HashSet<MethodDef>();
+
+        return GetOrCreateSelectionPlan(context).FinalSelectedSet;
+    }
+
+    internal static VmSelectionPlan GetOrCreateSelectionPlan(PipelineContext context)
+    {
         var max = context.Settings.Virtualization.MaxMethods;
-        var candidates = CollectCandidates(context.RequireModule(), context);
-        var (encoded, _) = EncodeFinal(VmEncoder.Select(candidates, max), onDropped: null, CancellationToken.None);
-        return encoded.Select(e => e.Method).ToHashSet();
+        if (context.VmSelectionPlan is { } cached && cached.MaxMethods == max)
+            return cached;
+
+        var module = context.RequireModule();
+        var candidates = CollectCandidates(module, context);
+
+        var settings = context.Settings;
+        var hasAntiDebug = context.InjectedHelperMap.Keys.Any(t => t.Name == "<AntiDebug>");
+        var hasAntiTamper = context.AntiTamperMetadata is not null ||
+                            context.InjectedHelperMap.Keys.Any(t => t.Name == "<AntiTamper>");
+        var hasResourceDecryptor = context.InjectedHelperMap.Keys.Any(t => t.Name == "<ResourceDecryptor>");
+
+        var pendingAntiDebug = settings.Protection.AntiDebug && !hasAntiDebug;
+        var pendingAntiTamperEntry = settings.Protection.AntiTamper.Enabled &&
+                                     RuntimeProfileGating.AllowsAntiTamper(settings.RuntimeProfile) &&
+                                     settings.Protection.AntiTamper.CheckEntryPoint &&
+                                     !hasAntiTamper;
+        var pendingResourceEncryption = settings.ResourceEncryption.Enabled && !hasResourceDecryptor;
+
+        var entryPoint = module.EntryPoint;
+        int BranchReserveFor(MethodDef method)
+        {
+            var reserve = 0;
+            if (pendingAntiDebug)
+                reserve += 3;
+            if (pendingAntiTamperEntry && ReferenceEquals(method, entryPoint))
+                reserve += 3;
+            return reserve;
+        }
+
+        var memberReserve = (pendingAntiDebug ? 1 : 0)
+                          + (pendingAntiTamperEntry ? 1 : 0)
+                          + (pendingResourceEncryption ? 3 : 0);
+
+        var initialSelected = VmEncoder.Select(candidates, max, BranchReserveFor, memberReserve);
+        var droppedInSelection = new List<(MethodDef Method, string? Reason)>();
+        var (encoded, _) = EncodeFinal(
+            initialSelected,
+            (method, reason) => droppedInSelection.Add((method, reason)),
+            CancellationToken.None,
+            BranchReserveFor,
+            memberReserve);
+        var finalSelected = encoded.Select(e => e.Method).ToList();
+
+        var plan = new VmSelectionPlan
+        {
+            MaxMethods = max,
+            Candidates = candidates,
+            InitialSelected = initialSelected,
+            InitialSelectedSet = initialSelected.ToHashSet(),
+            FinalSelected = finalSelected,
+            FinalSelectedSet = finalSelected.ToHashSet(),
+            DroppedInSelection = droppedInSelection
+        };
+        context.VmSelectionPlan = plan;
+        return plan;
+    }
+
+    internal sealed class VmSelectionPlan
+    {
+        public required int MaxMethods { get; init; }
+        public required IReadOnlyList<MethodDef> Candidates { get; init; }
+        public required IReadOnlyList<MethodDef> InitialSelected { get; init; }
+        public required HashSet<MethodDef> InitialSelectedSet { get; init; }
+        public required IReadOnlyList<MethodDef> FinalSelected { get; init; }
+        public required HashSet<MethodDef> FinalSelectedSet { get; init; }
+        public required IReadOnlyList<(MethodDef Method, string? Reason)> DroppedInSelection { get; init; }
     }
 
     /// <summary>
@@ -201,7 +291,9 @@ public class VirtualizationObfuscator : IObfuscator
     private static (List<(MethodDef Method, byte[] Code)> Encoded, VmMemberTables Tables) EncodeFinal(
         IReadOnlyList<MethodDef> selected,
         Action<MethodDef, string?>? onDropped,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<MethodDef, int>? branchOffsetReserve = null,
+        int methodTableReserve = 0)
     {
         var chosen = selected.ToList();
         while (true)
@@ -213,7 +305,8 @@ public class VirtualizationObfuscator : IObfuscator
             foreach (var method in chosen)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (!VmEncoder.TryEncode(method, ids, tables, out var code, out var reason))
+                var reserve = branchOffsetReserve?.Invoke(method) ?? 0;
+                if (!VmEncoder.TryEncode(method, ids, tables, out var code, out var reason, reserve, methodTableReserve))
                 {
                     onDropped?.Invoke(method, reason);
                     failed = method;

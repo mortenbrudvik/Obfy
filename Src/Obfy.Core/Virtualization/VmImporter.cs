@@ -57,12 +57,7 @@ public static class VmImporter
         var vmType = CopyVmType(dest);
         RetargetCorlib(vmType, dest);
         ReplaceCctor(vmType, dest, code, starts, opMap, xorKey, methods, fields, types, returnTypes, argumentTypes, argumentCounts);
-        RuntimeInjection.Register(context, vmType, new RuntimeHelperOptions
-        {
-            FlattenControlFlow = true,
-            Rename = true,
-            EncryptIl = false
-        });
+        RuntimeInjection.Register(context, vmType, RuntimeHelperOptions.Interpreter);
         return vmType;
     }
 
@@ -159,9 +154,12 @@ public static class VmImporter
 
     private static TypeDefUser CloneTypeSkeleton(TypeDef origin, Dictionary<IDnlibDef, IDnlibDef> map)
     {
+        var attributes = origin.DeclaringType is null
+            ? (origin.Attributes & ~TypeAttributes.VisibilityMask) | TypeAttributes.NotPublic
+            : origin.Attributes;
         var cloned = new TypeDefUser(origin.Namespace, origin.Name)
         {
-            Attributes = origin.Attributes
+            Attributes = attributes
         };
         if (origin.ClassLayout is not null)
             cloned.ClassLayout = new ClassLayoutUser(origin.ClassLayout.PackingSize, origin.ClassLayout.ClassSize);
@@ -227,11 +225,14 @@ public static class VmImporter
             if (method.IsStaticConstructor)
                 continue;
 
+            var methodAttributes = origin.DeclaringType is null && method.IsPublic
+                ? (method.Attributes & ~MethodAttributes.MemberAccessMask) | MethodAttributes.Assembly
+                : method.Attributes;
             var clonedMethod = new MethodDefUser(
                 method.Name,
                 importer.Import(method.MethodSig),
                 method.ImplAttributes,
-                method.Attributes);
+                methodAttributes);
             foreach (var param in method.ParamDefs)
                 clonedMethod.ParamDefs.Add(new ParamDefUser(param.Name, param.Sequence, param.Attributes));
             map[method] = clonedMethod;

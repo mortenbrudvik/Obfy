@@ -504,7 +504,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
         var rewritten = 0;
         foreach (var type in module.GetTypes())
         {
-            if (ObfuscatorHelpers.IsRuntimeHelper(type))
+            if (RuntimeInjection.IsInjectedHelper(context, type))
                 continue;
 
             foreach (var method in type.Methods)

@@ -1,9 +1,11 @@
+#if !NETSTANDARD2_0
 using System.Buffers.Binary;
+#endif
 
 namespace Obfy.Core.Virtualization;
 
 /// <summary>
-/// Internal VM opcodes. On-disk bytes are permuted by <see cref="VmSeed"/>.
+/// Internal VM opcodes. On-disk bytes are permuted by VmSeed.
 /// </summary>
 public enum VmOp : byte
 {
@@ -25,6 +27,7 @@ public enum VmOp : byte
     Throw = 76, Ret = 77
 }
 
+#if !NETSTANDARD2_0
 /// <summary>
 /// Encoded widths for internal VM opcodes. Used to walk a blob before permutation/XOR.
 /// </summary>
@@ -68,3 +71,4 @@ public static class VmIsa
         return checked(3 + utf8Length);
     }
 }
+#endif

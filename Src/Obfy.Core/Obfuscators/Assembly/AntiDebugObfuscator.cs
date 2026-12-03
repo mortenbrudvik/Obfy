@@ -76,7 +76,7 @@ public class AntiDebugObfuscator : IObfuscator
 
                 foreach (var type in module.GetTypes())
                 {
-                    if (type == antiDebugType || ObfuscatorHelpers.IsRuntimeHelper(type))
+                    if (type == antiDebugType || RuntimeInjection.IsInjectedHelper(context, type))
                         continue;
                     if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings))
                         continue;

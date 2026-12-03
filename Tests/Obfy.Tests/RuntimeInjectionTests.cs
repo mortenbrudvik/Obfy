@@ -287,13 +287,8 @@ public class RuntimeInjectionTests
         result.Success.ShouldBeTrue();
         var vm = module.Types.Single(t => t.Name == "Vm");
         context.InjectedHelpers.ContainsKey(vm).ShouldBeTrue();
-        context.InjectedHelpers[vm].ShouldBe(new RuntimeHelperOptions
-        {
-            FlattenControlFlow = true,
-            Rename = true,
-            EncryptIl = false
-        });
-        RuntimeInjection.ShouldFlattenControlFlow(context, vm).ShouldBeTrue();
+        context.InjectedHelpers[vm].ShouldBe(RuntimeHelperOptions.Interpreter);
+        RuntimeInjection.ShouldFlattenControlFlow(context, vm).ShouldBeFalse();
         RuntimeInjection.ShouldEncryptIl(context, vm).ShouldBeFalse();
         RuntimeInjection.ShouldRename(context, vm).ShouldBeTrue();
         vm.FindMethod("Run").ShouldNotBeNull();
@@ -301,7 +296,7 @@ public class RuntimeInjectionTests
         var nested = vm.NestedTypes.FirstOrDefault();
         if (nested is not null)
         {
-            RuntimeInjection.ShouldFlattenControlFlow(context, nested).ShouldBeTrue();
+            RuntimeInjection.ShouldFlattenControlFlow(context, nested).ShouldBeFalse();
             RuntimeInjection.ShouldEncryptIl(context, nested).ShouldBeFalse();
         }
     }

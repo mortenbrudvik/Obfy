@@ -132,7 +132,7 @@ public static class ObfuscationAttributeRules
     {
         for (var current = type; current != null; current = current.DeclaringType)
         {
-            if (ObfuscatorHelpers.IsRuntimeHelper(current) && feature != ObfuscationFeature.ControlFlow)
+            if (ObfuscatorHelpers.IsRuntimeHelper(current))
                 return false;
             if (ObfuscatorHelpers.IsExcluded(current, settings.Exclusions))
                 return false;

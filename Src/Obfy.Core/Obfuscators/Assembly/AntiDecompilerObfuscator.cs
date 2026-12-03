@@ -69,14 +69,14 @@ public class AntiDecompilerObfuscator : IObfuscator
             // Inject junk types
             if (settings.InjectJunkTypes)
             {
-                var junkCount = InjectJunkTypes(module, settings, cancellationToken);
+                var junkCount = InjectJunkTypes(context, module, settings, cancellationToken);
                 stats.ProtectionsApplied += junkCount;
                 _logger.LogDebug("Injected {Count} junk types", junkCount);
             }
 
             if (settings.AddDecoyAttributes)
             {
-                var decoys = InjectDecoyAttributes(module);
+                var decoys = InjectDecoyAttributes(context, module);
                 stats.ProtectionsApplied += decoys;
                 if (decoys > 0)
                     _logger.LogDebug("Injected decoy obfuscator attributes");
@@ -136,23 +136,26 @@ public class AntiDecompilerObfuscator : IObfuscator
     /// attributes. Names are a de4dot-class detector contract and must not be renamed.
     /// Constructor strings ("ConfuserEx v1.0.0" / "v5.0") are fingerprint bait only.
     /// </summary>
-    private int InjectDecoyAttributes(ModuleDef module)
+    private int InjectDecoyAttributes(PipelineContext context, ModuleDef module)
     {
         var assembly = module.Assembly ?? throw new InvalidOperationException("Module has no assembly.");
 
         var count = 0;
-        count += AddNamedDecoy(module, assembly, ConfusedByAttributeName, "ConfuserEx v1.0.0");
-        count += AddNamedDecoy(module, assembly, DotfuscatorAttributeName, "v5.0");
+        count += AddNamedDecoy(context, module, assembly, ConfusedByAttributeName, "ConfuserEx v1.0.0");
+        count += AddNamedDecoy(context, module, assembly, DotfuscatorAttributeName, "v5.0");
         return count;
     }
 
-    private static int AddNamedDecoy(ModuleDef module, AssemblyDef assembly, string typeName, string value)
+    private static int AddNamedDecoy(PipelineContext context, ModuleDef module, AssemblyDef assembly, string typeName, string value)
     {
+        var attrType = module.Types.FirstOrDefault(t => t.Name == typeName && string.IsNullOrEmpty(t.Namespace));
+        if (attrType != null)
+            RuntimeInjection.Register(context, attrType, RuntimeHelperOptions.Pinned);
+
         if (assembly.CustomAttributes.Any(a => a.TypeFullName.EndsWith("." + typeName, StringComparison.Ordinal) ||
                                                a.AttributeType.Name == typeName))
             return 0;
 
-        var attrType = module.Types.FirstOrDefault(t => t.Name == typeName && string.IsNullOrEmpty(t.Namespace));
         MethodDef ctor;
         if (attrType != null)
         {
@@ -178,7 +181,7 @@ public class AntiDecompilerObfuscator : IObfuscator
                     FrameworkReferences.Type(module, "System", "Attribute"))));
             ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
             attrType.Methods.Add(ctor);
-            module.Types.Add(attrType);
+            RuntimeInjection.AddType(context, attrType, RuntimeHelperOptions.Pinned);
         }
 
         var attr = new CustomAttribute(ctor);
@@ -190,7 +193,7 @@ public class AntiDecompilerObfuscator : IObfuscator
     /// <summary>
     /// Injects junk types with confusing methods to clutter decompiler output.
     /// </summary>
-    private int InjectJunkTypes(ModuleDef module, AntiDecompilerSettings settings, CancellationToken cancellationToken)
+    private int InjectJunkTypes(PipelineContext context, ModuleDef module, AntiDecompilerSettings settings, CancellationToken cancellationToken)
     {
         var count = 0;
 
@@ -198,7 +201,7 @@ public class AntiDecompilerObfuscator : IObfuscator
         {
             cancellationToken.ThrowIfCancellationRequested();
             var junkType = CreateJunkType(module, i, settings.JunkMethodsPerType);
-            module.Types.Add(junkType);
+            RuntimeInjection.AddType(context, junkType, RuntimeHelperOptions.Pinned);
             count++;
         }
 

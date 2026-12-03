@@ -17,12 +17,12 @@ public class ConstantEncryptionObfuscator : IObfuscator
     /// <summary>
     /// Represents the type of a numeric constant.
     /// </summary>
-    private enum ConstantType { Int32, Int64, Single, Double }
+    internal enum ConstantType { Int32, Int64, Single, Double }
 
     /// <summary>
     /// Represents an encrypted constant with its index, encrypted bytes, and type.
     /// </summary>
-    private record EncryptedConstant(int Index, byte[] EncryptedBytes, ConstantType Type);
+    internal record EncryptedConstant(int Index, byte[] EncryptedBytes, ConstantType Type);
 
     public ConstantEncryptionObfuscator(ILogger<ConstantEncryptionObfuscator> logger)
     {
@@ -59,19 +59,26 @@ public class ConstantEncryptionObfuscator : IObfuscator
             var encryptedConstants = new List<EncryptedConstant>();
 
             // Inject decryptor type with methods for each constant type
-            var decryptorType = InjectDecryptorType(module, key, settings.Algorithm);
+            var decryptorType = InjectDecryptorType(module, key, settings.Algorithm, out var cctorPrefixCount);
             RuntimeInjection.Register(context, decryptorType);
-            var decryptInt32 = decryptorType.FindMethod("DecryptInt32");
-            var decryptInt64 = decryptorType.FindMethod("DecryptInt64");
-            var decryptSingle = decryptorType.FindMethod("DecryptSingle");
-            var decryptDouble = decryptorType.FindMethod("DecryptDouble");
+            var decryptInt32 = decryptorType.FindMethod("DecryptInt32")
+                ?? throw new InvalidOperationException("Constant decryptor DecryptInt32 missing.");
+            var decryptInt64 = decryptorType.FindMethod("DecryptInt64")
+                ?? throw new InvalidOperationException("Constant decryptor DecryptInt64 missing.");
+            var decryptSingle = decryptorType.FindMethod("DecryptSingle")
+                ?? throw new InvalidOperationException("Constant decryptor DecryptSingle missing.");
+            var decryptDouble = decryptorType.FindMethod("DecryptDouble")
+                ?? throw new InvalidOperationException("Constant decryptor DecryptDouble missing.");
 
-            var skipVirtualized = context.Settings.Virtualization.Enabled
+            var skipVirtualized = VirtualizationObfuscator.IsActive(context.Settings)
                 ? VirtualizationObfuscator.SelectSet(context)
                 : null;
+            var skippedForVm = skipVirtualized is { Count: > 0 } ? new HashSet<MethodDef>() : null;
 
             foreach (var type in module.GetTypes())
             {
+                if (RuntimeInjection.IsInjectedHelper(context, type))
+                    continue;
                 if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.Constants, context.Warnings))
                     continue;
 
@@ -84,111 +91,41 @@ public class ConstantEncryptionObfuscator : IObfuscator
                         continue;
 
                     if (skipVirtualized is not null && skipVirtualized.Contains(method))
+                    {
+                        skippedForVm?.Add(method);
                         continue;
-
-                    var body = method.Body;
-                    var instructions = body.Instructions;
-                    var modified = false;
-
-                    for (var i = 0; i < instructions.Count; i++)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-
-                        var instr = instructions[i];
-
-                        // Try Int32 constants
-                        if (settings.EncryptIntegers)
-                        {
-                            var intValue = ExtractInt32Value(instr);
-                            if (intValue.HasValue && !ShouldSkipInt32(intValue.Value, settings))
-                            {
-                                var encrypted = EncryptInt32(intValue.Value, key, settings.Algorithm);
-                                var index = encryptedConstants.Count;
-                                encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Int32));
-
-                                SetLdcI4(instr, index);
-                                instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptInt32));
-                                i++;
-                                modified = true;
-                                stats.ConstantsEncrypted++;
-                                continue;
-                            }
-                        }
-
-                        // Try Int64 constants
-                        if (settings.EncryptLongs)
-                        {
-                            var longValue = ExtractInt64Value(instr);
-                            if (longValue.HasValue && !ShouldSkipInt64(longValue.Value, settings))
-                            {
-                                var encrypted = EncryptInt64(longValue.Value, key, settings.Algorithm);
-                                var index = encryptedConstants.Count;
-                                encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Int64));
-
-                                SetLdcI4(instr, index);
-                                instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptInt64));
-                                i++;
-                                modified = true;
-                                stats.ConstantsEncrypted++;
-                                continue;
-                            }
-                        }
-
-                        // Try Single (float) constants
-                        if (settings.EncryptFloats)
-                        {
-                            var floatValue = ExtractSingleValue(instr);
-                            if (floatValue.HasValue && !ShouldSkipSingle(floatValue.Value, settings))
-                            {
-                                var encrypted = EncryptSingle(floatValue.Value, key, settings.Algorithm);
-                                var index = encryptedConstants.Count;
-                                encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Single));
-
-                                SetLdcI4(instr, index);
-                                instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptSingle));
-                                i++;
-                                modified = true;
-                                stats.ConstantsEncrypted++;
-                                continue;
-                            }
-                        }
-
-                        // Try Double constants
-                        if (settings.EncryptDoubles)
-                        {
-                            var doubleValue = ExtractDoubleValue(instr);
-                            if (doubleValue.HasValue && !ShouldSkipDouble(doubleValue.Value, settings))
-                            {
-                                var encrypted = EncryptDouble(doubleValue.Value, key, settings.Algorithm);
-                                var index = encryptedConstants.Count;
-                                encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Double));
-
-                                SetLdcI4(instr, index);
-                                instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptDouble));
-                                i++;
-                                modified = true;
-                                stats.ConstantsEncrypted++;
-                                continue;
-                            }
-                        }
                     }
 
-                    // Fix branch targets and instruction offsets after modifications
-                    if (modified)
-                    {
-                        body.SimplifyBranches();
-                        body.OptimizeBranches();
-
-                        if (body.InitLocals == false && body.Variables.Count > 0)
-                            body.InitLocals = true;
-
-                        body.UpdateInstructionOffsets();
-                    }
+                    stats.ConstantsEncrypted += EncryptMethodConstants(
+                        method,
+                        key,
+                        settings,
+                        encryptedConstants,
+                        decryptInt32,
+                        decryptInt64,
+                        decryptSingle,
+                        decryptDouble,
+                        cancellationToken);
                 }
             }
 
             // Store encrypted constants in the decryptor type
-            StoreEncryptedConstants(decryptorType, encryptedConstants);
+            StoreEncryptedConstants(decryptorType, encryptedConstants, cctorPrefixCount);
+
+            if (skippedForVm is { Count: > 0 })
+            {
+                context.ConstantEncryptionFallback = new PendingFallback(
+                    decryptorType,
+                    key,
+                    settings,
+                    encryptedConstants,
+                    decryptInt32,
+                    decryptInt64,
+                    decryptSingle,
+                    decryptDouble,
+                    cctorPrefixCount,
+                    skippedForVm);
+            }
 
             _logger.LogInformation("Encrypted {Count} constants", stats.ConstantsEncrypted);
 
@@ -198,6 +135,179 @@ public class ConstantEncryptionObfuscator : IObfuscator
         {
             _logger.LogError("Constant encryption failed ({ExceptionType})", ex.GetType().Name);
             return Task.FromResult(ObfuscationResult.Failed($"Constant encryption failed: {ex.Message}", ex));
+        }
+    }
+
+    private static int EncryptMethodConstants(
+        MethodDef method,
+        byte[] key,
+        ConstantEncryptionSettings settings,
+        List<EncryptedConstant> encryptedConstants,
+        MethodDef decryptInt32,
+        MethodDef decryptInt64,
+        MethodDef decryptSingle,
+        MethodDef decryptDouble,
+        CancellationToken cancellationToken)
+    {
+        var body = method.Body;
+        var instructions = body.Instructions;
+        var encryptedCount = 0;
+
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var instr = instructions[i];
+
+            // Try Int32 constants
+            if (settings.EncryptIntegers)
+            {
+                var intValue = ExtractInt32Value(instr);
+                if (intValue.HasValue && !ShouldSkipInt32(intValue.Value, settings))
+                {
+                    var encrypted = EncryptInt32(intValue.Value, key, settings.Algorithm);
+                    var index = encryptedConstants.Count;
+                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Int32));
+
+                    SetLdcI4(instr, index);
+                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptInt32));
+                    i++;
+                    encryptedCount++;
+                    continue;
+                }
+            }
+
+            // Try Int64 constants
+            if (settings.EncryptLongs)
+            {
+                var longValue = ExtractInt64Value(instr);
+                if (longValue.HasValue && !ShouldSkipInt64(longValue.Value, settings))
+                {
+                    var encrypted = EncryptInt64(longValue.Value, key, settings.Algorithm);
+                    var index = encryptedConstants.Count;
+                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Int64));
+
+                    SetLdcI4(instr, index);
+                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptInt64));
+                    i++;
+                    encryptedCount++;
+                    continue;
+                }
+            }
+
+            // Try Single (float) constants
+            if (settings.EncryptFloats)
+            {
+                var floatValue = ExtractSingleValue(instr);
+                if (floatValue.HasValue && !ShouldSkipSingle(floatValue.Value, settings))
+                {
+                    var encrypted = EncryptSingle(floatValue.Value, key, settings.Algorithm);
+                    var index = encryptedConstants.Count;
+                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Single));
+
+                    SetLdcI4(instr, index);
+                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptSingle));
+                    i++;
+                    encryptedCount++;
+                    continue;
+                }
+            }
+
+            // Try Double constants
+            if (settings.EncryptDoubles)
+            {
+                var doubleValue = ExtractDoubleValue(instr);
+                if (doubleValue.HasValue && !ShouldSkipDouble(doubleValue.Value, settings))
+                {
+                    var encrypted = EncryptDouble(doubleValue.Value, key, settings.Algorithm);
+                    var index = encryptedConstants.Count;
+                    encryptedConstants.Add(new EncryptedConstant(index, encrypted, ConstantType.Double));
+
+                    SetLdcI4(instr, index);
+                    instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptDouble));
+                    i++;
+                    encryptedCount++;
+                    continue;
+                }
+            }
+        }
+
+        // Fix branch targets and instruction offsets after modifications
+        if (encryptedCount > 0)
+        {
+            body.SimplifyBranches();
+            body.OptimizeBranches();
+
+            if (body.InitLocals == false && body.Variables.Count > 0)
+                body.InitLocals = true;
+
+            body.UpdateInstructionOffsets();
+        }
+
+        return encryptedCount;
+    }
+
+    internal sealed class PendingFallback
+    {
+        private readonly TypeDef _decryptorType;
+        private readonly byte[] _key;
+        private readonly ConstantEncryptionSettings _settings;
+        private readonly List<EncryptedConstant> _encryptedConstants;
+        private readonly MethodDef _decryptInt32;
+        private readonly MethodDef _decryptInt64;
+        private readonly MethodDef _decryptSingle;
+        private readonly MethodDef _decryptDouble;
+        private readonly int _cctorPrefixCount;
+        private readonly HashSet<MethodDef> _skippedMethods;
+
+        public PendingFallback(
+            TypeDef decryptorType,
+            byte[] key,
+            ConstantEncryptionSettings settings,
+            List<EncryptedConstant> encryptedConstants,
+            MethodDef decryptInt32,
+            MethodDef decryptInt64,
+            MethodDef decryptSingle,
+            MethodDef decryptDouble,
+            int cctorPrefixCount,
+            HashSet<MethodDef> skippedMethods)
+        {
+            _decryptorType = decryptorType;
+            _key = key;
+            _settings = settings;
+            _encryptedConstants = encryptedConstants;
+            _decryptInt32 = decryptInt32;
+            _decryptInt64 = decryptInt64;
+            _decryptSingle = decryptSingle;
+            _decryptDouble = decryptDouble;
+            _cctorPrefixCount = cctorPrefixCount;
+            _skippedMethods = skippedMethods;
+        }
+
+        public int EncryptDroppedMethods(IEnumerable<MethodDef> droppedMethods, CancellationToken cancellationToken)
+        {
+            var added = 0;
+            foreach (var method in droppedMethods)
+            {
+                if (!_skippedMethods.Remove(method) || !method.HasBody)
+                    continue;
+
+                added += EncryptMethodConstants(
+                    method,
+                    _key,
+                    _settings,
+                    _encryptedConstants,
+                    _decryptInt32,
+                    _decryptInt64,
+                    _decryptSingle,
+                    _decryptDouble,
+                    cancellationToken);
+            }
+
+            if (added > 0)
+                StoreEncryptedConstants(_decryptorType, _encryptedConstants, _cctorPrefixCount);
+
+            return added;
         }
     }
 
@@ -316,7 +426,11 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
     #region Decryptor Injection
 
-    private TypeDef InjectDecryptorType(ModuleDef module, byte[] key, EncryptionAlgorithm algorithm)
+    private TypeDef InjectDecryptorType(
+        ModuleDef module,
+        byte[] key,
+        EncryptionAlgorithm algorithm,
+        out int cctorPrefixCount)
     {
         // Create internal static class for decryption
         var typeDef = new TypeDefUser(
@@ -363,6 +477,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         var cctorBody = new CilBody { InitLocals = true };
         cctor.Body = cctorBody;
         DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, key);
+        cctorPrefixCount = cctorBody.Instructions.Count;
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
         cctorBody.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
@@ -416,7 +531,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         return method;
     }
 
-    private void StoreEncryptedConstants(TypeDef decryptorType, List<EncryptedConstant> constants)
+    private static void StoreEncryptedConstants(TypeDef decryptorType, List<EncryptedConstant> constants, int cctorPrefixCount)
     {
         var dataField = decryptorType.FindField("_d");
         var cctor = decryptorType.FindMethod(".cctor");
@@ -427,11 +542,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
         var module = decryptorType.Module;
         var body = cctor.Body;
 
-        // Remove the final ret instruction
-        if (body.Instructions.Count > 0 && body.Instructions[^1].OpCode == OpCodes.Ret)
-        {
+        while (body.Instructions.Count > cctorPrefixCount)
             body.Instructions.RemoveAt(body.Instructions.Count - 1);
-        }
 
         // Initialize data array (byte[][])
         body.Instructions.Add(Instruction.CreateLdcI4(constants.Count));

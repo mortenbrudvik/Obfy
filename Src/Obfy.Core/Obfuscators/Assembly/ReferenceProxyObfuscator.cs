@@ -56,7 +56,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                 // Do not rewrite calls inside helper types. CanProxy also rejects Vm.Run/Init
                 // so the interpreter entry stays a direct call; other helper entry points
                 // (decryptors) remain proxyable from user IL.
-                if (ObfuscatorHelpers.IsRuntimeHelper(type))
+                if (RuntimeInjection.IsInjectedHelper(context, type))
                     continue;
                 if (type.Name == "<RefProxy>")
                     continue;
@@ -340,8 +340,9 @@ public class ReferenceProxyObfuscator : IObfuscator
         var resolved = called.ResolveMethodDef();
         var declaringType = resolved?.DeclaringType ?? called.DeclaringType.ResolveTypeDef();
         if (declaringType is not null &&
-            declaringType.Name == "Vm" &&
-            (declaringType.Namespace == "Obfy.Runtime" || ObfuscatorHelpers.IsRuntimeHelper(declaringType)))
+            (RuntimeInjection.IsInterpreter(context, declaringType) ||
+             (declaringType.Name == "Vm" &&
+              (declaringType.Namespace == "Obfy.Runtime" || ObfuscatorHelpers.IsRuntimeHelper(declaringType)))))
             return false;
 
         var inModule = resolved != null && resolved.Module == module;

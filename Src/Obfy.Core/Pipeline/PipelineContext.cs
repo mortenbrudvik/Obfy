@@ -1,6 +1,7 @@
 using dnlib.DotNet;
 using Microsoft.CodeAnalysis.CSharp;
 using Obfy.Core.Models;
+using Obfy.Core.Obfuscators.Assembly;
 
 namespace Obfy.Core.Pipeline;
 
@@ -115,6 +116,19 @@ public class PipelineContext
     /// that do not apply to <see cref="TargetType"/>, preventing duplicate warnings across phased runs.
     /// </summary>
     internal bool InapplicableTechniquesWarned { get; set; }
+
+    /// <summary>
+    /// Cached VM candidate selection plan shared across <see cref="StringEncryptionObfuscator"/>,
+    /// <see cref="ConstantEncryptionObfuscator"/>, and <see cref="VirtualizationObfuscator"/>.
+    /// </summary>
+    internal VirtualizationObfuscator.VmSelectionPlan? VmSelectionPlan { get; set; }
+
+    /// <summary>
+    /// Fallback literal encryption hooks used if any method skipped for VM virtualization drops out at final encode.
+    /// </summary>
+    internal StringEncryptionObfuscator.PendingFallback? StringEncryptionFallback { get; set; }
+
+    internal ConstantEncryptionObfuscator.PendingFallback? ConstantEncryptionFallback { get; set; }
 
     /// <summary>
     /// Creates a context for assembly obfuscation.

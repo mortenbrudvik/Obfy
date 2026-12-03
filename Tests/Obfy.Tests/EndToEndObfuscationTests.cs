@@ -247,8 +247,16 @@ public class EndToEndObfuscationTests
     }
 
     private static bool CallsRun(MethodDef method) =>
-        method.Body.Instructions.Any(i =>
-            i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "Run");
+        method.HasBody
+        && method.Body.Instructions.Any(i => i.OpCode == OpCodes.Newarr)
+        && method.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call
+            && i.Operand is MethodDef run
+            && run.IsStatic
+            && run.MethodSig.Params.Count == 2
+            && run.MethodSig.Params[0].ElementType == ElementType.I4
+            && run.MethodSig.Params[1].ElementType == ElementType.SZArray
+            && run.MethodSig.RetType.ElementType == ElementType.Object);
 
     private static void AssertVmStub(ModuleDef module, string typeName, string methodName)
     {

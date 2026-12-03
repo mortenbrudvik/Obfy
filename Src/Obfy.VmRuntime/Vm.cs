@@ -1,6 +1,8 @@
 using System;
 using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Text;
+using Obfy.Core.Virtualization;
 
 namespace Obfy.Runtime;
 
@@ -69,177 +71,177 @@ public static class Vm
             var op = Fetch(ref f);
             switch (op)
             {
-                case 1: // LdcI4
+                case (byte)VmOp.LdcI4:
                     Push(ref f, I4(ReadI32(ref f)));
                     break;
-                case 2: // LdcI8
+                case (byte)VmOp.LdcI8:
                     Push(ref f, I8(ReadI64(ref f)));
                     break;
-                case 3: // LdcR4
+                case (byte)VmOp.LdcR4:
                     Push(ref f, new VmValue { Type = VmType.R4, Bits = ReadI32(ref f) });
                     break;
-                case 4: // LdcR8
+                case (byte)VmOp.LdcR8:
                     Push(ref f, new VmValue { Type = VmType.R8, Bits = ReadI64(ref f) });
                     break;
-                case 5: // Ldnull
+                case (byte)VmOp.Ldnull:
                     Push(ref f, O(null!));
                     break;
-                case 6: // Ldstr
+                case (byte)VmOp.Ldstr:
                     Push(ref f, O(ReadUtf8(ref f)));
                     break;
-                case 7: // Ldarg
+                case (byte)VmOp.Ldarg:
                     Push(ref f, Arg(ref f, ReadU8(ref f)));
                     break;
-                case 8: // Starg
+                case (byte)VmOp.Starg:
                     SetArg(ref f, ReadU8(ref f), Pop(ref f));
                     break;
-                case 9: // Ldloc
+                case (byte)VmOp.Ldloc:
                     Push(ref f, Loc(ref f, ReadU8(ref f)));
                     break;
-                case 10: // Stloc
+                case (byte)VmOp.Stloc:
                     SetLoc(ref f, ReadU8(ref f), Pop(ref f));
                     break;
-                case 11: // Dup
+                case (byte)VmOp.Dup:
                     Dup(ref f);
                     break;
-                case 12: // Pop
+                case (byte)VmOp.Pop:
                     Pop(ref f);
                     break;
-                case 13: // Add
-                case 14: // Sub
-                case 15: // Mul
-                case 16: // Div
-                case 17: // Rem
-                case 18: // DivUn
-                case 19: // RemUn
-                case 20: // And
-                case 21: // Or
-                case 22: // Xor
+                case (byte)VmOp.Add:
+                case (byte)VmOp.Sub:
+                case (byte)VmOp.Mul:
+                case (byte)VmOp.Div:
+                case (byte)VmOp.Rem:
+                case (byte)VmOp.DivUn:
+                case (byte)VmOp.RemUn:
+                case (byte)VmOp.And:
+                case (byte)VmOp.Or:
+                case (byte)VmOp.Xor:
                     Bin(ref f, op);
                     break;
-                case 23: // Not
+                case (byte)VmOp.Not:
                     UnaryNot(ref f);
                     break;
-                case 24: // Neg
+                case (byte)VmOp.Neg:
                     UnaryNeg(ref f);
                     break;
-                case 25: // Shl
-                case 26: // Shr
-                case 27: // ShrUn
+                case (byte)VmOp.Shl:
+                case (byte)VmOp.Shr:
+                case (byte)VmOp.ShrUn:
                     Shift(ref f, op);
                     break;
-                case 28: // ConvI4
-                case 29: // ConvI8
-                case 30: // ConvR4
-                case 31: // ConvR8
-                case 32: // ConvU4
-                case 33: // ConvU8
+                case (byte)VmOp.ConvI4:
+                case (byte)VmOp.ConvI8:
+                case (byte)VmOp.ConvR4:
+                case (byte)VmOp.ConvR8:
+                case (byte)VmOp.ConvU4:
+                case (byte)VmOp.ConvU8:
                     Conv(ref f, op);
                     break;
-                case 34: // Ceq
-                case 35: // Cgt
-                case 36: // CgtUn
-                case 37: // Clt
-                case 38: // CltUn
+                case (byte)VmOp.Ceq:
+                case (byte)VmOp.Cgt:
+                case (byte)VmOp.CgtUn:
+                case (byte)VmOp.Clt:
+                case (byte)VmOp.CltUn:
                     Compare(ref f, op);
                     break;
-                case 39: // Br
+                case (byte)VmOp.Br:
                     Branch(ref f, ReadU16(ref f));
                     break;
-                case 40: // Brtrue
+                case (byte)VmOp.Brtrue:
                     CondBranch(ref f, IsTrue(Pop(ref f)));
                     break;
-                case 41: // Brfalse
+                case (byte)VmOp.Brfalse:
                     CondBranch(ref f, !IsTrue(Pop(ref f)));
                     break;
-                case 42: // Beq
+                case (byte)VmOp.Beq:
                     BinBranch(ref f, Equal(PopPair(ref f, out var beqR), beqR));
                     break;
-                case 43: // Bne
+                case (byte)VmOp.Bne:
                     BinBranch(ref f, !Equal(PopPair(ref f, out var bneR), bneR));
                     break;
-                case 44: // Blt
+                case (byte)VmOp.Blt:
                     BinBranch(ref f, Less(PopPair(ref f, out var bltR), bltR, unsigned: false));
                     break;
-                case 45: // Ble
+                case (byte)VmOp.Ble:
                     BinBranch(ref f, LessOrEqual(PopPair(ref f, out var bleR), bleR, unsigned: false));
                     break;
-                case 46: // Bgt
+                case (byte)VmOp.Bgt:
                     BinBranch(ref f, Greater(PopPair(ref f, out var bgtR), bgtR, unsigned: false));
                     break;
-                case 47: // Bge
+                case (byte)VmOp.Bge:
                     BinBranch(ref f, GreaterOrEqual(PopPair(ref f, out var bgeR), bgeR, unsigned: false));
                     break;
-                case 48: // BltUn
+                case (byte)VmOp.BltUn:
                     BinBranch(ref f, Less(PopPair(ref f, out var bltuR), bltuR, unsigned: true));
                     break;
-                case 49: // BleUn
+                case (byte)VmOp.BleUn:
                     BinBranch(ref f, LessOrEqual(PopPair(ref f, out var bleuR), bleuR, unsigned: true));
                     break;
-                case 50: // BgtUn
+                case (byte)VmOp.BgtUn:
                     BinBranch(ref f, Greater(PopPair(ref f, out var bgtuR), bgtuR, unsigned: true));
                     break;
-                case 51: // BgeUn
+                case (byte)VmOp.BgeUn:
                     BinBranch(ref f, GreaterOrEqual(PopPair(ref f, out var bgeuR), bgeuR, unsigned: true));
                     break;
-                case 52: // Newobj
+                case (byte)VmOp.Newobj:
                     NewObj(ref f);
                     break;
-                case 53: // Call
-                case 54: // Callvirt
+                case (byte)VmOp.Call:
+                case (byte)VmOp.Callvirt:
                     Call(ref f);
                     break;
-                case 55: // CallVm
+                case (byte)VmOp.CallVm:
                     CallVm(ref frames, ref depth);
                     break;
-                case 56: // Ldfld
+                case (byte)VmOp.Ldfld:
                     LdFld(ref f, isStatic: false);
                     break;
-                case 57: // Stfld
+                case (byte)VmOp.Stfld:
                     StFld(ref f, isStatic: false);
                     break;
-                case 58: // Ldsfld
+                case (byte)VmOp.Ldsfld:
                     LdFld(ref f, isStatic: true);
                     break;
-                case 59: // Stsfld
+                case (byte)VmOp.Stsfld:
                     StFld(ref f, isStatic: true);
                     break;
-                case 60: // Box
+                case (byte)VmOp.Box:
                     Box(ref f);
                     break;
-                case 61: // UnboxAny
+                case (byte)VmOp.UnboxAny:
                     UnboxAny(ref f);
                     break;
-                case 62: // Castclass
+                case (byte)VmOp.Castclass:
                     CastObj(ref f, throwOnFail: true);
                     break;
-                case 63: // Isinst
+                case (byte)VmOp.Isinst:
                     CastObj(ref f, throwOnFail: false);
                     break;
-                case 64: // Newarr
+                case (byte)VmOp.Newarr:
                     Newarr(ref f);
                     break;
-                case 65: // Ldlen
+                case (byte)VmOp.Ldlen:
                     Ldlen(ref f);
                     break;
-                case 66: // LdelemI4
-                case 67: // LdelemI8
-                case 68: // LdelemR4
-                case 69: // LdelemR8
-                case 70: // LdelemRef
+                case (byte)VmOp.LdelemI4:
+                case (byte)VmOp.LdelemI8:
+                case (byte)VmOp.LdelemR4:
+                case (byte)VmOp.LdelemR8:
+                case (byte)VmOp.LdelemRef:
                     Ldelem(ref f);
                     break;
-                case 71: // StelemI4
-                case 72: // StelemI8
-                case 73: // StelemR4
-                case 74: // StelemR8
-                case 75: // StelemRef
+                case (byte)VmOp.StelemI4:
+                case (byte)VmOp.StelemI8:
+                case (byte)VmOp.StelemR4:
+                case (byte)VmOp.StelemR8:
+                case (byte)VmOp.StelemRef:
                     Stelem(ref f);
                     break;
-                case 76: // Throw
+                case (byte)VmOp.Throw:
                     DoThrow(ref f);
                     break;
-                case 77: // Ret
+                case (byte)VmOp.Ret:
                 {
                     var boxed = DoRet(ref frames, ref depth, out var done);
                     if (done)
@@ -421,6 +423,13 @@ public static class Vm
             r = R8(ToDouble(r));
     }
 
+    static long RequireIntBits(VmValue v)
+    {
+        if (v.Type is not (VmType.I4 or VmType.I8))
+            throw Fault("type mismatch");
+        return v.Bits;
+    }
+
     static object BoxReturn(VmValue v, Type rt)
     {
         if (rt == null || rt == typeof(void))
@@ -428,30 +437,32 @@ public static class Vm
         switch (Type.GetTypeCode(rt))
         {
             case TypeCode.Boolean:
-                return ((int)v.Bits) != 0;
+                return ((int)RequireIntBits(v)) != 0;
             case TypeCode.Char:
-                return (char)(int)v.Bits;
+                return (char)(int)RequireIntBits(v);
             case TypeCode.SByte:
-                return (sbyte)(int)v.Bits;
+                return (sbyte)(int)RequireIntBits(v);
             case TypeCode.Byte:
-                return (byte)(int)v.Bits;
+                return (byte)(int)RequireIntBits(v);
             case TypeCode.Int16:
-                return (short)(int)v.Bits;
+                return (short)(int)RequireIntBits(v);
             case TypeCode.UInt16:
-                return (ushort)(int)v.Bits;
+                return (ushort)(int)RequireIntBits(v);
             case TypeCode.Int32:
-                return (int)v.Bits;
+                return (int)RequireIntBits(v);
             case TypeCode.UInt32:
-                return unchecked((uint)(int)v.Bits);
+                return unchecked((uint)(int)RequireIntBits(v));
             case TypeCode.Int64:
-                return v.Bits;
+                return RequireIntBits(v);
             case TypeCode.UInt64:
-                return unchecked((ulong)v.Bits);
+                return unchecked((ulong)RequireIntBits(v));
             case TypeCode.Single:
                 return ToFloat(v);
             case TypeCode.Double:
                 return ToDouble(v);
             default:
+                if (v.Type != VmType.O)
+                    throw Fault("type mismatch");
                 return v.Ref;
         }
     }
@@ -651,12 +662,14 @@ public static class Vm
     static void DoThrow(ref Frame f)
     {
         var v = Pop(ref f);
-        if (v.Type == VmType.O && v.Ref == null)
+        if (v.Type != VmType.O)
+            throw Fault("type mismatch");
+        if (v.Ref == null)
             throw new NullReferenceException();
         var ex = v.Ref as Exception;
-        if (v.Type != VmType.O || ex == null)
+        if (ex == null)
             throw Fault("type mismatch");
-        throw ex;
+        ExceptionDispatchInfo.Capture(ex).Throw();
     }
 
     static Array RequireArray(VmValue v)
@@ -810,10 +823,10 @@ public static class Vm
             var inner = ex.InnerException;
             if (inner == null)
                 throw;
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(inner).Throw();
+            ExceptionDispatchInfo.Capture(inner).Throw();
             return null!;
         }
-        catch (TargetException)
+        catch (TargetException) when (target == null)
         {
             throw new NullReferenceException();
         }
@@ -1175,16 +1188,16 @@ public static class Vm
         bool result;
         switch (op)
         {
-            case 34:
+            case (byte)VmOp.Ceq:
                 result = Equal(l, r);
                 break;
-            case 35:
+            case (byte)VmOp.Cgt:
                 result = Greater(l, r, unsigned: false);
                 break;
-            case 36:
+            case (byte)VmOp.CgtUn:
                 result = Greater(l, r, unsigned: true);
                 break;
-            case 37:
+            case (byte)VmOp.Clt:
                 result = Less(l, r, unsigned: false);
                 break;
             default:
@@ -1209,26 +1222,26 @@ public static class Vm
     {
         switch (op)
         {
-            case 13:
+            case (byte)VmOp.Add:
                 return Add(l, r);
-            case 14:
+            case (byte)VmOp.Sub:
                 return Sub(l, r);
-            case 15:
+            case (byte)VmOp.Mul:
                 return Mul(l, r);
-            case 16:
+            case (byte)VmOp.Div:
                 return Div(l, r, unsigned: false);
-            case 17:
+            case (byte)VmOp.Rem:
                 return Rem(l, r, unsigned: false);
-            case 18:
+            case (byte)VmOp.DivUn:
                 return Div(l, r, unsigned: true);
-            case 19:
+            case (byte)VmOp.RemUn:
                 return Rem(l, r, unsigned: true);
-            case 20:
-                return Bit(l, r, 20);
-            case 21:
-                return Bit(l, r, 21);
+            case (byte)VmOp.And:
+            case (byte)VmOp.Or:
+            case (byte)VmOp.Xor:
+                return Bit(l, r, op);
             default:
-                return Bit(l, r, 22);
+                throw Fault("invalid opcode");
         }
     }
 
@@ -1341,15 +1354,15 @@ public static class Vm
         {
             var a = (int)l.Bits;
             var b = (int)r.Bits;
-            if (op == 20) return I4(a & b);
-            if (op == 21) return I4(a | b);
+            if (op == (byte)VmOp.And) return I4(a & b);
+            if (op == (byte)VmOp.Or) return I4(a | b);
             return I4(a ^ b);
         }
 
         if (l.Type == VmType.I8)
         {
-            if (op == 20) return I8(l.Bits & r.Bits);
-            if (op == 21) return I8(l.Bits | r.Bits);
+            if (op == (byte)VmOp.And) return I8(l.Bits & r.Bits);
+            if (op == (byte)VmOp.Or) return I8(l.Bits | r.Bits);
             return I8(l.Bits ^ r.Bits);
         }
 
@@ -1399,16 +1412,16 @@ public static class Vm
         if (value.Type == VmType.I4)
         {
             var a = (int)value.Bits;
-            if (op == 25) Push(ref f, I4(a << count));
-            else if (op == 26) Push(ref f, I4(a >> count));
+            if (op == (byte)VmOp.Shl) Push(ref f, I4(a << count));
+            else if (op == (byte)VmOp.Shr) Push(ref f, I4(a >> count));
             else Push(ref f, I4(unchecked((int)((uint)a >> count))));
             return;
         }
 
         if (value.Type == VmType.I8)
         {
-            if (op == 25) Push(ref f, I8(value.Bits << count));
-            else if (op == 26) Push(ref f, I8(value.Bits >> count));
+            if (op == (byte)VmOp.Shl) Push(ref f, I8(value.Bits << count));
+            else if (op == (byte)VmOp.Shr) Push(ref f, I8(value.Bits >> count));
             else Push(ref f, I8(unchecked((long)((ulong)value.Bits >> count))));
             return;
         }
@@ -1421,19 +1434,19 @@ public static class Vm
         var v = Pop(ref f);
         switch (op)
         {
-            case 28:
+            case (byte)VmOp.ConvI4:
                 Push(ref f, I4(ToI4(v)));
                 break;
-            case 29:
+            case (byte)VmOp.ConvI8:
                 Push(ref f, I8(ToI8(v, unsigned: false)));
                 break;
-            case 30:
+            case (byte)VmOp.ConvR4:
                 Push(ref f, R4(ToFloat(v)));
                 break;
-            case 31:
+            case (byte)VmOp.ConvR8:
                 Push(ref f, R8(ToDouble(v)));
                 break;
-            case 32: // conv.u4
+            case (byte)VmOp.ConvU4:
                 Push(ref f, I4(unchecked((int)ToU4(v))));
                 break;
             default:

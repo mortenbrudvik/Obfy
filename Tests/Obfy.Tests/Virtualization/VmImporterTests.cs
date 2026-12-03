@@ -29,7 +29,7 @@ public class VmImporterTests
         module.GetAssemblyRefs().ShouldNotContain(r => r.Name == "Obfy.VmRuntime");
         RuntimeInjection.ShouldRename(context, type).ShouldBeTrue();
         RuntimeInjection.ShouldEncryptIl(context, type).ShouldBeFalse();
-        RuntimeInjection.ShouldFlattenControlFlow(context, type).ShouldBeTrue();
+        RuntimeInjection.ShouldFlattenControlFlow(context, type).ShouldBeFalse();
 
         using var ms = new MemoryStream();
         module.Write(ms);

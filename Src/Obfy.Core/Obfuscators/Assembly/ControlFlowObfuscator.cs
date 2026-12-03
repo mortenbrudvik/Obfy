@@ -59,12 +59,12 @@ public class ControlFlowObfuscator : IObfuscator
         {
             foreach (var type in module.GetTypes())
             {
-                var isHelper = ObfuscatorHelpers.IsRuntimeHelper(type);
                 if (!RuntimeInjection.ShouldFlattenControlFlow(context, type))
                 {
                     _logger.LogDebug("Skipping control-flow flatten for {Type}", type.FullName);
                     continue;
                 }
+                var isHelper = RuntimeInjection.IsInjectedHelper(context, type);
                 if (!isHelper && !ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.ControlFlow, context.Warnings))
                     continue;
 

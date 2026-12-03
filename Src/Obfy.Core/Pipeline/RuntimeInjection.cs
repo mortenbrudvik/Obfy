@@ -114,6 +114,12 @@ public static class RuntimeInjection
         return true;
     }
 
+    internal static bool IsInjectedHelper(PipelineContext context, TypeDef type) =>
+        TryGetOptions(context, type, out _) || IsRuntimeHelperFamily(type);
+
+    internal static bool IsInterpreter(PipelineContext context, TypeDef type) =>
+        TryGetOptions(context, type, out var options) && options == RuntimeHelperOptions.Interpreter;
+
     private static bool TryGetOptions(PipelineContext context, TypeDef type, out RuntimeHelperOptions options)
     {
         for (var current = type; current is not null; current = current.DeclaringType)

@@ -17,7 +17,14 @@ public static class VmEncoder
     // reproduce exactly is detected at encode time.
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
-    public static IReadOnlyList<MethodDef> Select(IEnumerable<MethodDef> candidates, int maxMethods)
+    public static IReadOnlyList<MethodDef> Select(IEnumerable<MethodDef> candidates, int maxMethods) =>
+        Select(candidates, maxMethods, branchOffsetReserve: null, methodTableReserve: 0);
+
+    internal static IReadOnlyList<MethodDef> Select(
+        IEnumerable<MethodDef> candidates,
+        int maxMethods,
+        Func<MethodDef, int>? branchOffsetReserve,
+        int methodTableReserve)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         if (maxMethods <= 0)
@@ -33,7 +40,8 @@ public static class VmEncoder
         {
             if (selected.Count >= maxMethods)
                 break;
-            if (TryEncode(method, ids, tables, out _, out _))
+            var reserve = branchOffsetReserve?.Invoke(method) ?? 0;
+            if (TryEncode(method, ids, tables, out _, out _, reserve, methodTableReserve))
                 selected.Add(method);
         }
 
@@ -45,7 +53,17 @@ public static class VmEncoder
         IReadOnlyDictionary<MethodDef, int> virtualizedIds,
         VmMemberTables tables,
         out byte[] code,
-        out string? skipReason)
+        out string? skipReason) =>
+        TryEncode(method, virtualizedIds, tables, out code, out skipReason, branchOffsetReserve: 0, methodTableReserve: 0);
+
+    internal static bool TryEncode(
+        MethodDef method,
+        IReadOnlyDictionary<MethodDef, int> virtualizedIds,
+        VmMemberTables tables,
+        out byte[] code,
+        out string? skipReason,
+        int branchOffsetReserve,
+        int methodTableReserve)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(virtualizedIds);
@@ -128,7 +146,7 @@ public static class VmEncoder
             }
         }
 
-        if (method.Parameters.Count > 256 || body.Variables.Count > 256)
+        if (method.Parameters.Count > 255 || body.Variables.Count > 256)
         {
             skipReason = VmSkipReasons.IndexOutOfRange;
             return false;
@@ -263,7 +281,7 @@ public static class VmEncoder
                 return false;
             }
 
-            if (dest > ushort.MaxValue)
+            if (dest > ushort.MaxValue - branchOffsetReserve)
             {
                 skipReason = VmSkipReasons.IndexOutOfRange;
                 tables.Rollback(methodMark, fieldMark, typeMark);
@@ -276,6 +294,13 @@ public static class VmEncoder
         if (lastOp is not (VmOp.Ret or VmOp.Throw or VmOp.Br))
         {
             skipReason = VmSkipReasons.InvalidBytecode;
+            tables.Rollback(methodMark, fieldMark, typeMark);
+            return false;
+        }
+
+        if (methodTableReserve > 0 && tables.Methods.Count > (ushort.MaxValue + 1) - methodTableReserve)
+        {
+            skipReason = VmSkipReasons.IndexOutOfRange;
             tables.Rollback(methodMark, fieldMark, typeMark);
             return false;
         }

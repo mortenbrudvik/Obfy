@@ -8,4 +8,7 @@
     <AssemblyName>Obfy.VmRuntime</AssemblyName>
     <NoWarn>$(NoWarn);CS0414</NoWarn>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Obfy.Core\Virtualization\VmIsa.cs" Link="VmIsa.cs" />
+  </ItemGroup>
 </Project>

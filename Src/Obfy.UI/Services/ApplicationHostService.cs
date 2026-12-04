@@ -57,8 +57,16 @@ public sealed class ApplicationHostService : IHostedService
 
     private static void CreateAndPreloadShell(IServiceProvider services)
     {
+        // The launch splash fills the gap while WebView2 starts and the page loads: the shell window is cloaked until
+        // the page says app.ready, so nothing else is on screen until then.
+        var splash = services.GetRequiredService<SplashWindow>();
+        splash.Show();
+
         // ThemeController.Start runs when ShellViewModel is built, so the window's first paint is in the right theme.
         var shell = services.GetRequiredService<ShellWindow>();
+
+        // Reveal (ready, timeout or WebView failure) closes the splash exactly as the real window takes its place.
+        shell.CloseSplash = splash.CloseOnce;
 
         // The window is shown cloaked until the page says app.ready (see ShellWindow.Preload).
         shell.Preload();

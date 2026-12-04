@@ -17,6 +17,8 @@ interface SidebarProps {
   level: string | null;
   results: ResultsDot;
   version: string | null;
+  /** Opens the About dialog; the version line is the button. */
+  onOpenAbout: () => void;
 }
 
 const resultsLabel: Record<ResultsDot, string> = {
@@ -43,7 +45,7 @@ function NavItem({ screen, current, label, onNavigate, children }: NavItemProps)
 }
 
 /** The 208px section list: Files, Protection and Results, with the Guide and the version at the bottom. */
-export default function Sidebar({ screen, onNavigate, includedCount, fileCount, level, results, version }: SidebarProps) {
+export default function Sidebar({ screen, onNavigate, includedCount, fileCount, level, results, version, onOpenAbout }: SidebarProps) {
   const nav = { current: screen, onNavigate };
   return (
     <aside className="sidebar" aria-label={strings.shell.sections}>
@@ -64,7 +66,11 @@ export default function Sidebar({ screen, onNavigate, includedCount, fileCount, 
         <NavItem {...nav} screen="guide" label={strings.nav.guide}>
           <Keycap>F1</Keycap>
         </NavItem>
-        {version && <div className="version">Obfy {version}</div>}
+        {version && (
+          <button type="button" className="version" aria-label={strings.about.open} onClick={onOpenAbout}>
+            Obfy {version}
+          </button>
+        )}
       </div>
     </aside>
   );

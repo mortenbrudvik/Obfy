@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
+import AboutDialog from "../about/AboutDialog";
 import ConfirmDialog from "../../components/ConfirmDialog";
 import ErrorBoundary from "../../components/ErrorBoundary";
 import Notice from "../../components/Notice";
@@ -135,6 +136,7 @@ function ShellInner({ screen, onNavigate, children }: ShellProps) {
       settingsSlice.apply(await api.settings.cancelConfigDrop());
     });
   const [confirmOpenConfig, setConfirmOpenConfig] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
 
   // The web area takes the OS drop, so the page receives it and hands the files to the host, which reads their paths and
   // applies the rules (a run refuses them with a notice). The overlay is shown while a drag of files is over the window.
@@ -238,6 +240,7 @@ function ShellInner({ screen, onNavigate, children }: ShellProps) {
         level={level}
         results={resultsDot}
         version={info?.version ?? null}
+        onOpenAbout={() => setAboutOpen(true)}
       />
       <div className="main">
         <main className="content" ref={contentRef} tabIndex={-1}>
@@ -314,6 +317,7 @@ function ShellInner({ screen, onNavigate, children }: ShellProps) {
           }
         }}
       />
+      <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
     </div>
   );
 }

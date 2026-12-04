@@ -14,7 +14,10 @@
 .dot.running { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 45%, transparent); }
 .dot.done { border-color: var(--ok); background: var(--ok); }
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 2px; }
-.version { padding: 6px 12px 0; font-size: 12px; color: var(--dim); }
+/* The version line is a button that opens About; it keeps the quiet version look and gains a hover affordance. */
+.version { display: block; width: 100%; margin-top: 6px; padding: 4px 12px; font-size: 12px; text-align: left; color: var(--dim); background: none; border: 0; border-radius: 6px; }
+.version:hover { color: var(--text); background: var(--hover); }
+.version:focus-visible { outline-offset: -2px; }
 
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .content:focus { outline: none; }

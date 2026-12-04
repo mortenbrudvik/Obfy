@@ -26,6 +26,8 @@ public static class IpcNames
         public const string AppReady = "ready";
         public const string AppOpenGuide = "openGuide";
         public const string AppReportError = "reportError";
+        public const string AppAbout = "about";
+        public const string AppOpenLink = "openLink";
         public const string SettingsGet = "get";
         public const string SettingsUpdate = "update";
         public const string SettingsApplyLevel = "applyLevel";

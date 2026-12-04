@@ -215,4 +215,33 @@ export const strings = {
     cancel: "Cancel",
     progress: "Progress",
   },
+  about: {
+    title: "About Obfy",
+    tagline: "Protection for .NET assemblies and C# source",
+    intro:
+      "Obfy protects your assemblies and C# source before you ship — symbol renaming, string and control-flow obfuscation, anti-tamper and more. Your originals are never changed.",
+    links: {
+      guide: "Open the guide",
+      repository: "View on GitHub",
+      issues: "Report an issue",
+    },
+    buildTitle: "Build details",
+    fields: {
+      version: "Version",
+      runtime: "Runtime",
+      os: "OS",
+      interface: "Interface",
+      license: "License",
+    },
+    interfaceValue: "WebView2 Evergreen",
+    licenseValue: "MIT",
+    copy: "Copy",
+    copied: "Copied",
+    legalLicense: "MIT License. © 2025–2026 Obfy Contributors.",
+    legalThirdParty: "Built with dnlib, Roslyn, WebView2 and React.",
+    madeBy: "Made by",
+    author: "Morten Brudvik",
+    close: "Close",
+    open: "About Obfy",
+  },
 } as const;

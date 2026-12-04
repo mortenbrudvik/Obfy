@@ -93,6 +93,14 @@ public class RequestJsonContractTests
     }
 
     [Fact]
+    public void OpenLink_ReadsTheLinkId()
+    {
+        ((Obfy.App.Features.App.OpenLinkRequest)JsonUtils.Deserialize(
+            """{"linkId":"repository"}""", typeof(Obfy.App.Features.App.OpenLinkRequest))!).LinkId.ShouldBe("repository");
+        ShouldHaveKeys(Json(new Obfy.App.Features.App.OpenLinkRequest("repository")), "linkId");
+    }
+
+    [Fact]
     public void ApplyLevel_ReadsLevelAsAString() =>
         ((ApplyLevelRequest)JsonUtils.Deserialize("""{"level":"Aggressive"}""", typeof(ApplyLevelRequest))!).Level.ShouldBe("Aggressive");
 
@@ -160,6 +168,10 @@ public class RequestJsonContractTests
 
     [Fact]
     public void AppInfo_HasVersion() => ShouldHaveKeys(Json(new AppInfo("1.2.3")), "version");
+
+    [Fact]
+    public void AboutInfo_HasVersionRuntimeOs() =>
+        ShouldHaveKeys(Json(new Obfy.App.Features.App.AboutInfo("1.2.3", ".NET 10.0.0", "Windows (X64)")), "version", "runtime", "os");
 
     [Fact]
     public void SettingsSnapshot_HasTheFieldsThePageReads()
@@ -390,6 +402,7 @@ public class RequestJsonContractTests
         var dtoSamples = new (string TsName, object Instance)[]
         {
             ("AppInfo", new AppInfo("1.2.3")),
+            ("AboutInfo", new Obfy.App.Features.App.AboutInfo("1.2.3", ".NET 10.0.0", "Windows (X64)")),
             ("RunSnapshot", new RunSnapshot(
                 1, true, null, RunMode.Single, "m", "h", 0, true, null, 0, 1, 0, RunStatus.Idle, "ok")),
             ("FileRow", new FileRow(

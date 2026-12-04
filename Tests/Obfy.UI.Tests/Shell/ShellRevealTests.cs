@@ -187,4 +187,47 @@ public class ShellRevealTests
             return true;
         });
     }
+
+    [Fact]
+    public void Reveal_ClosesTheSplashExactlyOnce()
+    {
+        ShellHarness.OnSta(() =>
+        {
+            ShellHarness.UseShellResources();
+            var (container, _) = BuildWithEventSpy();
+            using var _c = container;
+            var window = container.Resolve<ShellWindow>();
+            var ready = container.Resolve<AppReadyCoordinator>();
+            var splashCloses = 0;
+            var visible = false;
+
+            window.CloakWindow = (_, _) => false;
+            window.ShowWindowOverride = () => visible = true;
+            window.IsWindowVisibleOverride = () => visible;
+            window.ActivateWindowOverride = () => { };
+            window.RevealInterval = TimeSpan.FromSeconds(30);
+            window.CloseSplash = () => splashCloses++;
+
+            try
+            {
+                window.Preload();
+                splashCloses.ShouldBe(0);
+
+                ready.SignalReady();
+                ShellHarness.PumpUntil(() => window.IsRevealed);
+
+                splashCloses.ShouldBe(1);
+
+                // A later reveal (e.g. the timeout timer firing after ready) must not close the splash again.
+                window.Reveal();
+                splashCloses.ShouldBe(1);
+            }
+            finally
+            {
+                window.Close();
+            }
+
+            return true;
+        });
+    }
 }

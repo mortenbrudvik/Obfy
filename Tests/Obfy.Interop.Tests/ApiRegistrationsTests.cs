@@ -37,6 +37,8 @@ public class ApiRegistrationsTests
         { "app", "ready", typeof(ReadyRequest) },
         { "app", "openGuide", typeof(OpenGuideRequest) },
         { "app", "reportError", typeof(ReportPageErrorRequest) },
+        { "app", "about", typeof(AboutRequest) },
+        { "app", "openLink", typeof(OpenLinkRequest) },
 
         { "settings", "get", typeof(GetSettingsRequest) },
         { "settings", "update", typeof(UpdateSettingsRequest) },

@@ -18,6 +18,8 @@ public static class ApiRegistrations
         registry.Register<ReadyRequest>(IpcNames.Services.App, IpcNames.Methods.AppReady);
         registry.Register<OpenGuideRequest>(IpcNames.Services.App, IpcNames.Methods.AppOpenGuide);
         registry.Register<ReportPageErrorRequest>(IpcNames.Services.App, IpcNames.Methods.AppReportError);
+        registry.Register<AboutRequest>(IpcNames.Services.App, IpcNames.Methods.AppAbout);
+        registry.Register<OpenLinkRequest>(IpcNames.Services.App, IpcNames.Methods.AppOpenLink);
 
         registry.Register<GetSettingsRequest>(IpcNames.Services.Settings, IpcNames.Methods.SettingsGet);
         registry.Register<UpdateSettingsRequest>(IpcNames.Services.Settings, IpcNames.Methods.SettingsUpdate);

@@ -6,6 +6,13 @@ export interface AppInfo {
   version: string;
 }
 
+/** What `app.about` answers with (AboutInfo). */
+export interface AboutInfo {
+  version: string;
+  runtime: string;
+  os: string;
+}
+
 // ---- Run (Obfy.App/Models/RunSnapshot.cs). Answers `run.get`; pushed with `run.changed` and `run.completed`. ----
 
 /** How a run turns the included files into output (RunMode). */

@@ -68,5 +68,8 @@ public class HybridModule : Module
         builder.RegisterType<ShutdownCoordinator>().AsSelf().SingleInstance();
         builder.RegisterType<ShellViewModel>().AsSelf().SingleInstance();
         builder.RegisterType<ShellWindow>().AsSelf().SingleInstance();
+
+        // The launch splash: a fresh window per start, shown by ApplicationHostService before the shell preloads.
+        builder.RegisterType<SplashWindow>().AsSelf().InstancePerDependency();
     }
 }

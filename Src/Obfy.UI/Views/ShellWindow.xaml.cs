@@ -39,6 +39,9 @@ public partial class ShellWindow : FluentWindow
     internal Action? ActivateWindowOverride { get; set; }
     internal Func<bool>? IsWindowVisibleOverride { get; set; }
     internal TimeSpan RevealInterval { get; set; } = RevealTimeout;
+
+    /// <summary>Closes the launch splash, if one is showing. Set by the host before <see cref="Preload"/>; run once, on reveal.</summary>
+    internal Action? CloseSplash { get; set; }
     internal bool IsRevealed => _revealed;
     internal bool IsRevealTimerEnabled => _revealTimer?.IsEnabled == true;
 
@@ -136,6 +139,9 @@ public partial class ShellWindow : FluentWindow
 
             ActivateWindow();
         }
+
+        // The real window is up (or the failure panel is): the launch splash can go. Runs once per window.
+        CloseSplash?.Invoke();
 
         _viewModel.NotifyRevealed();
     }

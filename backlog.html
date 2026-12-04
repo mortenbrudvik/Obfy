@@ -178,7 +178,7 @@ th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
 <div class="wrap">
   <header>
     <h1>Obfy backlog</h1>
-    <p class="lede">The online guide, overwrite protection, bug fixes, docs, privacy, Rider removal, CI work and the findings of the 21 and 22 November code reviews. What is done, and what is still open.</p>
+    <p class="lede">The online guide, overwrite protection, bug fixes, docs, privacy, Rider removal, CI work, the findings of the 21 and 22 November code reviews, and optional architectural follow-ups. What is done, and what is still open.</p>
     <p class="asof" id="asof"></p>
   </header>
 
@@ -209,7 +209,7 @@ th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacin
         <thead><tr><th>Repo</th><th>State</th></tr></thead>
         <tbody>
           <tr><td>Obfy</td><td>Merged into main as PR #33 (15988d0), PR #34 (d294551), and PR #35 (5251e42), plus docs, CI console-test, and XAML closed-set warning fixes up to f2bf4ad, pushed to origin/main.</td></tr>
-          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25), v2.0.0 release / homepage / Store follow-ups (f4a06ef, homepage-brudvik-com f8d9613, and Partner Center 2.0.0 publish closing B-01, B-30, B-22, B-24, B-02), the NuGet publish gate (PR #51, 2e13643, plus the nuget-publish GitHub Environment and the nuget.org trusted-publishing policy, closing B-31), local housekeeping (deleting leftover C:\Projects\MyApp, closing B-26), the product-page Protection screenshot (homepage-brudvik-com 60cefd3, closing B-23), and the local sitemap-script setup (WAVEUI_DIR, closing B-27) completed: 70/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 1 open), 126/127 done overall (99%; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
+          <tr><td>Obfy, 22 Nov review &amp; Wave 1–6 fixes</td><td>Wave 1 (46b580a), Wave 2 (5b8d75b), Wave 3 (2e5eb67), VS extension removal (4a71c10; B-70 &amp; B-14), Wave 4 (4587796), Wave 5 (f15cc4d B-19, a11075a B-55, and 96acfbe B-61), Wave 6 (B-74, B-20, B-28, B-17, B-59, B-25), v2.0.0 release / homepage / Store follow-ups (f4a06ef, homepage-brudvik-com f8d9613, and Partner Center 2.0.0 publish closing B-01, B-30, B-22, B-24, B-02), the NuGet publish gate (PR #51, 2e13643, plus the nuget-publish GitHub Environment and the nuget.org trusted-publishing policy, closing B-31), local housekeeping (deleting leftover C:\Projects\MyApp, closing B-26), the product-page Protection screenshot (homepage-brudvik-com 60cefd3, closing B-23), and the local sitemap-script setup (WAVEUI_DIR, closing B-27) completed: 70/72 fixed on the 22 Nov board (all 7 Critical fixed, 1 removed, 1 open), 126/133 done overall (95%; 1 open from the 22 Nov board plus 6 optional architectural follow-ups B-116–B-121 added 2026-12-04; Wave 6 resolved all 6 open product decisions and folded [Unreleased] into [2.0.0] in CHANGELOG.md). Waves 1–4 baseline verified by 3,174 passing .NET tests and 304 passing WebApp Vitest tests with 0 Warning(s), 0 Error(s); Wave 5 added XamlTypeCollector/XamlPreservationTests (B-19), WebViewHandlerTests (B-55), and NuGetLockFileTests (B-61). Both superseded worktrees under .worktrees and the stray nul file have been removed.</td></tr>
           <tr><td>Homepage</td><td>Merged into main (936a8b0; branch and worktree removed) and updated on main in f8d9613 (closing B-01, B-30, B-22, and B-24; unit tests including sitemap.test.js and 428/428 Playwright E2E tests passing) and in 60cefd3 (closing B-23: Protection screenshot app-protection.png and a fourth Protection tab on /obfy; obfy-page spec 27/27 and 185/185 unit tests passing). The sitemap script (scripts/build-sitemap.mjs) now runs on this machine: a WaveUI checkout at C:\code\projects\waveui with WAVEUI_DIR set reproduces the committed public/sitemap.xml (105 URLs) from 60cefd3 with no content change (closing B-27; machine setup only, no homepage commit).</td></tr>
         </tbody>
       </table>
@@ -357,7 +357,31 @@ var ITEMS = [
   { id: "B-11", pri: "p2", area: "Privacy", kind: "Verify", title: "Confirm remaining external privacy statements (output network-reference scan test added)",
     why: "Wave 2 added an automated output-assembly network-reference scan test in Tests/Obfy.Tests/ReviewFixesWave2CoreTests.cs. Still not verifiable from repo code alone: Windows moving AppData into the Store package folder, the WebView2 bootstrapper’s download, the Microsoft Store’s own data collection, and Windows crash reporting.",
     next: "Verify each external Microsoft Store, WebView2 bootstrapper, and Windows crash reporting statement against Microsoft’s documentation or a test install.",
-    refs: ["PRIVACY.md", "Tests/Obfy.Tests/ReviewFixesWave2CoreTests.cs", "public/obfy/privacy/index.html"] }
+    refs: ["PRIVACY.md", "Tests/Obfy.Tests/ReviewFixesWave2CoreTests.cs", "public/obfy/privacy/index.html"] },
+  { id: "B-116", pri: "p2", area: "Core", kind: "Idea", title: "Parse .deps.json in packed hosts to resolve RID-specific NuGet managed and native assets",
+    why: "PackedBootstrap (ResolveSibling / ResolveUnmanagedFromBaseDirectory) and ManagedLauncherPacker only probe AppContext.BaseDirectory, {CultureName}/{Name}.dll satellites, and runtimes/{rid}/native. Packed apps that rely on NuGet .deps.json asset graphs (RID-specific managed assemblies or non-flat native library subpaths) cannot resolve those dependencies automatically.",
+    next: "Read the payload's .deps.json via AssemblyDependencyResolver (when a path is available) or a minimal .deps.json reader in PackedBootstrap and ManagedLauncherPacker; rebuild Obfy.NativeHost.exe and sources.sha256 if PackedBootstrap changes, and add packed RID-asset resolution tests.",
+    refs: ["Src/Obfy.PackedBootstrap/PackedBootstrap.cs", "Src/Obfy.Core/Utilities/ManagedLauncherPacker.cs", "Tests/Obfy.Tests/PackedBootstrapTests.cs"] },
+  { id: "B-117", pri: "p2", area: "Core", kind: "Fix", title: "Avoid emitting unverifiable ldvirtftn for unresolved external callvirt targets under ProxyExternalCalls",
+    why: "ReferenceProxyObfuscator.CreateProxy uses target.ResolveMethodDef() to swap callvirt sites on non-virtual methods to a null check + ldftn (because ECMA-335 III.4.18 restricts ldvirtftn to virtual methods). When ProxyExternalCalls is enabled and an external MemberRef fails ResolveMethodDef(), resolved is null and CreateProxy emits ldvirtftn unconditionally, producing unverifiable IL when the target is non-virtual.",
+    next: "Resolve external callvirt targets against referenced assemblies to verify virtuality, or skip proxying external callvirt sites whose target cannot be resolved as virtual, and add a regression test covering non-virtual external callvirt sites.",
+    refs: ["Src/Obfy.Core/Obfuscators/Assembly/ReferenceProxyObfuscator.cs", "Tests/Obfy.Tests/StructuralReferenceProxyTests.cs"] },
+  { id: "B-118", pri: "p3", area: "Core", kind: "Idea", title: "Pool or right-size VM call frames in Obfy.VmRuntime/Vm.cs",
+    why: "Vm.CreateFrame and Vm.CallVm allocate new VmValue[256] locals and new VmValue[64] operand stack arrays on the heap (~7.7 KB per call) regardless of how many locals or stack slots the virtualized method actually uses.",
+    next: "Pool reusable frame buffers safely across recursive/reentrant calls or emit per-method local/stack slot bounds in VM metadata so frames are right-sized, then verify with the VM test suite.",
+    refs: ["Src/Obfy.VmRuntime/Vm.cs"] },
+  { id: "B-119", pri: "p3", area: "App", kind: "Idea", title: "Virtualize LogLines.tsx DOM rendering for large Results logs",
+    why: "LogBuffer (DefaultMaxLines = 5000) and logModel.ts (MAX_LOG_LINES = 5000) retain up to 5,000 log lines, and LogLines.tsx renders every line with lines.map(...) directly into the DOM, which can slow scrolling and updates on large obfuscation runs.",
+    next: "Window/virtualize LogLines.tsx (coordinating container scroll height in LogTab.tsx / ResultsPage.css) so only visible rows + overscan mount in the DOM while preserving separator roles and Vitest coverage.",
+    refs: ["Src/WebApp/src/features/results/LogLines.tsx", "Src/WebApp/src/features/results/logModel.ts", "Src/WebApp/src/features/results/LogTab.tsx"] },
+  { id: "B-120", pri: "p3", area: "Tests", kind: "Idea", title: "Expand Playwright-over-WebView2 E2E test breadth in Obfy.UI.AutomationTests",
+    why: "Obfy.UI.AutomationTests currently has 17 test methods total: 5 Playwright-over-WebView2 E2E tests in WebUiTests.cs, 1 FlaUI window smoke test, and 11 harness/locator unit tests. Drag-and-drop, .sln/closed-set runs, Results tree/decompile preview/exports, settings save/load, and run cancellation lack live E2E coverage.",
+    next: "Add deterministic Playwright-over-WebView2 E2E cases in Tests/Obfy.UI.AutomationTests for drag-and-drop, .sln/closed-set runs, Results tree/decompile preview/exports, settings save/load, and run cancellation, and verify under Category=UI.",
+    refs: ["Tests/Obfy.UI.AutomationTests/WebUiTests.cs", "Tests/Obfy.UI.AutomationTests/FlaUiSmokeTests.cs", "Tests/Obfy.UI.AutomationTests/ObfyApp.cs"] },
+  { id: "B-121", pri: "p3", area: "IDE", kind: "Decide", title: "Decide whether to build and publish Src/Obfy.VSCode or remove the stub",
+    why: "Src/Obfy.VSCode is an unshipped 2-file stub (package.json and README.md) with empty scripts, no vsce packaging or CI publish workflow, and a non-standard top-level \"obfyTask\" field in package.json (while README.md notes there is no custom task type).",
+    next: "Either remove the Src/Obfy.VSCode stub if shell-task + JSON-schema setup in docs suffices, or build out a valid extension (removing/replacing \"obfyTask\", adding vsce packaging and a release workflow).",
+    refs: ["Src/Obfy.VSCode/package.json", "Src/Obfy.VSCode/README.md"] }
 ];
 
 var state = { area: "All", q: "" };
@@ -389,7 +413,7 @@ function renderProgress() {
   bar.setAttribute("aria-valuenow", String(done));
   bar.setAttribute("aria-valuetext", done + " of " + total + " items done");
   document.getElementById("pfill").style.width = pct + "%";
-  document.getElementById("asof").textContent = "Updated 2026-12-03: Waves 1–6, v2.0.0 release, homepage (f8d9613), Store 2.0.0 publish, NuGet publish gate (2e13643), B-26 housekeeping, Protection screenshot (homepage 60cefd3) & sitemap-script setup (B-27) complete (70/72 board fixed, 1 removed, 1 open) · " + open + " open · " + done + " done";
+  document.getElementById("asof").textContent = "Updated 2026-12-04: Waves 1–6, v2.0.0 release, homepage (f8d9613), Store 2.0.0 publish, NuGet publish gate (2e13643), B-26 housekeeping, Protection screenshot (homepage 60cefd3) & sitemap-script setup (B-27) complete (70/72 board fixed, 1 removed, 1 open), plus 6 optional architecture follow-ups (B-116–B-121) added · " + open + " open · " + done + " done";
   document.getElementById("nopen").textContent = open;
   document.getElementById("ndone").textContent = done;
 

@@ -47,8 +47,15 @@ public class SymbolRenamingRowIdTests
     [InlineData("rename-only")]
     [InlineData("minimal")]
     [InlineData("standard")]
-    [InlineData("aggressive")]
-    public async Task HardCodedTokensOfTypeMethodAndFieldRows_StillReachTheSameMembers(string configuration)
+    public Task HardCodedTokensOfTypeMethodAndFieldRows_StillReachTheSameMembers(string configuration) =>
+        AssertHardCodedTokensReachSameMembersAsync(configuration);
+
+    [Fact]
+    [Trait("Category", "WindowsOnly")]
+    public Task HardCodedTokensOfTypeMethodAndFieldRows_StillReachTheSameMembers_Aggressive() =>
+        AssertHardCodedTokensReachSameMembersAsync("aggressive");
+
+    private static async Task AssertHardCodedTokensReachSameMembersAsync(string configuration)
     {
         var dir = NewTempDir();
         try

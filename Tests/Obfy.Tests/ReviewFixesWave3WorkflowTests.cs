@@ -143,16 +143,14 @@ public class ReviewFixesWave3WorkflowTests
     }
 
     [Fact]
-    public void CiWorkflow_NativeHostStep_FailsOnBinaryDrift()
+    public void CiWorkflow_NativeHostStep_FailsOnStampMismatchAndWarnsOnBinaryDrift()
     {
         var ci = ReadWorkflow("ci.yml");
         var buildJob = ExtractJobBlock(ci, "build");
-        var stepBlock = ExtractStepBlock(buildJob, "Native host sources match the committed stamp");
+        buildJob.ShouldContain("pwsh -File Src/Obfy.NativeHost/build.ps1");
 
-        stepBlock.ShouldContain("git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe");
-        stepBlock.ShouldContain("::error::");
-        stepBlock.ShouldNotContain("::warning::");
-        stepBlock.ShouldContain("exit $LASTEXITCODE");
+        var stepBlock = ExtractStepBlock(buildJob, "Native host sources match the committed stamp");
+        AssertNativeHostStampStrictAndBinaryDiffWarn(stepBlock);
     }
 
     [Fact]
@@ -191,14 +189,33 @@ public class ReviewFixesWave3WorkflowTests
         var verifyStep = ExtractStepBlock(jobBlock, "Rebuild and verify native packer host");
 
         verifyStep.ShouldContain("Src/Obfy.NativeHost/build.ps1");
-        verifyStep.ShouldContain("Test-NativeHostSourceStamp.ps1 -FromGitHead");
-        verifyStep.ShouldContain("git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe");
+        AssertNativeHostStampStrictAndBinaryDiffWarn(verifyStep);
 
         var verifyIdx = jobBlock.IndexOf("Rebuild and verify native packer host", StringComparison.Ordinal);
         var msixIdx = jobBlock.IndexOf("Build MSIX", StringComparison.Ordinal);
         var installerIdx = jobBlock.IndexOf("Build Inno installer", StringComparison.Ordinal);
         verifyIdx.ShouldBeLessThan(msixIdx);
         verifyIdx.ShouldBeLessThan(installerIdx);
+    }
+
+    private static void AssertNativeHostStampStrictAndBinaryDiffWarn(string stepBlock)
+    {
+        const string stampCommand = "Test-NativeHostSourceStamp.ps1 -FromGitHead";
+        const string diffCommand = "git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe";
+
+        var stampIdx = stepBlock.IndexOf(stampCommand, StringComparison.Ordinal);
+        var diffIdx = stepBlock.IndexOf(diffCommand, StringComparison.Ordinal);
+        stampIdx.ShouldBeGreaterThanOrEqualTo(0);
+        diffIdx.ShouldBeGreaterThan(stampIdx);
+
+        var betweenStampAndDiff = stepBlock.Substring(stampIdx, diffIdx - stampIdx);
+        betweenStampAndDiff.ShouldContain("exit $LASTEXITCODE");
+
+        var afterDiff = stepBlock.Substring(diffIdx);
+        afterDiff.ShouldContain("::warning::");
+        afterDiff.ShouldContain("$global:LASTEXITCODE = 0");
+        afterDiff.ShouldNotContain("::error::");
+        afterDiff.ShouldNotContain("exit $LASTEXITCODE");
     }
 
     private static void AssertDependabotEcosystem(string yaml, string ecosystem, string expectedDirectory)

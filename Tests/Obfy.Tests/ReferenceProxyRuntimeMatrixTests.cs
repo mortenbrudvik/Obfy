@@ -523,10 +523,14 @@ public class ReferenceProxyRuntimeMatrixTests
             if (!name.StartsWith("generic", StringComparison.Ordinal) &&
                 !name.StartsWith("skipped-", StringComparison.Ordinal))
                 calli.ShouldBeGreaterThan(0, name);
+            if (name == "skipped-vararg")
+                CallStaysDirect(module, "Lib", "Sum").ShouldBeTrue(name);
 
             var output = Path.Combine(dir, "ProxyMatrix.obf.dll");
             module.Write(output);
-            Invoke(output).ShouldBe(expected, name);
+            // CoreCLR only supports __arglist / vararg calling convention on Windows.
+            if (name != "skipped-vararg" || OperatingSystem.IsWindows())
+                Invoke(output).ShouldBe(expected, name);
         }
         finally
         {

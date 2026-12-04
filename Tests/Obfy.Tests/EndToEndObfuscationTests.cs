@@ -1894,7 +1894,16 @@ public class EndToEndObfuscationTests
             var (exit2b, stderr2b) = RunLauncherCapture(runner, $"\"{pastRawPath}\"");
             exit2b.ShouldNotBe(0);
             exit2b.ShouldNotBe(7);
-            stderr2b.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
+            if (OperatingSystem.IsWindows())
+            {
+                stderr2b.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
+            }
+            else
+            {
+                // Linux/macOS CoreCLR rejects the malformed StrongName bounds in the PE loader before <Module>..cctor runs.
+                (stderr2b.Contains("Obfy anti-tamper: assembly integrity check failed", StringComparison.Ordinal) ||
+                 stderr2b.Contains("BadImageFormatException", StringComparison.Ordinal)).ShouldBeTrue(stderr2b);
+            }
 
             // Attack 3: Tamper CLR StrongNameSignature to cover _blob (within section rawSize) and forge hash.
             var blobRva = textVa + (uint)(hashOffset - AssemblyHashComputer.Magic.Length - (int)textRawPtr);

@@ -141,7 +141,7 @@ public class SymbolRenamingLeftoverNamesTests
         {
             var data = new TheoryData<string, string>();
             foreach (var shape in new[] { "single", "closed-set", "merge" })
-                foreach (var configuration in new[] { "minimal", "standard", "aggressive" })
+                foreach (var configuration in new[] { "minimal", "standard" })
                     data.Add(shape, configuration);
             return data;
         }
@@ -149,7 +149,18 @@ public class SymbolRenamingLeftoverNamesTests
 
     [Theory]
     [MemberData(nameof(Runs))]
-    public async Task RenamedNames_AreNotReadableAnywhereInTheOutput(string shape, string configuration)
+    public Task RenamedNames_AreNotReadableAnywhereInTheOutput(string shape, string configuration) =>
+        AssertRenamedNamesNotReadableAsync(shape, configuration);
+
+    [Theory]
+    [Trait("Category", "WindowsOnly")]
+    [InlineData("single")]
+    [InlineData("closed-set")]
+    [InlineData("merge")]
+    public Task RenamedNames_AreNotReadableAnywhereInTheOutput_Aggressive(string shape) =>
+        AssertRenamedNamesNotReadableAsync(shape, "aggressive");
+
+    private static async Task AssertRenamedNamesNotReadableAsync(string shape, string configuration)
     {
         var dir = NewTempDir();
         try

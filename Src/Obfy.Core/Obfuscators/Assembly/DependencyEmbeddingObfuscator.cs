@@ -175,7 +175,9 @@ public class DependencyEmbeddingObfuscator : IObfuscator
     {
         path = string.Empty;
         if (string.IsNullOrWhiteSpace(simpleName) ||
-            simpleName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+            string.IsNullOrWhiteSpace(fileName) ||
+            ContainsInvalidFileNameChar(simpleName) ||
+            ContainsInvalidFileNameChar(fileName) ||
             Path.IsPathRooted(fileName) ||
             !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal))
         {
@@ -196,6 +198,22 @@ public class DependencyEmbeddingObfuscator : IObfuscator
 
         path = full;
         return true;
+    }
+
+    private static bool ContainsInvalidFileNameChar(string name)
+    {
+        if (name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return true;
+
+        foreach (var ch in name)
+        {
+            // Enforce Windows-strict invalid file-name characters across Linux/macOS too,
+            // where Path.GetInvalidFileNameChars() only contains '\0' and '/'.
+            if (ch < 0x20 || ch is '\\' or '/' or ':' or '*' or '?' or '"' or '<' or '>' or '|')
+                return true;
+        }
+
+        return false;
     }
 
     private static bool IsIncluded(string fileName, DependencyEmbeddingSettings settings)

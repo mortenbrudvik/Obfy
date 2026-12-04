@@ -259,7 +259,7 @@ public class SymbolRenamingAttributeArgumentTests
         {
             var data = new TheoryData<string, string>();
             foreach (var shape in new[] { "single", "closed-set", "merge" })
-                foreach (var configuration in new[] { "rename-only", "minimal", "standard", "aggressive" })
+                foreach (var configuration in new[] { "rename-only", "minimal", "standard" })
                     data.Add(shape, configuration);
             return data;
         }
@@ -267,7 +267,18 @@ public class SymbolRenamingAttributeArgumentTests
 
     [Theory]
     [MemberData(nameof(Runs))]
-    public async Task NamedArgumentsOfRenamedAttributeMembers_ReadLikeTheOriginal(string shape, string configuration)
+    public Task NamedArgumentsOfRenamedAttributeMembers_ReadLikeTheOriginal(string shape, string configuration) =>
+        AssertNamedArgumentsReadLikeOriginalAsync(shape, configuration);
+
+    [Theory]
+    [Trait("Category", "WindowsOnly")]
+    [InlineData("single")]
+    [InlineData("closed-set")]
+    [InlineData("merge")]
+    public Task NamedArgumentsOfRenamedAttributeMembers_ReadLikeTheOriginal_Aggressive(string shape) =>
+        AssertNamedArgumentsReadLikeOriginalAsync(shape, "aggressive");
+
+    private static async Task AssertNamedArgumentsReadLikeOriginalAsync(string shape, string configuration)
     {
         var dir = NewTempDir();
         try

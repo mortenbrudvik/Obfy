@@ -731,8 +731,11 @@ public class SymbolRenamingGenericInstantiationTests
         try
         {
             var input = Compile(Prelude + shape.Source, dir, "GenericShape");
-            var expected = Run(input);
-            expected.StartsWith("!", StringComparison.Ordinal).ShouldBeFalse($"the unprotected library itself failed: {expected}");
+            // CoreCLR only supports __arglist / vararg calling convention on Windows.
+            var canExecute = caseName != "VarArgs" || OperatingSystem.IsWindows();
+            var expected = canExecute ? Run(input) : null;
+            if (expected is not null)
+                expected.StartsWith("!", StringComparison.Ordinal).ShouldBeFalse($"the unprotected library itself failed: {expected}");
 
             foreach (var configuration in new[] { "rename-only", "standard" })
             {
@@ -755,9 +758,12 @@ public class SymbolRenamingGenericInstantiationTests
                         failures.Add("stale reference: " + stale);
                 }
 
-                var actual = Run(output);
-                if (actual != expected)
-                    failures.Add($"the protected library answered '{actual}', the original '{expected}'");
+                if (canExecute)
+                {
+                    var actual = Run(output);
+                    if (actual != expected)
+                        failures.Add($"the protected library answered '{actual}', the original '{expected}'");
+                }
 
                 failures.ShouldBeEmpty($"{caseName}, {configuration}");
             }

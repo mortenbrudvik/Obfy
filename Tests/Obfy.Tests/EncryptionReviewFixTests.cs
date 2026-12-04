@@ -517,10 +517,17 @@ public class EncryptionReviewFixTests : IDisposable
     [InlineData("..", true)]
     [InlineData("", false)]
     [InlineData("a/b", false)]
+    [InlineData(@"a\b", false)]
     [InlineData("a\b", false)]
     [InlineData("C:evil", false)]
     [InlineData("evil:stream", false)]
     [InlineData("we*ird", false)]
+    [InlineData("q?mark", false)]
+    [InlineData("q\"quote", false)]
+    [InlineData("a<b", false)]
+    [InlineData("a>b", false)]
+    [InlineData("a|b", false)]
+    [InlineData("ctrl\x1f", false)]
     public void DependencyEmbedding_TryResolveSibling_AcceptsOnlyPlainFileNames(string simpleName, bool accepted)
     {
         var inputDir = Path.Combine(_dir, "resolve");

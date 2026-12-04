@@ -590,10 +590,13 @@ public class PackingTargetTests
             options.GetProperty("configProperties").GetProperty("System.GC.Server").GetBoolean().ShouldBeTrue();
             options.GetProperty("configProperties").GetProperty("Custom.Switch").GetString().ShouldBe("enabled");
 
-            if (portable)
+            // The synthetic primary .runtimeconfig.json targets Microsoft.WindowsDesktop.App, which only resolves on Windows.
+            if (OperatingSystem.IsWindows())
             {
-                var launcher = ManagedLauncherPacker.LauncherPathFor(output);
-                var start = new System.Diagnostics.ProcessStartInfo("dotnet", $"\"{launcher}\"")
+                var (fileName, arguments, timeoutLabel) = portable
+                    ? ("dotnet", $"\"{ManagedLauncherPacker.LauncherPathFor(output)}\"", "portable launcher")
+                    : (output, string.Empty, "native packed host");
+                var start = new System.Diagnostics.ProcessStartInfo(fileName, arguments)
                 {
                     RedirectStandardError = true,
                     RedirectStandardOutput = true,
@@ -602,21 +605,7 @@ public class PackingTargetTests
                 using var proc = System.Diagnostics.Process.Start(start)!;
                 var stderr = await proc.StandardError.ReadToEndAsync();
                 await proc.StandardOutput.ReadToEndAsync();
-                proc.WaitForExit(30000).ShouldBeTrue("portable launcher timed out");
-                proc.ExitCode.ShouldBe(42, stderr);
-            }
-            else if (OperatingSystem.IsWindows())
-            {
-                var start = new System.Diagnostics.ProcessStartInfo(output)
-                {
-                    RedirectStandardError = true,
-                    RedirectStandardOutput = true,
-                    UseShellExecute = false
-                };
-                using var proc = System.Diagnostics.Process.Start(start)!;
-                var stderr = await proc.StandardError.ReadToEndAsync();
-                await proc.StandardOutput.ReadToEndAsync();
-                proc.WaitForExit(30000).ShouldBeTrue("native packed host timed out");
+                proc.WaitForExit(30000).ShouldBeTrue($"{timeoutLabel} timed out");
                 proc.ExitCode.ShouldBe(42, stderr);
             }
         }

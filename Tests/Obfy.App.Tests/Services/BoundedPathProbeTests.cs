@@ -44,7 +44,7 @@ public sealed class BoundedPathProbeTests
             resolveLink: _ =>
             {
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TimeSpan.FromSeconds(30));
                 return new DirectoryInfo(Path.GetTempPath());
             });
 
@@ -52,7 +52,7 @@ public sealed class BoundedPathProbeTests
         {
             var target = probe.ResolveLinkTarget(@"\\dead-server\share\file.dll");
             target.ShouldBeNull();
-            entered.IsSet.ShouldBeTrue();
+            entered.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
         }
         finally
         {
@@ -64,33 +64,44 @@ public sealed class BoundedPathProbeTests
     public async Task ResolveLinkTarget_DeduplicatesConcurrentInFlightProbes()
     {
         using var entered = new ManualResetEventSlim();
+        using var joined = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var probeCalls = 0;
         var expected = new DirectoryInfo(Path.GetTempPath());
 
         var probe = new BoundedPathProbe(
-            timeout: TimeSpan.FromSeconds(5),
+            timeout: TimeSpan.FromSeconds(15),
             timedOutCooldown: TimeSpan.FromSeconds(30),
             resolveLink: _ =>
             {
                 Interlocked.Increment(ref probeCalls);
                 entered.Set();
-                release.Wait(TimeSpan.FromSeconds(10));
+                release.Wait(TimeSpan.FromSeconds(30));
                 return expected;
-            });
+            })
+        {
+            OnJoinedInFlight = joined.Set
+        };
 
-        var first = Task.Run(() => probe.ResolveLinkTarget(@"C:\shared\file.dll"));
-        entered.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
-        var second = Task.Run(() => probe.ResolveLinkTarget(@"C:\SHARED\file.dll"));
+        try
+        {
+            var first = Task.Run(() => probe.ResolveLinkTarget(@"C:\shared\file.dll"));
+            entered.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+            var second = Task.Run(() => probe.ResolveLinkTarget(@"C:\SHARED\file.dll"));
 
-        await Task.Delay(50);
-        probeCalls.ShouldBe(1);
+            joined.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
+            probeCalls.ShouldBe(1);
 
-        release.Set();
-        var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5));
-        results[0].ShouldBeSameAs(expected);
-        results[1].ShouldBeSameAs(expected);
-        probeCalls.ShouldBe(1);
+            release.Set();
+            var results = await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(20));
+            results[0].ShouldBeSameAs(expected);
+            results[1].ShouldBeSameAs(expected);
+            probeCalls.ShouldBe(1);
+        }
+        finally
+        {
+            release.Set();
+        }
     }
 
     [Fact]
@@ -98,14 +109,13 @@ public sealed class BoundedPathProbeTests
     {
         var time = new ManualTimeProvider(new DateTimeOffset(2026, 12, 3, 12, 0, 0, TimeSpan.Zero));
         using var firstEntered = new ManualResetEventSlim();
-        using var firstFinished = new ManualResetEventSlim();
         using var release = new ManualResetEventSlim();
         var block = true;
         var probeCalls = 0;
         var expected = new FileInfo(typeof(BoundedPathProbeTests).Assembly.Location);
 
         var probe = new BoundedPathProbe(
-            timeout: TimeSpan.FromMilliseconds(40),
+            timeout: TimeSpan.FromMilliseconds(500),
             timedOutCooldown: TimeSpan.FromSeconds(30),
             timeProvider: time,
             resolveLink: _ =>
@@ -114,8 +124,7 @@ public sealed class BoundedPathProbeTests
                 if (Volatile.Read(ref block))
                 {
                     firstEntered.Set();
-                    release.Wait(TimeSpan.FromSeconds(10));
-                    firstFinished.Set();
+                    release.Wait(TimeSpan.FromSeconds(30));
                     return null;
                 }
 
@@ -125,7 +134,7 @@ public sealed class BoundedPathProbeTests
         try
         {
             probe.ResolveLinkTarget(@"\\dead-server\share\a.dll").ShouldBeNull();
-            firstEntered.IsSet.ShouldBeTrue();
+            firstEntered.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
             probeCalls.ShouldBe(1);
 
             // Within cooldown: immediately returns fallback without scheduling another probe.
@@ -136,7 +145,7 @@ public sealed class BoundedPathProbeTests
             // Cooldown expires and stalled share finishes recovering.
             Volatile.Write(ref block, false);
             release.Set();
-            firstFinished.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+            probe.WaitForInFlightProbes(TimeSpan.FromSeconds(10)).ShouldBeTrue();
             time.Advance(TimeSpan.FromSeconds(25));
 
             probe.ResolveLinkTarget(@"\\dead-server\share\a.dll").ShouldBeSameAs(expected);
@@ -152,8 +161,8 @@ public sealed class BoundedPathProbeTests
     public void FileExists_WhenProbeThrowsSecurityException_ReturnsFalse()
     {
         var probe = new BoundedPathProbe(
-            timeout: TimeSpan.FromSeconds(1),
-            timedOutCooldown: TimeSpan.FromSeconds(1),
+            timeout: TimeSpan.FromSeconds(10),
+            timedOutCooldown: TimeSpan.FromSeconds(10),
             fileExists: _ => throw new SecurityException("denied"));
 
         probe.FileExists(@"C:\restricted\secret.dll").ShouldBeFalse();
@@ -206,6 +215,6 @@ public sealed class BoundedPathProbeTests
                     probe.FileExists(@"C:\concurrent\probe.dll").ShouldBeTrue();
             }));
 
-        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(15));
+        await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(30));
     }
 }

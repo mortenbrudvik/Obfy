@@ -75,6 +75,8 @@ public sealed class BoundedPathProbe : IPathProbe
     private readonly Func<string, FileSystemInfo?> _resolveLink;
     private readonly ConcurrentDictionary<ProbeKey, ProbeEntry> _probes = new(ProbeKeyComparer.Instance);
 
+    internal Action? OnJoinedInFlight { get; init; }
+
     public BoundedPathProbe(TimeSpan? timeout = null)
         : this(timeout, timedOutCooldown: null, timeProvider: null, fileExists: null, directoryExists: null, resolveLink: null)
     {
@@ -115,6 +117,7 @@ public sealed class BoundedPathProbe : IPathProbe
         var key = new ProbeKey(kind, path);
         ProbeEntry entry;
         Task<T> task;
+        var joinedInFlight = false;
 
         while (true)
         {
@@ -131,6 +134,7 @@ public sealed class BoundedPathProbe : IPathProbe
                 if (entry.ActiveTask is Task<T> active && !active.IsCompleted)
                 {
                     task = active;
+                    joinedInFlight = true;
                 }
                 else
                 {
@@ -141,6 +145,9 @@ public sealed class BoundedPathProbe : IPathProbe
                 break;
             }
         }
+
+        if (joinedInFlight)
+            OnJoinedInFlight?.Invoke();
 
         if (task.Wait(_timeout))
         {
@@ -178,6 +185,21 @@ public sealed class BoundedPathProbe : IPathProbe
                     _probes.TryRemove(pair);
             }
         }
+    }
+
+    internal bool WaitForInFlightProbes(TimeSpan timeout)
+    {
+        var tasks = new List<Task>();
+        foreach (var entry in _probes.Values)
+        {
+            lock (entry)
+            {
+                if (entry.ActiveTask is not null)
+                    tasks.Add(entry.ActiveTask);
+            }
+        }
+
+        return Task.WhenAll(tasks).Wait(timeout);
     }
 
     private static T SafeInvoke<T>(Func<T> probe, T fallback)

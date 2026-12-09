@@ -49,7 +49,7 @@ public class AntiDumpObfuscator : IObfuscator
             var wipe = antiDumpType.FindMethod("Wipe")
                 ?? throw new InvalidOperationException("Anti-dump wipe method was not injected.");
 
-            RuntimeInjection.PrependModuleInitializerCall(module, wipe);
+            RuntimeInjection.AppendHelperModuleInitializerCall(context, module, wipe);
             stats.ProtectionsApplied++;
 
             const string windowsWarning =
@@ -97,10 +97,21 @@ public class AntiDumpObfuscator : IObfuscator
         var getProc = CreateKernel32PInvoke(module, "GetProcAddress",
             MethodSig.CreateStatic(module.CorLibTypes.IntPtr, module.CorLibTypes.IntPtr, module.CorLibTypes.String),
             PInvokeAttributes.CharSetAnsi);
+        var getCurrentProcess = CreateKernel32PInvoke(module, "GetCurrentProcess",
+            MethodSig.CreateStatic(module.CorLibTypes.IntPtr));
+        var flushInstructionCache = CreateKernel32PInvoke(module, "FlushInstructionCache",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Boolean,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.UIntPtr));
         typeDef.Methods.Add(getModuleHandle);
         typeDef.Methods.Add(loadLibraryEx);
         typeDef.Methods.Add(getProc);
-        var neutralize = CreateNeutralizeDumpers(module, virtualProtect, getModuleHandle, loadLibraryEx, getProc);
+        typeDef.Methods.Add(getCurrentProcess);
+        typeDef.Methods.Add(flushInstructionCache);
+        var neutralize = CreateNeutralizeDumpers(
+            module, virtualProtect, getModuleHandle, loadLibraryEx, getProc, getCurrentProcess, flushInstructionCache);
         typeDef.Methods.Add(neutralize);
         typeDef.Methods.Add(CreateWipeMethod(module, typeDef, virtualProtect, neutralize));
         module.Types.Add(typeDef);
@@ -130,7 +141,7 @@ public class AntiDumpObfuscator : IObfuscator
     }
 
     private static MethodDef CreateKernel32PInvoke(
-        ModuleDef module, string name, MethodSig sig, PInvokeAttributes charSet)
+        ModuleDef module, string name, MethodSig sig, PInvokeAttributes charSet = 0)
     {
         return new MethodDefUser(
             name,
@@ -150,7 +161,9 @@ public class AntiDumpObfuscator : IObfuscator
         MethodDef virtualProtect,
         MethodDef getModuleHandle,
         MethodDef loadLibraryEx,
-        MethodDef getProcAddress)
+        MethodDef getProcAddress,
+        MethodDef getCurrentProcess,
+        MethodDef flushInstructionCache)
     {
         const int loadLibrarySearchSystem32 = 0x00000800;
 
@@ -217,7 +230,7 @@ public class AntiDumpObfuscator : IObfuscator
         var loadDbghelp = Instruction.Create(OpCodes.Ldstr, "dbghelp.dll");
         var haveModule = Instruction.Create(OpCodes.Stloc, moduleLocal);
         var patchX86 = Instruction.Create(OpCodes.Ldloc, procLocal);
-        var restoreProtect = Instruction.Create(OpCodes.Ldloc, procLocal);
+        var flushCache = Instruction.Create(OpCodes.Call, getCurrentProcess);
 
         if (!supportsRuntimeInfo)
         {
@@ -314,7 +327,7 @@ public class AntiDumpObfuscator : IObfuscator
         EmitPatchByte(body, procLocal, 0, 0x31, writeByte);
         EmitPatchByte(body, procLocal, 1, 0xC0, writeByte);
         EmitPatchByte(body, procLocal, 2, 0xC3, writeByte);
-        body.Instructions.Add(Instruction.Create(OpCodes.Br, restoreProtect));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, flushCache));
 
         // x86 (__stdcall 7 args = 28 bytes): xor eax, eax; ret 0x1C (31 C0 C2 1C 00)
         body.Instructions.Add(patchX86);
@@ -326,8 +339,16 @@ public class AntiDumpObfuscator : IObfuscator
         EmitPatchByte(body, procLocal, 3, 0x1C, writeByte);
         EmitPatchByte(body, procLocal, 4, 0x00, writeByte);
 
+        // Flush I-cache so concurrent/subsequent calls observe the patched prologue.
+        body.Instructions.Add(flushCache);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, flushInstructionCache));
+        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+
         // Restore original page protection so pages do not remain RWX.
-        body.Instructions.Add(restoreProtect);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sizeLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, oldProtect));
@@ -472,8 +493,9 @@ public class AntiDumpObfuscator : IObfuscator
         EmitWriteZeroAtDir(body, addrLocal, peLocal, dirBaseLocal, 8, writeInt32);
         EmitWriteZeroAtDir(body, addrLocal, peLocal, dirBaseLocal, 12, writeInt32);
 
-        // Debug directory RVA (data directory 6)
+        // Debug directory RVA/Size (data directory 6)
         EmitWriteZeroAtDir(body, addrLocal, peLocal, dirBaseLocal, 48, writeInt32);
+        EmitWriteZeroAtDir(body, addrLocal, peLocal, dirBaseLocal, 52, writeInt32);
 
         // IAT RVA (data directory 12)
         EmitWriteZeroAtDir(body, addrLocal, peLocal, dirBaseLocal, 96, writeInt32);

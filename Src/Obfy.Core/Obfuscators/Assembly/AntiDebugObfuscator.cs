@@ -70,9 +70,10 @@ public class AntiDebugObfuscator : IObfuscator
                 var antiDebugType = InjectAntiDebugType(module, emitKernel32Checks);
                 RuntimeInjection.Register(context, antiDebugType);
 
-                var moduleInitializer = FindModuleInitializer(module) ?? CreateModuleInitializer(module);
-                if (InjectDebuggerCheck(moduleInitializer, antiDebugType))
-                    stats.ProtectionsApplied++;
+                var checkMethod = antiDebugType.FindMethod("Check")
+                    ?? throw new InvalidOperationException("Anti-debug check method was not injected.");
+                RuntimeInjection.AppendHelperModuleInitializerCall(context, module, checkMethod);
+                stats.ProtectionsApplied++;
 
                 foreach (var type in module.GetTypes())
                 {
@@ -121,11 +122,18 @@ public class AntiDebugObfuscator : IObfuscator
             Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract
         };
 
+        FieldDef? nativeProbeField = null;
         MethodDef? isDebuggerPresent = null;
         MethodDef? getCurrentProcess = null;
         MethodDef? checkRemote = null;
         if (emitKernel32Checks)
         {
+            nativeProbeField = new FieldDefUser(
+                "_nativeProbe",
+                new FieldSig(module.CorLibTypes.Int32),
+                FieldAttributes.Private | FieldAttributes.Static);
+            typeDef.Fields.Add(nativeProbeField);
+
             isDebuggerPresent = CreateKernel32PInvoke(
                 module, "IsDebuggerPresent", MethodSig.CreateStatic(module.CorLibTypes.Boolean));
             getCurrentProcess = CreateKernel32PInvoke(
@@ -142,7 +150,8 @@ public class AntiDebugObfuscator : IObfuscator
             typeDef.Methods.Add(checkRemote);
         }
 
-        var checkMethod = CreateCheckDebuggerMethod(module, isDebuggerPresent, getCurrentProcess, checkRemote);
+        var checkMethod = CreateCheckDebuggerMethod(
+            module, nativeProbeField, isDebuggerPresent, getCurrentProcess, checkRemote);
         typeDef.Methods.Add(checkMethod);
 
         module.Types.Add(typeDef);
@@ -167,6 +176,7 @@ public class AntiDebugObfuscator : IObfuscator
 
     private MethodDef CreateCheckDebuggerMethod(
         ModuleDef module,
+        FieldDef? nativeProbeField,
         MethodDef? isDebuggerPresent,
         MethodDef? getCurrentProcess,
         MethodDef? checkRemote)
@@ -212,13 +222,18 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(afterLogging);
 
         var afterTry = Instruction.Create(OpCodes.Call, getTickCount);
-        if (isDebuggerPresent != null && getCurrentProcess != null && checkRemote != null)
+        if (nativeProbeField != null && isDebuggerPresent != null && getCurrentProcess != null && checkRemote != null)
         {
             var tryStart = Instruction.Create(OpCodes.Call, isDebuggerPresent);
             var afterPresent = Instruction.Create(OpCodes.Call, getCurrentProcess);
             var afterRemote = Instruction.Create(OpCodes.Nop);
             var catchDll = Instruction.Create(OpCodes.Pop);
             var catchEntry = Instruction.Create(OpCodes.Pop);
+
+            // Avoid per-call DllNotFoundException storms on Linux/macOS once native P/Invoke fails.
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, nativeProbeField));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Blt, afterTry));
 
             body.Instructions.Add(tryStart);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterPresent));
@@ -235,11 +250,17 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
             EmitFail(body, module, ref nextFail);
             body.Instructions.Add(afterRemote);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, nativeProbeField));
             body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
 
             body.Instructions.Add(catchDll);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, nativeProbeField));
             body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
             body.Instructions.Add(catchEntry);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, nativeProbeField));
             body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
 
             body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
@@ -338,42 +359,5 @@ public class AntiDebugObfuscator : IObfuscator
         instructions.Insert(0, Instruction.Create(OpCodes.Call, checkMethod));
         body.UpdateInstructionOffsets();
         return true;
-    }
-
-    private MethodDef? FindModuleInitializer(ModuleDef module)
-    {
-        var globalType = module.GlobalType;
-        if (globalType == null)
-            return null;
-
-        return globalType.Methods.FirstOrDefault(m =>
-            m.IsStaticConstructor ||
-            m.Name == ".cctor");
-    }
-
-    private static MethodDef CreateModuleInitializer(ModuleDef module)
-    {
-        var globalType = module.GlobalType;
-        if (globalType == null)
-        {
-            globalType = new TypeDefUser("", "<Module>", null)
-            {
-                Attributes = TypeAttributes.NotPublic
-            };
-            module.Types.Insert(0, globalType);
-        }
-
-        var cctor = new MethodDefUser(
-            ".cctor",
-            MethodSig.CreateStatic(module.CorLibTypes.Void),
-            MethodAttributes.Private | MethodAttributes.Static |
-            MethodAttributes.HideBySig | MethodAttributes.SpecialName |
-            MethodAttributes.RTSpecialName);
-
-        var body = new CilBody();
-        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-        cctor.Body = body;
-        globalType.Methods.Add(cctor);
-        return cctor;
     }
 }

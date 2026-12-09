@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Obfy.Core.Models;
 using Obfy.Core.Obfuscators.Assembly;
 using Obfy.Core.Pipeline;
+using Obfy.Core.Services;
 using Obfy.Core.Utilities;
 using Shouldly;
 
@@ -651,15 +652,22 @@ public class ReferenceProxyRuntimeMatrixTests
                 }
                 """, dir, "ProxyExternal", dep);
 
-            using var module = ModuleDefMD.Load(File.ReadAllBytes(app));
-            var result = await ProxyExternal(module);
+            var processor = new AssemblyProcessor(NullLogger<AssemblyProcessor>.Instance);
+            var context = await processor.LoadAsync(app, new ObfySettings
+            {
+                Level = ObfuscationLevel.Custom,
+                Protection = { ReferenceProxy = true, ProxyExternalCalls = true }
+            });
+            using var module = context.Module!;
+            var result = await new ReferenceProxyObfuscator(NullLogger<ReferenceProxyObfuscator>.Instance)
+                .ObfuscateAsync(context);
             result.Success.ShouldBeTrue(result.ErrorMessage);
             Proxies(module, "Get").ShouldBeTrue();
             if (valueType)
                 ProxyTakesReceiverByRef(module, "Get").ShouldBeTrue();
 
             var output = Path.Combine(dir, "ProxyExternal.obf.dll");
-            module.Write(output);
+            await processor.SaveAsync(context, output);
             Invoke(output).ShouldBe(42);
         }
         finally

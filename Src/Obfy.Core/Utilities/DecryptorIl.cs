@@ -366,30 +366,33 @@ internal static class DecryptorIl
 
         var resultLocal = new Local(module.CorLibTypes.String);
         var indexLocal = new Local(module.CorLibTypes.Int32);
+        var cacheLocal = new Local(new SZArraySig(module.CorLibTypes.String));
         body.Variables.Add(resultLocal);
         body.Variables.Add(indexLocal);
+        body.Variables.Add(cacheLocal);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, indexXorField));
         body.Instructions.Add(Instruction.Create(OpCodes.Xor));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, indexLocal));
 
-        var decryptLabel = Instruction.Create(OpCodes.Nop);
-        var storeLabel = Instruction.Create(OpCodes.Nop);
+        var decryptLabel = Instruction.Create(OpCodes.Ldsfld, stringsField);
+        var afterCacheWrite = Instruction.Create(OpCodes.Ldloc, resultLocal);
 
-        // if (_c != null && _c[index] != null) return _c[index];
+        // var cache = _c; if (cache != null) { result = cache[index]; if (result != null) return result; }
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, cacheLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, cacheLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, decryptLabel));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, cacheLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
-        body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, storeLabel));
-        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterCacheWrite));
 
-        body.Instructions.Add(decryptLabel);
         // result = Utf16(DecryptBytes(_s[index], _k))
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, stringsField));
+        body.Instructions.Add(decryptLabel); // ldsfld _s
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
@@ -397,25 +400,15 @@ internal static class DecryptorIl
         body.Instructions.Add(Instruction.Create(OpCodes.Call, utf16ToString));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
 
-        // if (_c == null) _c = new string[_s.Length];
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField));
-        var afterInitCache = Instruction.Create(OpCodes.Nop);
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterInitCache));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, stringsField));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
-        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.String.TypeDefOrRef));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, cacheField));
-        body.Instructions.Add(afterInitCache);
-
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField));
+        // if (cache != null) cache[index] = result;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, cacheLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterCacheWrite));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, cacheLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
-        body.Instructions.Add(storeLabel);
+        body.Instructions.Add(afterCacheWrite); // ldloc resultLocal
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         body.KeepOldMaxStack = true;
@@ -591,12 +584,17 @@ internal static class DecryptorIl
     /// Removes previously emitted RVA blob fields, nested <c>&lt;Blob&gt;</c> types, and <c>.cctor</c>
     /// tail instructions/locals past <paramref name="cctorPrefixCount"/> before re-emitting storage.
     /// </summary>
-    public static void ResetRvaStorage(TypeDef decryptorType, CilBody cctorBody, int cctorPrefixCount)
+    public static void ResetRvaStorage(
+        TypeDef decryptorType,
+        CilBody cctorBody,
+        int cctorPrefixCount,
+        int cctorPrefixLocalCount = 0)
     {
         while (cctorBody.Instructions.Count > cctorPrefixCount)
             cctorBody.Instructions.RemoveAt(cctorBody.Instructions.Count - 1);
 
-        cctorBody.Variables.Clear();
+        while (cctorBody.Variables.Count > cctorPrefixLocalCount)
+            cctorBody.Variables.RemoveAt(cctorBody.Variables.Count - 1);
 
         for (var i = decryptorType.Fields.Count - 1; i >= 0; i--)
         {

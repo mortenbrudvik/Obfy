@@ -19,6 +19,12 @@ internal static class ControlFlowFlattener
         if (instructions.Count < 8)
             return false;
 
+        foreach (var instr in instructions)
+        {
+            if (instr.OpCode.Code == Code.Jmp)
+                return false;
+        }
+
         var depthBefore = ComputeDepthBefore(method);
         if (depthBefore == null)
             return false;
@@ -44,6 +50,11 @@ internal static class ControlFlowFlattener
                 return false;
             if (ObfuscatorHelpers.IsPrefix(instructions[end - 1]))
                 return false;
+            if (end < instructions.Count &&
+                (IsTailCallReturnBoundary(instructions, end) || HasTailPrefixBefore(instructions, end - 1)))
+            {
+                return false;
+            }
         }
 
         for (var b = 0; b < blocks.Count; b++)
@@ -187,7 +198,7 @@ internal static class ControlFlowFlattener
         return true;
     }
 
-    private static SortedSet<int> CollectLeaders(IList<Instruction> instructions)
+    internal static SortedSet<int> CollectLeaders(IList<Instruction> instructions)
     {
         var leaders = new SortedSet<int> { 0 };
         for (var i = 0; i < instructions.Count; i++)
@@ -220,7 +231,7 @@ internal static class ControlFlowFlattener
                 if (i + 1 < instructions.Count)
                     leaders.Add(i + 1);
             }
-            else if (flow is FlowControl.Return or FlowControl.Throw)
+            else if (flow is FlowControl.Return or FlowControl.Throw || instr.OpCode.Code == Code.Jmp)
             {
                 if (i + 1 < instructions.Count)
                     leaders.Add(i + 1);
@@ -365,4 +376,22 @@ internal static class ControlFlowFlattener
 
         return depthBefore;
     }
+
+    internal static bool HasTailPrefixBefore(IList<Instruction> instructions, int index)
+    {
+        for (var j = index - 1; j >= 0 && ObfuscatorHelpers.IsPrefix(instructions[j]); j--)
+        {
+            if (instructions[j].OpCode.Code == Code.Tailcall)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal static bool IsTailCallReturnBoundary(IList<Instruction> instructions, int index) =>
+        index >= 2 &&
+        index < instructions.Count &&
+        instructions[index].OpCode.Code == Code.Ret &&
+        instructions[index - 1].OpCode.Code is Code.Call or Code.Calli or Code.Callvirt &&
+        HasTailPrefixBefore(instructions, index - 1);
 }

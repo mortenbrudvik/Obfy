@@ -152,8 +152,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
             {
                 foreach (var job in jobs)
                 {
-                    job.Settings.Exclusions.Types ??= new List<string>();
-                    SolutionHintApplier.AddUnique(job.Settings.Exclusions.Types, closedSetXamlTypes);
+                    job.Context.XamlExcludedTypes.UnionWith(closedSetXamlTypes);
                 }
             }
 

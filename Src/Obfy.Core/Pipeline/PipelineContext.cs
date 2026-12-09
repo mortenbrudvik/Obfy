@@ -137,6 +137,13 @@ public class PipelineContext
     internal Dictionary<ModuleDef, MethodDef> ResourceDecryptorCctors { get; } = new();
 
     /// <summary>
+    /// XAML-referenced type full names propagated across a closed set. Honored by
+    /// <see cref="SymbolRenamingObfuscator"/> only so string/constant/control-flow protections
+    /// still apply to these types.
+    /// </summary>
+    public HashSet<string> XamlExcludedTypes { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Creates a context for assembly obfuscation.
     /// </summary>
     public static PipelineContext ForAssembly(ModuleDef module, ObfySettings settings)

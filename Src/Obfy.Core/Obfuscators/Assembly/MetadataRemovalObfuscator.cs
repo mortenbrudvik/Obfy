@@ -52,7 +52,7 @@ public class MetadataRemovalObfuscator : IObfuscator
 
             if (settings.RemoveAttributes)
             {
-                stats.MetadataItemsRemoved += RemoveAttributes(module, context.Settings.Exclusions);
+                stats.MetadataItemsRemoved += RemoveAttributes(module, context);
             }
 
             if (settings.StripDocumentation)
@@ -110,58 +110,98 @@ public class MetadataRemovalObfuscator : IObfuscator
         return count;
     }
 
-    private int RemoveAttributes(ModuleDef module, ExclusionRules exclusions)
+    private static readonly HashSet<string> RemovableAttributes = new(StringComparer.Ordinal)
+    {
+        "System.Runtime.CompilerServices.CompilerGeneratedAttribute",
+        "System.Runtime.CompilerServices.NullableAttribute",
+        "System.Runtime.CompilerServices.NullableContextAttribute",
+        "System.Runtime.CompilerServices.TupleElementNamesAttribute",
+        "System.Diagnostics.DebuggerNonUserCodeAttribute",
+        "System.Diagnostics.DebuggerStepThroughAttribute",
+        "System.Diagnostics.DebuggerHiddenAttribute",
+        "System.Diagnostics.DebuggerDisplayAttribute",
+        "System.Diagnostics.DebuggerBrowsableAttribute",
+        "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute"
+    };
+
+    private int RemoveAttributes(ModuleDef module, PipelineContext context)
     {
         var count = 0;
+        var exclusions = context.Settings.Exclusions;
         // NOTE: CompilationRelaxationsAttribute (e.g. NoStringInterning) and
         // RuntimeCompatibilityAttribute (WrapNonExceptionThrows) are intentionally NOT removed.
         // Stripping them alters runtime throw-wrapping / string-interning behavior for little
         // obfuscation gain.
-        var attributesToRemove = new HashSet<string>
-        {
-            "System.Runtime.CompilerServices.CompilerGeneratedAttribute",
-            "System.Runtime.CompilerServices.NullableAttribute",
-            "System.Runtime.CompilerServices.NullableContextAttribute",
-            "System.Diagnostics.DebuggerNonUserCodeAttribute",
-            "System.Diagnostics.DebuggerStepThroughAttribute",
-            "System.Diagnostics.DebuggerHiddenAttribute",
-            "System.Diagnostics.DebuggerDisplayAttribute",
-            "System.Diagnostics.DebuggerBrowsableAttribute",
-            "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute"
-        };
 
         // Remove from module and assembly
-        count += RemoveAttributesFrom(module.CustomAttributes, attributesToRemove, exclusions);
-        count += RemoveAttributesFrom(module.Assembly?.CustomAttributes, attributesToRemove, exclusions);
+        count += RemoveAttributesFrom(module.CustomAttributes, RemovableAttributes, exclusions);
+        count += RemoveAttributesFrom(module.Assembly?.CustomAttributes, RemovableAttributes, exclusions);
 
         // Remove from types and members
         foreach (var type in module.GetTypes())
         {
-            count += RemoveAttributesFrom(type.CustomAttributes, attributesToRemove, exclusions);
+            if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings))
+                continue;
 
-            foreach (var method in type.Methods)
+            var typeInScope = ObfuscationAttributeRules.MatchesInclusions(type, null, context.Settings.Inclusions);
+
+            if (typeInScope && !ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.All, context.Warnings))
             {
-                count += RemoveAttributesFrom(method.CustomAttributes, attributesToRemove, exclusions);
+                count += RemoveAttributesFrom(type.CustomAttributes, RemovableAttributes, exclusions);
 
-                foreach (var param in method.Parameters)
+                foreach (var genericParam in type.GenericParameters)
                 {
-                    count += RemoveAttributesFrom(param.ParamDef?.CustomAttributes, attributesToRemove, exclusions);
+                    count += RemoveAttributesFrom(genericParam.CustomAttributes, RemovableAttributes, exclusions);
                 }
             }
 
+            foreach (var method in type.Methods)
+            {
+                if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
+                    continue;
+
+                count += RemoveAttributesFrom(method.CustomAttributes, RemovableAttributes, exclusions);
+
+                foreach (var genericParam in method.GenericParameters)
+                {
+                    count += RemoveAttributesFrom(genericParam.CustomAttributes, RemovableAttributes, exclusions);
+                }
+
+                // Walk ParamDefs (includes Sequence == 0 return parameter as well as argument parameters).
+                foreach (var paramDef in method.ParamDefs)
+                {
+                    count += RemoveAttributesFrom(paramDef.CustomAttributes, RemovableAttributes, exclusions);
+                }
+            }
+
+            if (!typeInScope)
+                continue;
+
             foreach (var field in type.Fields)
             {
-                count += RemoveAttributesFrom(field.CustomAttributes, attributesToRemove, exclusions);
+                if (ObfuscationAttributeRules.IsExcluded(field, ObfuscationFeature.All, context.Warnings) ||
+                    ObfuscatorHelpers.HasExcludedAttribute(field, exclusions))
+                    continue;
+
+                count += RemoveAttributesFrom(field.CustomAttributes, RemovableAttributes, exclusions);
             }
 
             foreach (var property in type.Properties)
             {
-                count += RemoveAttributesFrom(property.CustomAttributes, attributesToRemove, exclusions);
+                if (ObfuscationAttributeRules.IsExcluded(property, ObfuscationFeature.All, context.Warnings) ||
+                    ObfuscatorHelpers.HasExcludedAttribute(property, exclusions))
+                    continue;
+
+                count += RemoveAttributesFrom(property.CustomAttributes, RemovableAttributes, exclusions);
             }
 
             foreach (var evt in type.Events)
             {
-                count += RemoveAttributesFrom(evt.CustomAttributes, attributesToRemove, exclusions);
+                if (ObfuscationAttributeRules.IsExcluded(evt, ObfuscationFeature.All, context.Warnings) ||
+                    ObfuscatorHelpers.HasExcludedAttribute(evt, exclusions))
+                    continue;
+
+                count += RemoveAttributesFrom(evt.CustomAttributes, RemovableAttributes, exclusions);
             }
         }
 

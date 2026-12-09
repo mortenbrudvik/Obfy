@@ -54,13 +54,16 @@ public class WatermarkObfuscator : IObfuscator
             }
 
             var assembly = module.Assembly ?? throw new InvalidOperationException("Module has no assembly.");
-            var existingType = module.Find($"{AttributeNamespace}.{AttributeTypeName}", isReflectionName: false)
-                ?? module.Types.FirstOrDefault(t => t.Name == AttributeTypeName);
+            const string attributeFullName = $"{AttributeNamespace}.{AttributeTypeName}";
+            var existingType = module.Find(attributeFullName, isReflectionName: false)
+                ?? module.Types.FirstOrDefault(t =>
+                    string.Equals(t.Namespace?.String, AttributeNamespace, StringComparison.Ordinal) &&
+                    string.Equals(t.Name?.String, AttributeTypeName, StringComparison.Ordinal));
             if (existingType != null)
                 RuntimeInjection.Register(context, existingType, RuntimeHelperOptions.Pinned);
 
             var existing = assembly.CustomAttributes
-                .FirstOrDefault(a => a.AttributeType.Name == AttributeTypeName);
+                .FirstOrDefault(a => string.Equals(a.TypeFullName, attributeFullName, StringComparison.Ordinal));
             if (existing != null)
             {
                 var existingId = existing.ConstructorArguments.Count > 0
@@ -89,9 +92,9 @@ public class WatermarkObfuscator : IObfuscator
             MethodDef ctor;
             if (existingType != null)
             {
-                ctor = existingType.FindMethod(".ctor")
+                ctor = FindStringConstructor(existingType)
                     ?? throw new InvalidOperationException(
-                        $"Watermark type {existingType.FullName} already exists without a constructor.");
+                        $"Watermark type {existingType.FullName} already exists without a (string) constructor.");
                 var warning = $"Watermark type {existingType.FullName} already exists; reusing it.";
                 context.Warnings.Add(warning);
                 _logger.LogWarning("{Warning}", warning);
@@ -124,6 +127,7 @@ public class WatermarkObfuscator : IObfuscator
                 ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
                 ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Stfld, idField));
                 ctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                ctor.Body.UpdateInstructionOffsets();
                 attrType.Methods.Add(ctor);
                 RuntimeInjection.AddType(context, attrType, RuntimeHelperOptions.Pinned);
             }
@@ -142,4 +146,10 @@ public class WatermarkObfuscator : IObfuscator
             return Task.FromResult(ObfuscationResult.Failed($"Watermark injection failed: {ex.Message}", ex));
         }
     }
+
+    private static MethodDef? FindStringConstructor(TypeDef type) =>
+        type.Methods.FirstOrDefault(m =>
+            m.IsInstanceConstructor &&
+            m.MethodSig is { HasThis: true, Params.Count: 1 } sig &&
+            sig.Params[0].RemovePinnedAndModifiers().ElementType == ElementType.String);
 }

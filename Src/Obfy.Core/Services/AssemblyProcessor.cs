@@ -36,12 +36,22 @@ public class AssemblyProcessor : IAssemblyProcessor
         _logger.LogDebug("Loading assembly");
         cancellationToken.ThrowIfCancellationRequested();
 
+        var fullPath = Path.GetFullPath(path);
         var moduleContext = ModuleDef.CreateModuleContext();
         // Load from an in-memory byte copy rather than the path directly: ModuleDefMD.Load(path)
         // memory-maps and locks the file for the module's lifetime, which blocks in-place output and
         // leaves the input locked if a later stage fails. Reading the bytes up front avoids the lock.
-        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken).ConfigureAwait(false);
         var module = ModuleDefMD.Load(bytes, moduleContext);
+        module.Location = fullPath;
+
+        if (moduleContext.AssemblyResolver is AssemblyResolver resolver)
+        {
+            var directory = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(directory) && !resolver.PostSearchPaths.Contains(directory))
+                resolver.PostSearchPaths.Add(directory);
+            resolver.AddToCache(module);
+        }
 
         _logger.LogDebug("Loaded assembly with {TypeCount} types", module.Types.Count);
 

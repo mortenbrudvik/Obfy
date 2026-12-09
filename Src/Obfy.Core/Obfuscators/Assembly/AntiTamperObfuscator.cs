@@ -60,12 +60,11 @@ public class AntiTamperObfuscator : IObfuscator
             // Add check to module initializer if configured
             if (settings.CheckModuleInitializer)
             {
-                var moduleInitializer = ObfuscatorHelpers.FindOrCreateModuleInitializer(module);
-                if (moduleInitializer != null && InjectVerificationCall(moduleInitializer, antiTamperType))
-                {
-                    stats.ProtectionsApplied++;
-                    _logger.LogDebug("Injected anti-tamper check at module initializer");
-                }
+                var verifyMethod = antiTamperType.FindMethod("Verify")
+                    ?? throw new InvalidOperationException("Anti-tamper verify method was not injected.");
+                RuntimeInjection.AppendHelperModuleInitializerCall(context, module, verifyMethod);
+                stats.ProtectionsApplied++;
+                _logger.LogDebug("Injected anti-tamper check at module initializer");
             }
 
             if (stats.ProtectionsApplied == 0)
@@ -721,10 +720,12 @@ public class AntiTamperObfuscator : IObfuscator
         var iLocal = new Local(module.CorLibTypes.Int32);
         var jLocal = new Local(module.CorLibTypes.Int32);
         var maxLocal = new Local(module.CorLibTypes.Int32);
+        var foundOffsetLocal = new Local(module.CorLibTypes.Int32);
         body.Variables.Add(magicLocal);
         body.Variables.Add(iLocal);
         body.Variables.Add(jLocal);
         body.Variables.Add(maxLocal);
+        body.Variables.Add(foundOffsetLocal);
 
         var magic = AssemblyHashComputer.Magic;
         body.Instructions.Add(Instruction.CreateLdcI4(magic.Length));
@@ -745,6 +746,9 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Sub));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, maxLocal));
 
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, foundOffsetLocal));
+
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
         var iCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
@@ -755,8 +759,8 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, jLocal));
         var jCheck = Instruction.Create(OpCodes.Ldloc, jLocal);
         var jBody = Instruction.Create(OpCodes.Ldarg_0);
-        var mismatch = Instruction.Create(OpCodes.Ldloc, iLocal);
-        var match = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var nextI = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var ambiguousRet = Instruction.Create(OpCodes.Ldc_I4_M1);
         body.Instructions.Add(Instruction.Create(OpCodes.Br, jCheck));
 
         body.Instructions.Add(jBody);
@@ -767,7 +771,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, magicLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, jLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, mismatch));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, nextI));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, jLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
@@ -776,12 +780,17 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(jCheck);
         body.Instructions.Add(Instruction.CreateLdcI4(magic.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, jBody));
-        body.Instructions.Add(match);
+
+        // Reject ambiguous duplicate markers (returns -1 so Verify() fails closed).
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, foundOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, ambiguousRet));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
         body.Instructions.Add(Instruction.CreateLdcI4(magic.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, foundOffsetLocal));
 
-        body.Instructions.Add(mismatch);
+        body.Instructions.Add(nextI);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
@@ -790,7 +799,10 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, maxLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ble, iBody));
 
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, foundOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(ambiguousRet);
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         body.UpdateInstructionOffsets();

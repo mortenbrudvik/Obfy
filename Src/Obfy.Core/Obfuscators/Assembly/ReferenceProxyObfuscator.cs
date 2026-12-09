@@ -86,7 +86,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                         if (!CanProxy(called, module, context, receivers, instr.OpCode == OpCodes.Callvirt))
                             continue;
 
-                        var home = ClassifyProxy(called, module);
+                        var home = ClassifyProxy(called, module, context);
                         if (home == ProxyHome.Skip)
                             continue;
 
@@ -147,7 +147,7 @@ public class ReferenceProxyObfuscator : IObfuscator
 
     private enum ProxyHome { Skip, Module, Nested }
 
-    private static ProxyHome ClassifyProxy(IMethod called, ModuleDef module)
+    private static ProxyHome ClassifyProxy(IMethod called, ModuleDef module, PipelineContext context)
     {
         var resolved = called.ResolveMethodDef();
         var inModule = resolved != null && resolved.Module == module;
@@ -165,6 +165,9 @@ public class ReferenceProxyObfuscator : IObfuscator
             // A nested trampoline inside an open generic type is not a stable ldftn target.
             // Leave the direct call so the original method still runs.
             if (DeclaringTypeIsGeneric(resolved!.DeclaringType))
+                return ProxyHome.Skip;
+            if (!ObfuscationAttributeRules.AllowType(resolved.DeclaringType, context.Settings, ObfuscationFeature.All, context.Warnings) ||
+                ObfuscationAttributeRules.IsExcluded(resolved.DeclaringType, ObfuscationFeature.All, context.Warnings))
                 return ProxyHome.Skip;
             return ProxyHome.Nested;
         }
@@ -360,13 +363,17 @@ public class ReferenceProxyObfuscator : IObfuscator
 
         // The call site pushes an object reference for a class and a managed pointer for a value
         // type. The trampoline can repeat that only when the kind is known. callvirt on a value
-        // type needs a constrained. prefix, which is not a legal ldvirtftn.
+        // type needs a constrained. prefix, which is not a legal ldvirtftn. Unresolved callvirt
+        // targets cannot be checked for IsVirtual (ECMA-335 III.4.18 forbids ldvirtftn on
+        // non-virtual methods such as string.Length), so skip them rather than emitting invalid IL.
         if (called.MethodSig.HasThis)
         {
             var kind = receivers.KindOf(called.DeclaringType);
             if (kind != ReceiverKind.Reference && kind != ReceiverKind.ValueType)
                 return false;
             if (virtualCall && kind == ReceiverKind.ValueType)
+                return false;
+            if (virtualCall && resolved == null)
                 return false;
         }
 
@@ -502,8 +509,11 @@ public class ReferenceProxyObfuscator : IObfuscator
         {
             // ECMA-335 III.4.18 restricts ldvirtftn to virtual methods; for resolved non-virtual
             // instance targets on callvirt sites, emit an explicit null check + ldftn instead.
+            // Never emit ldvirtftn when the target could not be resolved.
             var resolved = target.ResolveMethodDef();
-            if (resolved != null && !resolved.IsVirtual)
+            if (resolved == null)
+                return null;
+            if (!resolved.IsVirtual)
             {
                 useVirtualDispatch = false;
                 emitNullCheck = true;

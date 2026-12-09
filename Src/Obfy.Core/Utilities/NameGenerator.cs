@@ -26,6 +26,25 @@ public interface INameGenerator
     string Generate(string originalName, NamingMode mode);
 
     /// <summary>
+    /// Generates an obfuscated name suitable for C# source identifiers (never emits Unicode format
+    /// characters that Roslyn normalization strips).
+    /// </summary>
+    /// <param name="originalName">The original name to obfuscate.</param>
+    /// <param name="mode">The naming mode to use.</param>
+    /// <returns>An obfuscated C# identifier.</returns>
+    string GenerateForSource(string originalName, NamingMode mode);
+
+    /// <summary>
+    /// Reserves an existing unrenamed name so subsequent generated names will not collide with it.
+    /// </summary>
+    void Reserve(string name);
+
+    /// <summary>
+    /// Reserves a sequence of existing unrenamed names so subsequent generated names will not collide with them.
+    /// </summary>
+    void ReserveRange(IEnumerable<string> names);
+
+    /// <summary>
     /// Resets the generator state (for sequential naming).
     /// </summary>
     void Reset();
@@ -63,6 +82,12 @@ public class NameGenerator : INameGenerator
         '\u03B9', // Greek small iota
     };
 
+    // Lookalike letters valid in C# source identifiers with zero Unicode Cf (Format) characters.
+    private static readonly char[] _sourceUnreadableChars =
+    {
+        'l', 'I', '\u0131', '\u0399', '\u039F', '\u0430', '\u0435', '\u043E',
+        '\u0440', '\u0441', '\u0445', '\u0456', 'O'
+    };
     // Standard alphanumeric for random mode
     private static readonly char[] _alphanumericChars =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".ToCharArray();
@@ -114,6 +139,40 @@ public class NameGenerator : INameGenerator
     }
 
     /// <inheritdoc/>
+    public string GenerateForSource(string originalName, NamingMode mode)
+    {
+        return mode == NamingMode.Unreadable
+            ? EnsureUnique(() => GenerateUnreadableCore(_sourceUnreadableChars))
+            : Generate(originalName, mode);
+    }
+
+    /// <inheritdoc/>
+    public void Reserve(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return;
+
+        lock (_lock)
+        {
+            _used.Add(name);
+        }
+    }
+
+    /// <inheritdoc/>
+    public void ReserveRange(IEnumerable<string> names)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        lock (_lock)
+        {
+            foreach (var name in names)
+            {
+                if (!string.IsNullOrEmpty(name))
+                    _used.Add(name);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
     public void Reset()
     {
         lock (_lock)
@@ -154,7 +213,9 @@ public class NameGenerator : INameGenerator
     // A name is acceptable if it is not a C# keyword and has not already been handed out.
     private bool IsAcceptable(string candidate) => !_cSharpKeywords.Contains(candidate) && _used.Add(candidate);
 
-    private string GenerateUnreadable()
+    private static string GenerateUnreadable() => GenerateUnreadableCore(_unreadableChars);
+
+    private static string GenerateUnreadableCore(char[] alphabet)
     {
         var length = Rng.Next(6, 12);
         var chars = new char[length];
@@ -164,7 +225,7 @@ public class NameGenerator : INameGenerator
 
         for (var i = 1; i < length; i++)
         {
-            chars[i] = _unreadableChars[Rng.Next(_unreadableChars.Length)];
+            chars[i] = alphabet[Rng.Next(alphabet.Length)];
         }
 
         return new string(chars);

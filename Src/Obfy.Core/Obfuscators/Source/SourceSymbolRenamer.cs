@@ -73,6 +73,16 @@ public class SourceSymbolRenamer : IObfuscator
                 }
             }
 
+            _nameGenerator.ReserveRange(reservedNames);
+
+            CollectMetadataAndNamespacePreservation(
+                compilation,
+                settings,
+                scope,
+                out var contractKeptInterfaceImpls,
+                out var preservedNamespaces,
+                out var namespacesWithIncludedTypes);
+
             foreach (var tree in compilation.SyntaxTrees)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -81,14 +91,40 @@ public class SourceSymbolRenamer : IObfuscator
 
                 foreach (var node in root.DescendantNodes())
                 {
+                    if (node is BaseNamespaceDeclarationSyntax nsDecl)
+                    {
+                        if (settings.RenameNamespaces)
+                        {
+                            foreach (var (_, nsSymbol) in GetNamespaceDeclarationParts(nsDecl, model, compilation))
+                            {
+                                if (renames.ContainsKey(nsSymbol))
+                                    continue;
+
+                                if (!ShouldRenameNamespace(
+                                        nsSymbol,
+                                        compilation,
+                                        context.Settings,
+                                        preservedNamespaces,
+                                        namespacesWithIncludedTypes))
+                                {
+                                    continue;
+                                }
+
+                                renames[nsSymbol] = GenerateUniqueSourceName(nsSymbol.Name, settings.Mode, reservedNames);
+                            }
+                        }
+
+                        continue;
+                    }
+
                     if (!TryGetDeclarationIdentifier(node, model, out _, out var symbol) || symbol == null)
                         continue;
 
-                    var definition = Canonical(symbol);
+                    var definition = Canonical(symbol, compilation);
                     if (renames.ContainsKey(definition))
                         continue;
 
-                    if (!ShouldRenameDeclaration(node, definition, settings, scope))
+                    if (!ShouldRenameDeclaration(node, definition, settings, scope, contractKeptInterfaceImpls))
                         continue;
                     if (IsExcludedOnPartialImplementation(definition, scope.Warnings))
                         continue;
@@ -97,20 +133,14 @@ public class SourceSymbolRenamer : IObfuscator
                     // name. Check the backing property against all renaming rules before accepting the pair,
                     // or a positional property implementing an interface / excluded / XAML-bindable gets broken.
                     IPropertySymbol? recordProperty = null;
-                    if (definition is IParameterSymbol param &&
-                        node.Parent?.Parent is RecordDeclarationSyntax &&
-                        param.ContainingType is { } recordType)
+                    if (node is ParameterSyntax paramNode)
                     {
-                        recordProperty = recordType.GetMembers(param.Name).OfType<IPropertySymbol>().FirstOrDefault();
-                        if (recordProperty != null && !ShouldRenameRecordProperty(recordProperty, settings, scope))
+                        recordProperty = FindPositionalRecordProperty(paramNode, definition);
+                        if (recordProperty != null && !ShouldRenameRecordProperty(recordProperty, settings, scope, contractKeptInterfaceImpls))
                             continue;
                     }
 
-                    string newName;
-                    do
-                    {
-                        newName = _nameGenerator.Generate(definition.Name, settings.Mode);
-                    } while (reservedNames.Contains(newName));
+                    var newName = GenerateUniqueSourceName(definition.Name, settings.Mode, reservedNames);
                     renames[definition] = newName;
 
                     if (recordProperty != null)
@@ -127,6 +157,7 @@ public class SourceSymbolRenamer : IObfuscator
             // Pass 2: per tree, map each identifier token that binds to a renamed symbol to its new
             // name, then rewrite exactly those tokens.
             var newTrees = new List<SyntaxTree>();
+            var countedNamespaces = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
 
             foreach (var tree in compilation.SyntaxTrees)
             {
@@ -138,10 +169,25 @@ public class SourceSymbolRenamer : IObfuscator
 
                 foreach (var node in root.DescendantNodes())
                 {
+                    if (node is BaseNamespaceDeclarationSyntax nsDecl)
+                    {
+                        foreach (var (nsToken, nsSymbol) in GetNamespaceDeclarationParts(nsDecl, model, compilation))
+                        {
+                            if (renames.TryGetValue(nsSymbol, out var nsNewName))
+                            {
+                                tokenRenames[nsToken] = nsNewName;
+                                if (countedNamespaces.Add(nsSymbol))
+                                    CountDeclaration(nsSymbol, stats);
+                            }
+                        }
+
+                        continue;
+                    }
+
                     // Declaration identifiers
                     if (TryGetDeclarationIdentifier(node, model, out var token, out var declared) &&
                         declared != null &&
-                        renames.TryGetValue(Canonical(declared), out var declName))
+                        renames.TryGetValue(Canonical(declared, compilation), out var declName))
                     {
                         tokenRenames[token] = declName;
                         // A partial method/property is declared twice (definition and implementation) but is one member.
@@ -166,6 +212,13 @@ public class SourceSymbolRenamer : IObfuscator
                 // References: any simple name (identifier or generic name) that binds to a renamed symbol.
                 foreach (var name in root.DescendantNodes().OfType<SimpleNameSyntax>())
                 {
+                    if (IsInsideNamespaceDeclarationName(name))
+                        continue;
+                    if (name is IdentifierNameSyntax { IsVar: true })
+                        continue;
+                    if (model.GetAliasInfo(name, cancellationToken) != null)
+                        continue;
+
                     var info = model.GetSymbolInfo(name, cancellationToken);
                     var symbol = info.Symbol ?? info.CandidateSymbols.FirstOrDefault();
                     if (symbol is IMethodSymbol { ReducedFrom: { } reduced })
@@ -173,7 +226,7 @@ public class SourceSymbolRenamer : IObfuscator
                     if (symbol == null)
                         continue;
 
-                    symbol = Canonical(symbol);
+                    symbol = Canonical(symbol, compilation);
 
                     if (renames.TryGetValue(symbol, out var refName))
                     {
@@ -197,7 +250,7 @@ public class SourceSymbolRenamer : IObfuscator
                     continue;
                 }
 
-                var rewriter = new TokenRenamingRewriter(tokenRenames);
+                var rewriter = new TokenRenamingRewriter(tokenRenames, model);
                 var newRoot = rewriter.Visit(root);
                 newTrees.Add(newRoot.SyntaxTree.WithFilePath(tree.FilePath));
             }
@@ -266,11 +319,15 @@ public class SourceSymbolRenamer : IObfuscator
     };
 
     /// <summary>
-    /// The symbol that stands for a declaration everywhere: the generic definition and the defining part
-    /// of a partial method/property (its implementation and parameters are declared separately but share the name).
+    /// The symbol that stands for a declaration everywhere: the generic definition, the compilation-merged
+    /// namespace, and the defining part of a partial method/property (its implementation, parameters, and
+    /// type parameters are declared separately but share the name).
     /// </summary>
-    private static ISymbol Canonical(ISymbol symbol)
+    private static ISymbol Canonical(ISymbol symbol, Compilation compilation)
     {
+        if (symbol is INamespaceSymbol ns)
+            return NormalizeNamespace(ns, compilation) ?? ns;
+
         symbol = symbol.OriginalDefinition;
         return symbol switch
         {
@@ -278,13 +335,16 @@ public class SourceSymbolRenamer : IObfuscator
             IPropertySymbol { PartialDefinitionPart: { } definition } => definition.OriginalDefinition,
             IParameterSymbol { ContainingSymbol: IMethodSymbol { AssociatedSymbol: IPropertySymbol prop } } param
                 when param.Ordinal >= 0 && param.Ordinal < prop.OriginalDefinition.Parameters.Length
-                => Canonical(prop.OriginalDefinition.Parameters[param.Ordinal]),
+                => Canonical(prop.OriginalDefinition.Parameters[param.Ordinal], compilation),
             IParameterSymbol { ContainingSymbol: IMethodSymbol { PartialDefinitionPart: { } methodDef } } param
                 when param.Ordinal >= 0 && param.Ordinal < methodDef.OriginalDefinition.Parameters.Length
                 => methodDef.OriginalDefinition.Parameters[param.Ordinal],
             IParameterSymbol { ContainingSymbol: IPropertySymbol { PartialDefinitionPart: { } propDef } } param
                 when param.Ordinal >= 0 && param.Ordinal < propDef.OriginalDefinition.Parameters.Length
                 => propDef.OriginalDefinition.Parameters[param.Ordinal],
+            ITypeParameterSymbol { DeclaringMethod: IMethodSymbol { PartialDefinitionPart: { } methodDef } } tp
+                when tp.Ordinal >= 0 && tp.Ordinal < methodDef.OriginalDefinition.TypeParameters.Length
+                => methodDef.OriginalDefinition.TypeParameters[tp.Ordinal],
             _ => symbol
         };
     }
@@ -295,6 +355,7 @@ public class SourceSymbolRenamer : IObfuscator
         IPropertySymbol { PartialDefinitionPart: not null } => true,
         IParameterSymbol { ContainingSymbol: IMethodSymbol { PartialDefinitionPart: not null } } => true,
         IParameterSymbol { ContainingSymbol: IPropertySymbol { PartialDefinitionPart: not null } } => true,
+        ITypeParameterSymbol { DeclaringMethod.PartialDefinitionPart: not null } => true,
         _ => false
     };
 
@@ -308,11 +369,229 @@ public class SourceSymbolRenamer : IObfuscator
         IParameterSymbol { ContainingSymbol: IPropertySymbol { PartialImplementationPart: { } impl } } param
             when param.Ordinal >= 0 && param.Ordinal < impl.Parameters.Length
             => ObfuscationAttributeRules.IsExcluded(impl.Parameters[param.Ordinal], ObfuscationFeature.Renaming, warnings),
+        ITypeParameterSymbol { DeclaringMethod: IMethodSymbol { PartialImplementationPart: { } impl } } tp
+            when tp.Ordinal >= 0 && tp.Ordinal < impl.TypeParameters.Length
+            => ObfuscationAttributeRules.IsExcluded(impl, ObfuscationFeature.Renaming, warnings) ||
+               ObfuscationAttributeRules.IsExcluded(impl.TypeParameters[tp.Ordinal], ObfuscationFeature.Renaming, warnings),
         _ => false
     };
 
+    private string GenerateUniqueSourceName(string originalName, NamingMode mode, HashSet<string> reservedNames)
+    {
+        string newName;
+        do
+        {
+            newName = _nameGenerator.GenerateForSource(originalName, mode);
+        } while (!reservedNames.Add(newName));
+
+        return newName;
+    }
+
+    private static INamespaceSymbol? NormalizeNamespace(INamespaceSymbol? ns, Compilation compilation) =>
+        ns == null ? null : compilation.GetCompilationNamespace(ns) ?? ns;
+
+    private static bool IsInsideNamespaceDeclarationName(SimpleNameSyntax name)
+    {
+        SyntaxNode current = name;
+        while (current.Parent is NameSyntax parentName)
+            current = parentName;
+
+        return current.Parent is BaseNamespaceDeclarationSyntax;
+    }
+
+    private static IEnumerable<(SyntaxToken Token, INamespaceSymbol Symbol)> GetNamespaceDeclarationParts(
+        BaseNamespaceDeclarationSyntax node, SemanticModel model, Compilation compilation)
+    {
+        if (model.GetDeclaredSymbol(node) is not INamespaceSymbol declared)
+            return [];
+
+        var parts = new List<(SyntaxToken Token, INamespaceSymbol Symbol)>();
+        NameSyntax? currentName = node.Name;
+        var currentNs = NormalizeNamespace(declared, compilation);
+
+        while (currentName != null && currentNs != null && !currentNs.IsGlobalNamespace)
+        {
+            switch (currentName)
+            {
+                case QualifiedNameSyntax qualified:
+                    parts.Add((qualified.Right.Identifier, currentNs));
+                    currentName = qualified.Left;
+                    currentNs = NormalizeNamespace(currentNs.ContainingNamespace, compilation);
+                    break;
+                case SimpleNameSyntax simple:
+                    parts.Add((simple.Identifier, currentNs));
+                    currentName = null;
+                    break;
+                default:
+                    currentName = null;
+                    break;
+            }
+        }
+
+        parts.Reverse();
+        return parts;
+    }
+
+    private static void CollectMetadataAndNamespacePreservation(
+        CSharpCompilation compilation,
+        SymbolRenamingSettings settings,
+        SourceScope scope,
+        out HashSet<ISymbol> contractKeptInterfaceImpls,
+        out HashSet<INamespaceSymbol> preservedNamespaces,
+        out HashSet<INamespaceSymbol> namespacesWithIncludedTypes)
+    {
+        contractKeptInterfaceImpls = new HashSet<ISymbol>(SymbolEqualityComparer.Default);
+        preservedNamespaces = new HashSet<INamespaceSymbol>(SymbolEqualityComparer.Default);
+        namespacesWithIncludedTypes = new HashSet<INamespaceSymbol>(SymbolEqualityComparer.Default);
+
+        VisitNamespace(
+            compilation.Assembly.GlobalNamespace,
+            compilation,
+            settings,
+            scope,
+            contractKeptInterfaceImpls,
+            preservedNamespaces,
+            namespacesWithIncludedTypes);
+    }
+
+    private static void VisitNamespace(
+        INamespaceSymbol ns,
+        CSharpCompilation compilation,
+        SymbolRenamingSettings settings,
+        SourceScope scope,
+        HashSet<ISymbol> contractKeptInterfaceImpls,
+        HashSet<INamespaceSymbol> preservedNamespaces,
+        HashSet<INamespaceSymbol> namespacesWithIncludedTypes)
+    {
+        foreach (var type in ns.GetTypeMembers())
+        {
+            VisitType(
+                type,
+                compilation,
+                settings,
+                scope,
+                contractKeptInterfaceImpls,
+                preservedNamespaces,
+                namespacesWithIncludedTypes);
+        }
+
+        foreach (var childNs in ns.GetNamespaceMembers())
+        {
+            VisitNamespace(
+                childNs,
+                compilation,
+                settings,
+                scope,
+                contractKeptInterfaceImpls,
+                preservedNamespaces,
+                namespacesWithIncludedTypes);
+        }
+    }
+
+    private static void VisitType(
+        INamedTypeSymbol type,
+        CSharpCompilation compilation,
+        SymbolRenamingSettings settings,
+        SourceScope scope,
+        HashSet<ISymbol> contractKeptInterfaceImpls,
+        HashSet<INamespaceSymbol> preservedNamespaces,
+        HashSet<INamespaceSymbol> namespacesWithIncludedTypes)
+    {
+        if (!type.AllInterfaces.IsEmpty)
+        {
+            foreach (var iface in type.AllInterfaces)
+            {
+                foreach (var member in iface.GetMembers())
+                {
+                    var impl = type.FindImplementationForInterfaceMember(member);
+                    if (impl != null)
+                        contractKeptInterfaceImpls.Add(Canonical(impl, compilation));
+                }
+            }
+        }
+
+        var containingNs = NormalizeNamespace(type.ContainingNamespace, compilation);
+        if (containingNs != null && !containingNs.IsGlobalNamespace)
+        {
+            var preserveNs =
+                IsInjectedObfyHelper(type) ||
+                (settings.PreservePublicApi && IsExternallyVisible(type)) ||
+                scope.IsExcludedByAttribute(type, ObfuscationFeature.Renaming) ||
+                scope.IsExcluded(type) ||
+                (scope.HasInclusions && !scope.IsIncluded(type, methodNameCounts: false));
+
+            if (preserveNs)
+                AddNamespaceAndAncestors(containingNs, preservedNamespaces, compilation);
+            else if (scope.HasInclusions)
+                AddNamespaceAndAncestors(containingNs, namespacesWithIncludedTypes, compilation);
+        }
+
+        foreach (var nested in type.GetTypeMembers())
+        {
+            VisitType(
+                nested,
+                compilation,
+                settings,
+                scope,
+                contractKeptInterfaceImpls,
+                preservedNamespaces,
+                namespacesWithIncludedTypes);
+        }
+    }
+
+    private static void AddNamespaceAndAncestors(
+        INamespaceSymbol ns,
+        HashSet<INamespaceSymbol> target,
+        Compilation compilation)
+    {
+        for (var current = ns; current != null && !current.IsGlobalNamespace; current = NormalizeNamespace(current.ContainingNamespace, compilation))
+        {
+            if (!target.Add(current))
+                break;
+        }
+    }
+
+    private static bool ShouldRenameNamespace(
+        INamespaceSymbol ns,
+        CSharpCompilation compilation,
+        ObfySettings allSettings,
+        HashSet<INamespaceSymbol> preservedNamespaces,
+        HashSet<INamespaceSymbol> namespacesWithIncludedTypes)
+    {
+        if (ns.IsGlobalNamespace)
+            return false;
+
+        if (!IsSourceOnlyNamespace(ns, compilation))
+            return false;
+
+        if (preservedNamespaces.Contains(ns))
+            return false;
+
+        var fullName = ns.ToDisplayString();
+        if (allSettings.Exclusions.Namespaces.Any(p => WildcardMatcher.IsMatch(fullName, p)))
+            return false;
+
+        if (allSettings.Inclusions.HasAny && !namespacesWithIncludedTypes.Contains(ns))
+            return false;
+
+        return true;
+    }
+
+    private static bool IsSourceOnlyNamespace(INamespaceSymbol ns, CSharpCompilation compilation)
+    {
+        if (ns.IsGlobalNamespace)
+            return false;
+
+        var merged = compilation.GetCompilationNamespace(ns) ?? ns;
+        var constituents = merged.ConstituentNamespaces;
+        if (constituents.IsEmpty)
+            return merged.Locations.Length > 0 && merged.Locations.All(l => l.IsInSource);
+
+        return constituents.All(c => SymbolEqualityComparer.Default.Equals(c.ContainingAssembly, compilation.Assembly));
+    }
+
     private static string SymbolMapDisplay(ISymbol symbol) =>
-        symbol is ILocalSymbol or IParameterSymbol
+        symbol is ILocalSymbol or IParameterSymbol or IRangeVariableSymbol
             ? $"{symbol.ContainingSymbol?.ToDisplayString()}.{symbol.Name}"
             : symbol.ToDisplayString();
 
@@ -341,28 +620,62 @@ public class SourceSymbolRenamer : IObfuscator
             case InterfaceDeclarationSyntax i: token = i.Identifier; break;
             case EnumDeclarationSyntax e: token = e.Identifier; break;
             case RecordDeclarationSyntax r: token = r.Identifier; break;
+            case DelegateDeclarationSyntax d: token = d.Identifier; break;
+            case TypeParameterSyntax tp: token = tp.Identifier; break;
             case MethodDeclarationSyntax m: token = m.Identifier; break;
+            case LocalFunctionStatementSyntax lf: token = lf.Identifier; break;
             case PropertyDeclarationSyntax p: token = p.Identifier; break;
             case EventDeclarationSyntax ev: token = ev.Identifier; break;
             case ParameterSyntax pa: token = pa.Identifier; break;
             case VariableDeclaratorSyntax v: token = v.Identifier; break;
+            case ForEachStatementSyntax fe: token = fe.Identifier; break;
+            case CatchDeclarationSyntax cd when cd.Identifier.IsKind(SyntaxKind.IdentifierToken): token = cd.Identifier; break;
+            case SingleVariableDesignationSyntax svd: token = svd.Identifier; break;
+            case FromClauseSyntax fc: token = fc.Identifier; break;
+            case LetClauseSyntax lc: token = lc.Identifier; break;
+            case JoinClauseSyntax jc: token = jc.Identifier; break;
+            case JoinIntoClauseSyntax jic: token = jic.Identifier; break;
+            case QueryContinuationSyntax qc: token = qc.Identifier; break;
             default: return false;
         }
 
+        if (!token.IsKind(SyntaxKind.IdentifierToken))
+            return false;
+
         symbol = model.GetDeclaredSymbol(node);
-        return true;
+        return symbol != null;
     }
 
-    private static bool ShouldRenameDeclaration(SyntaxNode node, ISymbol symbol, SymbolRenamingSettings settings, SourceScope scope)
+    private static bool ShouldRenameDeclaration(
+        SyntaxNode node,
+        ISymbol symbol,
+        SymbolRenamingSettings settings,
+        SourceScope scope,
+        HashSet<ISymbol> contractKeptInterfaceImpls)
     {
         switch (node)
         {
             case BaseTypeDeclarationSyntax:
+            case DelegateDeclarationSyntax:
                 if (!settings.RenameTypes) return false;
+                break;
+            case TypeParameterSyntax:
+                if (symbol is not ITypeParameterSymbol tp) return false;
+                if (tp.DeclaringMethod != null)
+                {
+                    if (!settings.RenameMethods) return false;
+                }
+                else if (!settings.RenameTypes)
+                {
+                    return false;
+                }
                 break;
             case MethodDeclarationSyntax method:
                 if (!settings.RenameMethods) return false;
                 if (method.Identifier.Text == "Main") return false;
+                break;
+            case LocalFunctionStatementSyntax:
+                if (!settings.RenameMethods) return false;
                 break;
             case PropertyDeclarationSyntax:
                 if (!settings.RenameProperties) return false;
@@ -370,8 +683,15 @@ public class SourceSymbolRenamer : IObfuscator
             case EventDeclarationSyntax:
                 if (!settings.RenameEvents) return false;
                 break;
-            case ParameterSyntax:
-                if (!settings.RenameParameters) return false;
+            case ParameterSyntax pa:
+                if (IsPositionalRecordPropertyParameter(pa, symbol))
+                {
+                    if (!settings.RenameProperties || !settings.RenameParameters) return false;
+                }
+                else if (!settings.RenameParameters)
+                {
+                    return false;
+                }
                 break;
             case VariableDeclaratorSyntax v:
                 if (v.Parent?.Parent is FieldDeclarationSyntax)
@@ -382,29 +702,76 @@ public class SourceSymbolRenamer : IObfuscator
                 {
                     if (!settings.RenameEvents) return false;
                 }
-                else if (v.Parent?.Parent is not LocalDeclarationStatementSyntax)
+                else if (v.Parent?.Parent is not (LocalDeclarationStatementSyntax or ForStatementSyntax or UsingStatementSyntax or FixedStatementSyntax))
                 {
                     return false;
                 }
+                break;
+            case ForEachStatementSyntax:
+            case CatchDeclarationSyntax:
+                break;
+            case SingleVariableDesignationSyntax:
+                if (symbol is not ILocalSymbol) return false;
+                break;
+            case FromClauseSyntax:
+            case LetClauseSyntax:
+            case JoinClauseSyntax:
+            case JoinIntoClauseSyntax:
+            case QueryContinuationSyntax:
+                if (symbol is not IRangeVariableSymbol) return false;
                 break;
             default:
                 return false;
         }
 
-        return IsRenamable(symbol, settings, scope);
+        return IsRenamable(symbol, settings, scope, contractKeptInterfaceImpls);
+    }
+
+    private static bool IsPositionalRecordPropertyParameter(ParameterSyntax pa, ISymbol symbol) =>
+        FindPositionalRecordProperty(pa, symbol) != null;
+
+    private static IPropertySymbol? FindPositionalRecordProperty(ParameterSyntax pa, ISymbol symbol)
+    {
+        if (pa.Parent is not ParameterListSyntax ||
+            pa.Parent.Parent is not RecordDeclarationSyntax ||
+            symbol is not IParameterSymbol param ||
+            param.ContainingType is not { } recordType)
+        {
+            return null;
+        }
+
+        // In Roslyn, positional record properties have IsImplicitlyDeclared == false and their
+        // DeclaringSyntaxReferences point to the ParameterSyntax in the record parameter list.
+        foreach (var member in recordType.GetMembers(param.Name))
+        {
+            if (member is IPropertySymbol property &&
+                property.DeclaringSyntaxReferences.Any(r => r.SyntaxTree == pa.SyntaxTree && r.Span == pa.Span))
+            {
+                return property;
+            }
+        }
+
+        return null;
     }
 
     private static bool ShouldRenameRecordProperty(
-        IPropertySymbol property, SymbolRenamingSettings settings, SourceScope scope)
+        IPropertySymbol property,
+        SymbolRenamingSettings settings,
+        SourceScope scope,
+        HashSet<ISymbol> contractKeptInterfaceImpls)
     {
-        if (!settings.RenameProperties)
+        if (!settings.RenameProperties || !settings.RenameParameters)
             return false;
 
-        return IsRenamable(property, settings, scope, allowImplicitlyDeclared: true);
+        return IsRenamable(property, settings, scope, contractKeptInterfaceImpls, allowImplicitlyDeclared: true);
     }
 
     private static bool IsRenamable(
-        ISymbol symbol, SymbolRenamingSettings settings, SourceScope scope, bool allowImplicitlyDeclared = false)
+        ISymbol symbol,
+        SymbolRenamingSettings settings,
+        SourceScope scope,
+        HashSet<ISymbol> contractKeptInterfaceImpls,
+        bool allowImplicitlyDeclared = false)
     {
         // Never rename anything not declared in the source (framework/metadata symbols).
         if (!symbol.Locations.Any(l => l.IsInSource))
@@ -419,30 +786,42 @@ public class SourceSymbolRenamer : IObfuscator
         if (IsInjectedObfyHelper(symbol))
             return false;
 
-        // Only ordinary methods are renamable directly; constructors follow their type, and operators
-        // and accessors must keep their compiler-mandated names.
-        if (symbol is IMethodSymbol { MethodKind: not MethodKind.Ordinary })
+        // Only ordinary methods and local functions are renamable directly; constructors follow
+        // their type, and operators and accessors must keep their compiler-mandated names.
+        if (symbol is IMethodSymbol { MethodKind: not (MethodKind.Ordinary or MethodKind.LocalFunction) })
             return false;
 
         // C# duck-typed compiler pattern members (foreach, await, deconstruction, LINQ query syntax, etc.)
         // are looked up by exact name rather than interface/override dispatch.
-        if (symbol is IMethodSymbol or IPropertySymbol && CompilerPatternMembers.Contains(symbol.Name))
+        if (symbol is (IMethodSymbol { MethodKind: MethodKind.Ordinary } or IPropertySymbol) &&
+            CompilerPatternMembers.Contains(symbol.Name))
+        {
             return false;
+        }
 
         // Renaming an override, virtual/abstract member, or interface implementation would break the
         // contract with the base type or interface. Events follow the same rule (an event that
         // implements INotifyPropertyChanged.PropertyChanged must keep its name).
-        if (symbol is IMethodSymbol or IPropertySymbol or IEventSymbol && IsContractKeptMember(symbol))
+        if (symbol is IMethodSymbol or IPropertySymbol or IEventSymbol &&
+            IsContractKeptMember(symbol, contractKeptInterfaceImpls))
+        {
             return false;
+        }
 
         // Keep parameter names on methods/indexers that override or implement a base/interface/virtual contract.
-        if (symbol is IParameterSymbol parameter && HasContractKeptContainingMember(parameter))
+        if (symbol is IParameterSymbol parameter && HasContractKeptContainingMember(parameter, contractKeptInterfaceImpls))
             return false;
 
         // Check ObfuscationAttribute exclusions (and record unknown-feature warnings) before public API
         // filtering so invalid Feature names are always surfaced.
         if (scope.IsExcludedByAttribute(symbol, ObfuscationFeature.Renaming))
             return false;
+
+        if (symbol is ITypeParameterSymbol { DeclaringMethod: { } declaringMethod } &&
+            scope.IsExcludedByAttribute(declaringMethod, ObfuscationFeature.Renaming))
+        {
+            return false;
+        }
 
         // Preserve the externally visible API surface if requested.
         if (settings.PreservePublicApi && IsExternallyVisible(symbol))
@@ -456,7 +835,8 @@ public class SourceSymbolRenamer : IObfuscator
             return false;
 
         // Allow-list: only matching types (and their members) and matching methods are candidates.
-        if (!scope.IsIncluded(symbol, methodNameCounts: symbol is IMethodSymbol or IParameterSymbol or ILocalSymbol))
+        var methodNameCounts = symbol is IMethodSymbol or IParameterSymbol or ILocalSymbol or IRangeVariableSymbol or ITypeParameterSymbol { DeclaringMethod: not null };
+        if (!scope.IsIncluded(symbol, methodNameCounts))
             return false;
 
         // Public instance properties of XAML-bindable types are looked up by name from markup.
@@ -490,15 +870,21 @@ public class SourceSymbolRenamer : IObfuscator
         return symbol.Name.StartsWith("__Obfy", StringComparison.Ordinal);
     }
 
-    private static bool HasContractKeptContainingMember(IParameterSymbol parameter) => parameter.ContainingSymbol switch
+    private static bool HasContractKeptContainingMember(
+        IParameterSymbol parameter,
+        HashSet<ISymbol> contractKeptInterfaceImpls) => parameter.ContainingSymbol switch
     {
-        IMethodSymbol method => IsContractKeptMember(method),
-        IPropertySymbol property => IsContractKeptMember(property),
+        IMethodSymbol method => IsContractKeptMember(method, contractKeptInterfaceImpls),
+        IPropertySymbol property => IsContractKeptMember(property, contractKeptInterfaceImpls),
         _ => false
     };
 
-    private static bool IsContractKeptMember(ISymbol symbol)
+    private static bool IsContractKeptMember(ISymbol symbol, HashSet<ISymbol> contractKeptInterfaceImpls)
     {
+        // Delegate.Invoke is marked virtual in metadata, but delegates are sealed and cannot be overridden;
+        // public delegate parameters are still preserved by IsExternallyVisible when PreservePublicApi is true.
+        if (symbol is IMethodSymbol { MethodKind: MethodKind.DelegateInvoke })
+            return false;
         if (symbol.IsOverride || symbol.IsVirtual || symbol.IsAbstract)
             return true;
         if (symbol.ContainingType?.TypeKind == TypeKind.Interface)
@@ -510,7 +896,7 @@ public class SourceSymbolRenamer : IObfuscator
             return true;
         }
 
-        return ImplementsInterfaceMember(symbol);
+        return contractKeptInterfaceImpls.Contains(symbol.OriginalDefinition);
     }
 
     /// <summary>
@@ -538,32 +924,20 @@ public class SourceSymbolRenamer : IObfuscator
         return false;
     }
 
-    private static bool ImplementsInterfaceMember(ISymbol symbol)
-    {
-        var type = symbol.ContainingType;
-        if (type == null)
-            return false;
-
-        foreach (var iface in type.AllInterfaces)
-        {
-            foreach (var member in iface.GetMembers())
-            {
-                var implementation = type.FindImplementationForInterfaceMember(member);
-                if (implementation != null && SymbolEqualityComparer.Default.Equals(implementation, symbol))
-                    return true;
-            }
-        }
-
-        return false;
-    }
-
     private static bool IsExternallyVisible(ISymbol symbol)
     {
-        // A parameter's visibility follows its containing method.
-        var current = symbol is IParameterSymbol ? symbol.ContainingSymbol : symbol;
+        if (symbol is ILocalSymbol or IRangeVariableSymbol)
+            return false;
+
+        // A parameter's or type parameter's visibility follows its containing symbol, except
+        // lambdas and local functions are never part of the external API surface.
+        var current = symbol is IParameterSymbol or ITypeParameterSymbol ? symbol.ContainingSymbol : symbol;
 
         while (current != null && current.Kind != SymbolKind.Namespace)
         {
+            if (current is IMethodSymbol { MethodKind: MethodKind.AnonymousFunction or MethodKind.LocalFunction })
+                return false;
+
             switch (current.DeclaredAccessibility)
             {
                 case Accessibility.Public:
@@ -586,6 +960,7 @@ public class SourceSymbolRenamer : IObfuscator
         switch (symbol.Kind)
         {
             case SymbolKind.NamedType:
+            case SymbolKind.TypeParameter:
                 stats.TypesRenamed++;
                 break;
             case SymbolKind.Method:
@@ -598,10 +973,15 @@ public class SourceSymbolRenamer : IObfuscator
                 stats.FieldsRenamed++;
                 break;
             case SymbolKind.Parameter:
+            case SymbolKind.Local:
+            case SymbolKind.RangeVariable:
                 stats.ParametersRenamed++;
                 break;
             case SymbolKind.Event:
                 stats.EventsRenamed++;
+                break;
+            case SymbolKind.Namespace:
+                stats.NamespacesRenamed++;
                 break;
         }
     }
@@ -614,10 +994,12 @@ public class SourceSymbolRenamer : IObfuscator
     private sealed class TokenRenamingRewriter : CSharpSyntaxRewriter
     {
         private readonly Dictionary<SyntaxToken, string> _tokenRenames;
+        private readonly SemanticModel _model;
 
-        public TokenRenamingRewriter(Dictionary<SyntaxToken, string> tokenRenames)
+        public TokenRenamingRewriter(Dictionary<SyntaxToken, string> tokenRenames, SemanticModel model)
         {
             _tokenRenames = tokenRenames;
+            _model = model;
         }
 
         public override SyntaxToken VisitToken(SyntaxToken token)
@@ -642,8 +1024,9 @@ public class SourceSymbolRenamer : IObfuscator
             {
                 var expression = (ExpressionSyntax)Visit(node.Expression)!;
                 var nameEquals = SyntaxFactory.NameEquals(
-                    SyntaxFactory.IdentifierName(SyntaxFactory.Identifier(token.ValueText))
-                        .WithLeadingTrivia(expression.GetLeadingTrivia()));
+                    SyntaxFactory.IdentifierName(CreateUnrenamedIdentifier(token, expression.GetLeadingTrivia()))
+                        .WithTrailingTrivia(SyntaxFactory.Space),
+                    SyntaxFactory.Token(SyntaxKind.EqualsToken).WithTrailingTrivia(SyntaxFactory.Space));
                 return node.WithNameEquals(nameEquals).WithExpression(expression.WithoutLeadingTrivia());
             }
 
@@ -665,22 +1048,22 @@ public class SourceSymbolRenamer : IObfuscator
                 .Select(a => a.NameColon!.Name.Identifier.ValueText)
                 .ToHashSet(StringComparer.Ordinal);
 
-            var isDeconstructionTarget = node.Parent is AssignmentExpressionSyntax assignment && assignment.Left == node;
+            var isDeconstruction = IsDeconstructionTuple(node);
+            var targetTuple = !isDeconstruction ? GetTargetTupleType(node) : null;
             var arguments = new List<ArgumentSyntax>(node.Arguments.Count);
             var changed = false;
 
             for (var i = 0; i < node.Arguments.Count; i++)
             {
                 var argument = node.Arguments[i];
-                if (!isDeconstructionTarget &&
+                if (!isDeconstruction &&
                     inferred[i] is { } nameToken &&
                     _tokenRenames.ContainsKey(nameToken) &&
-                    CanNameTupleElement(nameToken.ValueText, i, inferred, explicitNames))
+                    CanNameTupleElement(nameToken.ValueText, i, inferred, explicitNames, targetTuple))
                 {
                     var expression = (ExpressionSyntax)Visit(argument.Expression)!;
                     var nameColon = SyntaxFactory.NameColon(
-                        SyntaxFactory.IdentifierName(SyntaxFactory.Identifier(nameToken.ValueText))
-                            .WithLeadingTrivia(expression.GetLeadingTrivia()),
+                        SyntaxFactory.IdentifierName(CreateUnrenamedIdentifier(nameToken, expression.GetLeadingTrivia())),
                         SyntaxFactory.Token(SyntaxKind.ColonToken).WithTrailingTrivia(SyntaxFactory.Space));
                     arguments.Add(argument.WithNameColon(nameColon).WithExpression(expression.WithoutLeadingTrivia()));
                     changed = true;
@@ -696,11 +1079,70 @@ public class SourceSymbolRenamer : IObfuscator
                 : base.VisitTupleExpression(node);
         }
 
+        private static bool IsDeconstructionTuple(TupleExpressionSyntax node)
+        {
+            SyntaxNode current = node;
+            while (true)
+            {
+                if (current.Parent is ArgumentSyntax arg && arg.Parent is TupleExpressionSyntax parentTuple)
+                    current = parentTuple;
+                else if (current.Parent is ParenthesizedExpressionSyntax paren)
+                    current = paren;
+                else
+                    break;
+            }
+
+            if (current.Parent is not AssignmentExpressionSyntax assignment)
+                return false;
+
+            if (assignment.Left == current)
+                return true;
+
+            return assignment.Right == current &&
+                   assignment.Left is TupleExpressionSyntax or DeclarationExpressionSyntax;
+        }
+
+        private INamedTypeSymbol? GetTargetTupleType(TupleExpressionSyntax node)
+        {
+            var converted = _model.GetTypeInfo(node).ConvertedType;
+            if (converted is INamedTypeSymbol
+                {
+                    OriginalDefinition.SpecialType: SpecialType.System_Nullable_T,
+                    TypeArguments: [INamedTypeSymbol underlying]
+                })
+            {
+                converted = underlying;
+            }
+
+            return converted is INamedTypeSymbol { IsTupleType: true } tuple ? tuple : null;
+        }
+
+        private static SyntaxToken CreateUnrenamedIdentifier(SyntaxToken original, SyntaxTriviaList leadingTrivia) =>
+            SyntaxFactory.Identifier(
+                leadingTrivia,
+                SyntaxKind.IdentifierToken,
+                original.Text,
+                original.ValueText,
+                SyntaxTriviaList.Empty);
+
         private static bool CanNameTupleElement(
-            string name, int index, List<SyntaxToken?> inferred, HashSet<string> explicitNames)
+            string name,
+            int index,
+            List<SyntaxToken?> inferred,
+            HashSet<string> explicitNames,
+            INamedTypeSymbol? targetTuple)
         {
             if (explicitNames.Contains(name))
                 return false;
+
+            // Only emit explicit NameColon when the target tuple type keeps that element name;
+            // otherwise Roslyn raises warning CS8123 ("tuple element name is ignored").
+            if (targetTuple != null &&
+                (index >= targetTuple.TupleElements.Length ||
+                 !string.Equals(targetTuple.TupleElements[index].Name, name, StringComparison.Ordinal)))
+            {
+                return false;
+            }
 
             // Two elements inferring the same name get no names at all.
             for (var i = 0; i < inferred.Count; i++)

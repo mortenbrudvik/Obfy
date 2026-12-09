@@ -90,6 +90,7 @@ public class SourceControlFlowObfuscator : IObfuscator
         private readonly SourceScope _scope;
         private readonly Random _random = new();
         private int _tickCounter;
+        private int _predicateCounter;
 
         public int MethodsObfuscated { get; private set; }
 
@@ -112,9 +113,7 @@ public class SourceControlFlowObfuscator : IObfuscator
             if (!_scope.Allows(symbol))
                 return base.VisitMethodDeclaration(node);
 
-            // Skip based on intensity: Next(100) is 0..99, so the method is kept with probability
-            // Intensity/100 (0 never transforms, 100 always does).
-            if (_random.Next(100) >= _settings.Intensity)
+            if (_settings.Intensity <= 0)
                 return base.VisitMethodDeclaration(node);
 
             // Value-returning methods need a terminal statement after the switch dispatcher's loop,
@@ -122,14 +121,33 @@ public class SourceControlFlowObfuscator : IObfuscator
             var needsReturnValue = MethodNeedsReturnValue(node);
             var usedNames = CollectIdentifierNames(node);
 
-            // Apply control flow obfuscation based on mode
-            var newBody = _settings.Mode switch
+            // Apply control flow obfuscation based on mode without squaring Intensity across
+            // both method-level and statement-level rolls.
+            BlockSyntax newBody;
+            switch (_settings.Mode)
             {
-                ControlFlowMode.OpaquePredicate => InsertOpaquePredicates(node.Body, usedNames),
-                ControlFlowMode.Switch => ConvertToSwitchDispatcher(node, needsReturnValue, usedNames),
-                ControlFlowMode.Combined => InsertOpaquePredicates(ConvertToSwitchDispatcher(node, needsReturnValue, usedNames), usedNames),
-                _ => node.Body
-            };
+                case ControlFlowMode.OpaquePredicate:
+                    newBody = InsertOpaquePredicates(node.Body, usedNames);
+                    break;
+                case ControlFlowMode.Switch:
+                    if (_random.Next(100) >= _settings.Intensity)
+                        return base.VisitMethodDeclaration(node);
+
+                    var switched = ConvertToSwitchDispatcher(node, needsReturnValue, usedNames);
+                    newBody = switched != node.Body
+                        ? switched
+                        : InsertOpaquePredicates(node.Body, usedNames);
+                    break;
+                case ControlFlowMode.Combined:
+                    var flattened = _random.Next(100) < _settings.Intensity
+                        ? ConvertToSwitchDispatcher(node, needsReturnValue, usedNames)
+                        : node.Body;
+                    newBody = InsertOpaquePredicates(flattened, usedNames);
+                    break;
+                default:
+                    newBody = node.Body;
+                    break;
+            }
 
             if (newBody != node.Body)
             {
@@ -219,17 +237,27 @@ public class SourceControlFlowObfuscator : IObfuscator
                     or LabeledStatementSyntax);
         }
 
-        private static bool MethodNeedsReturnValue(MethodDeclarationSyntax method)
+        private bool MethodNeedsReturnValue(MethodDeclarationSyntax method)
         {
-            // void methods never need a return value.
+            var symbol = _model.GetDeclaredSymbol(method);
+            if (symbol != null)
+            {
+                if (symbol.ReturnsVoid || symbol.ReturnType.SpecialType == SpecialType.System_Void)
+                    return false;
+
+                if (symbol.IsAsync && IsNonGenericAsyncTaskLike(symbol.ReturnType))
+                    return false;
+
+                return true;
+            }
+
+            // Syntactic fallback if the semantic symbol is unavailable.
             if (method.ReturnType is PredefinedTypeSyntax predefined &&
                 predefined.Keyword.IsKind(SyntaxKind.VoidKeyword))
             {
                 return false;
             }
 
-            // async Task / async ValueTask (non-generic) need no return value. async void is handled
-            // by the void-keyword check above.
             if (method.Modifiers.Any(m => m.IsKind(SyntaxKind.AsyncKeyword)))
             {
                 var returnType = method.ReturnType.ToString();
@@ -244,34 +272,89 @@ public class SourceControlFlowObfuscator : IObfuscator
             return true;
         }
 
-        // n * (n + 1) is always even, even when the product wraps (2^32 is even). TickCount is not a
-        // compile-time constant, so the C# compiler and decompilers cannot fold the branch.
-        // It is read ONCE into a local: two reads can straddle a tick, making n * (n + 1) odd and the
-        // else branch throw at run time. The product is unchecked because it overflows int for any
-        // machine up more than ~46 seconds, which a project built with checked arithmetic would turn
-        // into an OverflowException. The outer block keeps the local out of the surrounding scope.
+        private static bool IsNonGenericAsyncTaskLike(ITypeSymbol returnType)
+        {
+            if (returnType is not INamedTypeSymbol named || named.Arity != 0)
+                return false;
+
+            if (named.Name is "Task" or "ValueTask" &&
+                named.ContainingNamespace?.ToDisplayString() == "System.Threading.Tasks")
+            {
+                return true;
+            }
+
+            return named.GetAttributes().Any(attr =>
+                attr.AttributeClass?.Name == "AsyncMethodBuilderAttribute" &&
+                attr.AttributeClass.ContainingNamespace?.ToDisplayString() == "System.Runtime.CompilerServices");
+        }
+
+        // Each predicate reads a non-constant runtime property ONCE into a fresh local and evaluates
+        // an always-true 32-bit identity without overflow (even under checked arithmetic).
         // The shell is parsed from text (not built with SyntaxFactory) so that it carries real
         // whitespace: factory nodes print as "thrownew" and "int__state" when written to a file.
         private const string OriginalMarker = "__obfyOriginal";
 
-        private static string BuildOpaquePredicateShell(string tickVar) => $$"""
-            {
-                int {{tickVar}} = global::System.Environment.TickCount;
-                if (unchecked({{tickVar}} * ({{tickVar}} + 1)) % 2 == 0)
+        private static string BuildOpaquePredicateShell(string tickVar, int variant) => variant switch
+        {
+            0 => $$"""
                 {
-                    __obfyOriginal;
+                    int {{tickVar}} = global::System.Environment.TickCount;
+                    if (unchecked({{tickVar}} * ({{tickVar}} + 1)) % 2 == 0)
+                    {
+                        __obfyOriginal;
+                    }
+                    else
+                    {
+                        throw new global::System.InvalidOperationException();
+                    }
                 }
-                else
+                """,
+            1 => $$"""
                 {
-                    throw new global::System.InvalidOperationException();
+                    int {{tickVar}} = global::System.Environment.ProcessorCount;
+                    if (({{tickVar}} | 1) != 0)
+                    {
+                        __obfyOriginal;
+                    }
+                    else
+                    {
+                        throw new global::System.InvalidOperationException();
+                    }
                 }
-            }
-            """;
+                """,
+            2 => $$"""
+                {
+                    int {{tickVar}} = global::System.Environment.CurrentManagedThreadId;
+                    if (({{tickVar}} | ~{{tickVar}}) == -1)
+                    {
+                        __obfyOriginal;
+                    }
+                    else
+                    {
+                        throw new global::System.InvalidOperationException();
+                    }
+                }
+                """,
+            _ => $$"""
+                {
+                    int {{tickVar}} = global::System.GC.MaxGeneration;
+                    if (({{tickVar}} & 0x7FFFFFFF) >= 0)
+                    {
+                        __obfyOriginal;
+                    }
+                    else
+                    {
+                        throw new global::System.InvalidOperationException();
+                    }
+                }
+                """
+        };
 
         private StatementSyntax CreateOpaquePredicate(StatementSyntax originalStatement, HashSet<string> usedNames)
         {
             var tickVar = NextTickVariableName(usedNames);
-            var shell = (BlockSyntax)SyntaxFactory.ParseStatement(BuildOpaquePredicateShell(tickVar));
+            var variant = (_predicateCounter++ & int.MaxValue) % 4;
+            var shell = (BlockSyntax)SyntaxFactory.ParseStatement(BuildOpaquePredicateShell(tickVar, variant));
             var marker = shell.DescendantNodes().OfType<ExpressionStatementSyntax>()
                 .Single(e => e.Expression is IdentifierNameSyntax { Identifier.ValueText: OriginalMarker });
 
@@ -400,7 +483,7 @@ public class SourceControlFlowObfuscator : IObfuscator
                 var nextState = i + 1 < statements.Count ? states[i + 1] : -1;
                 text.AppendLine($"            case {states[i]}:");
                 text.AppendLine($"                {StatementMarkerPrefix}{i};");
-                if (statements[i] is not (ReturnStatementSyntax or ThrowStatementSyntax))
+                if (!IsTerminalStatement(statements[i]))
                 {
                     text.AppendLine($"                {stateVar} = {nextState};");
                     text.AppendLine("                break;");
@@ -438,6 +521,15 @@ public class SourceControlFlowObfuscator : IObfuscator
             return dispatcher
                 .WithOpenBraceToken(dispatcher.OpenBraceToken.WithTriviaFrom(body.OpenBraceToken))
                 .WithCloseBraceToken(dispatcher.CloseBraceToken.WithTriviaFrom(body.CloseBraceToken));
+        }
+
+        private bool IsTerminalStatement(StatementSyntax statement)
+        {
+            if (statement is ReturnStatementSyntax or ThrowStatementSyntax)
+                return true;
+
+            var flow = _model.AnalyzeControlFlow(statement);
+            return flow is { Succeeded: true, EndPointIsReachable: false };
         }
 
         private const string StatementMarkerPrefix = "__obfyStatement";

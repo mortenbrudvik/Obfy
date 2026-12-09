@@ -63,6 +63,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         try
         {
             _nameGenerator.Reset();
+            ReserveExistingSymbols([module]);
 
             ObfuscationAttributeRules.WarnIfInclusionsMatchedNothing(
                 module, context.Settings, context.Warnings);
@@ -87,7 +88,8 @@ public class SymbolRenamingObfuscator : IObfuscator
                 module,
                 context.Settings.Exclusions,
                 xamlReferencedTypes,
-                closedSetBamlTypes: null);
+                closedSetBamlTypes: null,
+                context.XamlExcludedTypes);
 
             foreach (var type in module.GetTypes())
             {
@@ -97,6 +99,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                     !type.IsGlobalModuleType &&
                     RuntimeInjection.ShouldRename(context, type) &&
                     (IsXamlReferencedType(type, xamlReferencedTypes) ||
+                     IsXamlReferencedType(type, context.XamlExcludedTypes) ||
                      ObfuscatorHelpers.LooksLikeXamlBindable(type)))
                 {
                     xamlBindableSeen++;
@@ -113,7 +116,10 @@ public class SymbolRenamingObfuscator : IObfuscator
                     continue;
                 }
 
-                var canRenameType = CanRenameType(type, settings, context.Settings.Inclusions, preservedEnclosingTypes);
+                var effectiveInclusions = IsRenamableInjectedHelper(context, type)
+                    ? EmptyInclusions
+                    : context.Settings.Inclusions;
+                var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes);
 
                 // Rename type
                 if (settings.RenameTypes && canRenameType)
@@ -128,7 +134,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 {
                     foreach (var method in type.Methods)
                     {
-                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, context.Settings.Inclusions, context.Warnings))
+                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings))
                             continue;
 
                         if (settings.RenameMethods)
@@ -148,7 +154,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 {
                     foreach (var field in type.Fields)
                     {
-                        if (CanRenameField(field, settings, context.Settings.Exclusions, context.Settings.Inclusions, context.Warnings))
+                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings))
                         {
                             var newName = _nameGenerator.Generate(field.Name, settings.Mode);
                             fieldRenames[field] = newName;
@@ -159,36 +165,16 @@ public class SymbolRenamingObfuscator : IObfuscator
 
                 if (settings.RenameProperties)
                 {
-                    foreach (var property in type.Properties)
-                    {
-                        if (CanRenameProperty(property, settings, context.Settings.Exclusions, context.Settings.Inclusions, context.Warnings))
-                        {
-                            var newName = _nameGenerator.Generate(property.Name, settings.Mode);
-                            propertyRenames[property] = newName;
-                            context.SymbolMap[$"Property:{type.FullName}.{property.Name}"] = newName;
-                            if (property.GetMethod != null)
-                                methodRenames[property.GetMethod] = "get_" + newName;
-                            if (property.SetMethod != null)
-                                methodRenames[property.SetMethod] = "set_" + newName;
-                        }
-                    }
+                    CollectPropertyRenames(
+                        type, settings, context.Settings.Exclusions, effectiveInclusions,
+                        context, propertyRenames, methodRenames);
                 }
 
                 if (settings.RenameEvents)
                 {
-                    foreach (var evt in type.Events)
-                    {
-                        if (CanRenameEvent(evt, settings, context.Settings.Exclusions, context.Settings.Inclusions, context.Warnings))
-                        {
-                            var newName = _nameGenerator.Generate(evt.Name, settings.Mode);
-                            eventRenames[evt] = newName;
-                            context.SymbolMap[$"Event:{type.FullName}.{evt.Name}"] = newName;
-                            if (evt.AddMethod != null)
-                                methodRenames[evt.AddMethod] = "add_" + newName;
-                            if (evt.RemoveMethod != null)
-                                methodRenames[evt.RemoveMethod] = "remove_" + newName;
-                        }
-                    }
+                    CollectEventRenames(
+                        type, settings, context.Settings.Exclusions, effectiveInclusions,
+                        context, eventRenames, methodRenames);
                 }
 
                 if (settings.RenameNamespaces &&
@@ -337,6 +323,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             return;
 
         _nameGenerator.Reset();
+        ReserveExistingSymbols(modules.Select(static m => m.Module));
 
         var namespaceRenames = new Dictionary<string, string>(StringComparer.Ordinal);
         var plans = new List<(ModuleDef Module, ObfySettings Settings, PipelineContext Context, ClosedSetRenamePlan Plan)>(modules.Count);
@@ -474,7 +461,8 @@ public class SymbolRenamingObfuscator : IObfuscator
             module,
             moduleSettings.Exclusions,
             moduleXamlTypes,
-            closedSetBamlTypes);
+            closedSetBamlTypes,
+            moduleContext.XamlExcludedTypes);
 
         foreach (var type in module.GetTypes())
         {
@@ -485,6 +473,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 RuntimeInjection.ShouldRename(moduleContext, type) &&
                 (IsXamlReferencedType(type, moduleXamlTypes) ||
                  IsXamlReferencedType(type, closedSetBamlTypes) ||
+                 IsXamlReferencedType(type, moduleContext.XamlExcludedTypes) ||
                  ObfuscatorHelpers.LooksLikeXamlBindable(type)))
             {
                 plan.XamlBindableSeen++;
@@ -502,7 +491,10 @@ public class SymbolRenamingObfuscator : IObfuscator
                 continue;
             }
 
-            var canRenameType = CanRenameType(type, settings, moduleSettings.Inclusions, preservedEnclosingTypes);
+            var effectiveInclusions = IsRenamableInjectedHelper(moduleContext, type)
+                ? EmptyInclusions
+                : moduleSettings.Inclusions;
+            var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes);
 
             if (settings.RenameTypes && canRenameType)
             {
@@ -515,7 +507,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 foreach (var method in type.Methods)
                 {
-                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
+                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings))
                         continue;
 
                     if (settings.RenameMethods)
@@ -534,7 +526,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 foreach (var field in type.Fields)
                 {
-                    if (CanRenameField(field, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
+                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings))
                     {
                         var newName = _nameGenerator.Generate(field.Name, settings.Mode);
                         plan.FieldRenames[field] = newName;
@@ -545,36 +537,16 @@ public class SymbolRenamingObfuscator : IObfuscator
 
             if (settings.RenameProperties)
             {
-                foreach (var property in type.Properties)
-                {
-                    if (CanRenameProperty(property, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
-                    {
-                        var newName = _nameGenerator.Generate(property.Name, settings.Mode);
-                        plan.PropertyRenames[property] = newName;
-                        moduleContext.SymbolMap[$"Property:{type.FullName}.{property.Name}"] = newName;
-                        if (property.GetMethod != null)
-                            plan.MethodRenames[property.GetMethod] = "get_" + newName;
-                        if (property.SetMethod != null)
-                            plan.MethodRenames[property.SetMethod] = "set_" + newName;
-                    }
-                }
+                CollectPropertyRenames(
+                    type, settings, moduleSettings.Exclusions, effectiveInclusions,
+                    moduleContext, plan.PropertyRenames, plan.MethodRenames);
             }
 
             if (settings.RenameEvents)
             {
-                foreach (var evt in type.Events)
-                {
-                    if (CanRenameEvent(evt, settings, moduleSettings.Exclusions, moduleSettings.Inclusions, moduleContext.Warnings))
-                    {
-                        var newName = _nameGenerator.Generate(evt.Name, settings.Mode);
-                        plan.EventRenames[evt] = newName;
-                        moduleContext.SymbolMap[$"Event:{type.FullName}.{evt.Name}"] = newName;
-                        if (evt.AddMethod != null)
-                            plan.MethodRenames[evt.AddMethod] = "add_" + newName;
-                        if (evt.RemoveMethod != null)
-                            plan.MethodRenames[evt.RemoveMethod] = "remove_" + newName;
-                    }
-                }
+                CollectEventRenames(
+                    type, settings, moduleSettings.Exclusions, effectiveInclusions,
+                    moduleContext, plan.EventRenames, plan.MethodRenames);
             }
 
             if (settings.RenameNamespaces &&
@@ -1175,6 +1147,21 @@ public class SymbolRenamingObfuscator : IObfuscator
     private static TypeDef? FindExportedTypeInSet(
         ExportedType exported, ModuleDef referring, IReadOnlyList<ModuleDef> set, bool resolveOutsideSet)
     {
+        if (exported.Implementation is ExportedType parentExported)
+        {
+            var enclosing = FindExportedTypeInSet(parentExported, referring, set, resolveOutsideSet);
+            if (enclosing is null)
+                return null;
+
+            foreach (var nested in enclosing.NestedTypes)
+            {
+                if (nested.Name == exported.TypeName)
+                    return nested;
+            }
+
+            return null;
+        }
+
         var chosen = ChooseInSetModule(exported.DefinitionAssembly, referring, set);
         if (chosen is null)
             return resolveOutsideSet ? exported.Resolve() : null;
@@ -1283,13 +1270,20 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (module.Resources.Count == 0 || oldRuntimeNames.Count == 0)
             return;
 
+        var preservedResources = FindResxResourceNames(module, oldRuntimeNames, context);
+
         var map = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (type, oldName) in oldRuntimeNames)
         {
             var newName = RuntimeFullName(type);
             if (string.Equals(oldName, newName, StringComparison.Ordinal))
                 continue;
-            map[oldName + ".resources"] = newName + ".resources";
+
+            var oldResName = oldName + ".resources";
+            if (preservedResources.Contains(oldResName))
+                continue;
+
+            map[oldResName] = newName + ".resources";
         }
 
         if (map.Count == 0)
@@ -1328,6 +1322,129 @@ public class SymbolRenamingObfuscator : IObfuscator
             cctor.Body.UpdateInstructionOffsets();
     }
 
+    /// <summary>
+    /// Finds <c>&lt;TypeFullName&gt;.resources</c> names referenced via
+    /// <c>new System.Resources.ResourceManager(string, Assembly)</c> (strongly typed <c>.resx</c> classes).
+    /// Those lookups use the original base name string (which may already have been encrypted at P10),
+    /// so their embedded <c>.resources</c> manifest names must stay unrenamed.
+    /// </summary>
+    private static HashSet<string> FindResxResourceNames(
+        ModuleDef module,
+        Dictionary<TypeDef, string> oldRuntimeNames,
+        PipelineContext context)
+    {
+        var preserved = new HashSet<string>(StringComparer.Ordinal);
+        var allOldNames = new HashSet<string>(oldRuntimeNames.Values, StringComparer.Ordinal);
+        var existingResources = new HashSet<string>(
+            module.Resources.Select(r => r.Name.String),
+            StringComparer.Ordinal);
+
+        foreach (var type in module.GetTypes())
+        {
+            if (RuntimeInjection.IsInjectedHelper(context, type))
+                continue;
+
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                var constructsResourceManager = false;
+                var readsTypeFullName = false;
+                List<string>? literals = null;
+
+                foreach (var instr in method.Body.Instructions)
+                {
+                    if (instr.OpCode == OpCodes.Ldstr && instr.Operand is string s)
+                    {
+                        literals ??= new List<string>();
+                        literals.Add(s);
+                    }
+                    else if (instr.OpCode == OpCodes.Newobj &&
+                             instr.Operand is IMethod ctor &&
+                             ctor.Name == ".ctor" &&
+                             ctor.DeclaringType?.FullName == "System.Resources.ResourceManager" &&
+                             ctor.MethodSig is { Params.Count: >= 2 } sig &&
+                             sig.Params[0].RemovePinnedAndModifiers().ElementType == ElementType.String)
+                    {
+                        constructsResourceManager = true;
+                    }
+                    else if (instr.Operand is IMethod called &&
+                             called.Name == "get_FullName" &&
+                             called.DeclaringType?.FullName == "System.Type")
+                    {
+                        readsTypeFullName = true;
+                    }
+                }
+
+                if (!constructsResourceManager)
+                    continue;
+
+                var matchedLiteral = false;
+                if (literals != null)
+                {
+                    foreach (var literal in literals)
+                    {
+                        if (allOldNames.Contains(literal))
+                        {
+                            preserved.Add(literal + ".resources");
+                            matchedLiteral = true;
+                        }
+                    }
+                }
+
+                // If StringEncryption already encrypted the base name literal before SymbolRenaming ran,
+                // preserve the declaring strongly-typed .resx class's resource when it exists in module.Resources
+                // (even if other short ldstr literals remain in the method) and no dynamic FullName is used.
+                if (!matchedLiteral &&
+                    !readsTypeFullName &&
+                    oldRuntimeNames.TryGetValue(type, out var ownerOldName) &&
+                    existingResources.Contains(ownerOldName + ".resources"))
+                {
+                    preserved.Add(ownerOldName + ".resources");
+                }
+            }
+        }
+
+        return preserved;
+    }
+
+    private static bool TryGetDefaultMemberName(CustomAttribute attr, out string? value)
+    {
+        value = null;
+        var attrName = attr.AttributeType?.Name?.String ?? "";
+        if (attrName != "DefaultMemberAttribute" &&
+            !attr.TypeFullName.EndsWith(".DefaultMemberAttribute", StringComparison.Ordinal))
+            return false;
+        if (attr.ConstructorArguments.Count == 0)
+            return false;
+
+        value = attr.ConstructorArguments[0].Value switch
+        {
+            UTF8String utf => utf.String,
+            string text => text,
+            _ => null
+        };
+        return value != null;
+    }
+
+    private static bool HasDefaultMember(TypeDef type, string memberName)
+    {
+        if (!type.HasCustomAttributes)
+            return false;
+
+        foreach (var attr in type.CustomAttributes)
+        {
+            if (TryGetDefaultMemberName(attr, out var current) &&
+                string.Equals(current, memberName, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static void SyncDefaultMember(PropertyDef property, string newName)
     {
         var type = property.DeclaringType;
@@ -1337,19 +1454,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         var oldName = property.Name.String;
         foreach (var attr in type.CustomAttributes)
         {
-            var attrName = attr.AttributeType?.Name?.String ?? "";
-            if (attrName != "DefaultMemberAttribute" &&
-                !attr.TypeFullName.EndsWith(".DefaultMemberAttribute", StringComparison.Ordinal))
+            if (!TryGetDefaultMemberName(attr, out var current))
                 continue;
-            if (attr.ConstructorArguments.Count == 0)
-                continue;
-
-            var current = attr.ConstructorArguments[0].Value switch
-            {
-                UTF8String utf => utf.String,
-                string text => text,
-                _ => null
-            };
             if (!string.Equals(current, oldName, StringComparison.Ordinal))
                 continue;
 
@@ -1596,6 +1702,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         {
             if (exported.TypeName != def.Name)
                 exported.TypeName = def.Name;
+            if (exported.Implementation is ExportedType)
+                continue;
             if (exported.TypeNamespace != def.Namespace)
                 exported.TypeNamespace = def.Namespace;
         }
@@ -1623,6 +1731,166 @@ public class SymbolRenamingObfuscator : IObfuscator
         public int XamlBindableSeen { get; set; }
     }
 
+    private static readonly InclusionRules EmptyInclusions = new();
+
+    private void ReserveExistingSymbols(IEnumerable<ModuleDef> modules)
+    {
+        var reserved = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var module in modules)
+        {
+            foreach (var type in module.GetTypes())
+            {
+                if (!string.IsNullOrEmpty(type.Namespace))
+                    reserved.Add(type.Namespace.String);
+                if (!string.IsNullOrEmpty(type.Name))
+                    reserved.Add(type.Name.String);
+
+                foreach (var method in type.Methods)
+                {
+                    var name = method.Name.String;
+                    if (string.IsNullOrEmpty(name))
+                        continue;
+
+                    reserved.Add(name);
+                    if (name.StartsWith("get_", StringComparison.Ordinal) ||
+                        name.StartsWith("set_", StringComparison.Ordinal) ||
+                        name.StartsWith("add_", StringComparison.Ordinal))
+                    {
+                        if (name.Length > 4)
+                            reserved.Add(name[4..]);
+                    }
+                    else if (name.StartsWith("raise_", StringComparison.Ordinal) && name.Length > 6)
+                    {
+                        reserved.Add(name[6..]);
+                    }
+                    else if (name.StartsWith("remove_", StringComparison.Ordinal) && name.Length > 7)
+                    {
+                        reserved.Add(name[7..]);
+                    }
+                }
+
+                foreach (var field in type.Fields)
+                {
+                    if (!string.IsNullOrEmpty(field.Name))
+                        reserved.Add(field.Name.String);
+                }
+
+                foreach (var property in type.Properties)
+                {
+                    if (!string.IsNullOrEmpty(property.Name))
+                        reserved.Add(property.Name.String);
+                }
+
+                foreach (var evt in type.Events)
+                {
+                    if (!string.IsNullOrEmpty(evt.Name))
+                        reserved.Add(evt.Name.String);
+                }
+            }
+        }
+
+        _nameGenerator.ReserveRange(reserved);
+    }
+
+    private void CollectPropertyRenames(
+        TypeDef type,
+        SymbolRenamingSettings settings,
+        ExclusionRules exclusions,
+        InclusionRules inclusions,
+        PipelineContext context,
+        Dictionary<PropertyDef, string> propertyRenames,
+        Dictionary<MethodDef, string> methodRenames)
+    {
+        HashSet<string>? blockedIndexerNames = null;
+        Dictionary<string, string>? indexerNames = null;
+
+        foreach (var property in type.Properties)
+        {
+            if (IsIndexer(property) &&
+                !CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings))
+            {
+                blockedIndexerNames ??= new HashSet<string>(StringComparer.Ordinal);
+                blockedIndexerNames.Add(property.Name.String);
+            }
+        }
+
+        foreach (var property in type.Properties)
+        {
+            if (!CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings))
+                continue;
+
+            var originalName = property.Name.String;
+            string newName;
+            if (IsIndexer(property))
+            {
+                if (blockedIndexerNames != null &&
+                    blockedIndexerNames.Contains(originalName) &&
+                    HasDefaultMember(type, originalName))
+                {
+                    continue;
+                }
+
+                indexerNames ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                if (!indexerNames.TryGetValue(originalName, out newName!))
+                {
+                    newName = _nameGenerator.Generate(property.Name, settings.Mode);
+                    indexerNames[originalName] = newName;
+                }
+            }
+            else
+            {
+                newName = _nameGenerator.Generate(property.Name, settings.Mode);
+            }
+
+            propertyRenames[property] = newName;
+            context.SymbolMap[$"Property:{type.FullName}.{property.Name}"] = newName;
+            if (property.GetMethod != null)
+                methodRenames[property.GetMethod] = "get_" + newName;
+            if (property.SetMethod != null)
+                methodRenames[property.SetMethod] = "set_" + newName;
+            foreach (var other in property.OtherMethods)
+            {
+                if (!methodRenames.ContainsKey(other))
+                    methodRenames[other] = _nameGenerator.Generate(other.Name, settings.Mode);
+            }
+        }
+    }
+
+    private void CollectEventRenames(
+        TypeDef type,
+        SymbolRenamingSettings settings,
+        ExclusionRules exclusions,
+        InclusionRules inclusions,
+        PipelineContext context,
+        Dictionary<EventDef, string> eventRenames,
+        Dictionary<MethodDef, string> methodRenames)
+    {
+        foreach (var evt in type.Events)
+        {
+            if (!CanRenameEvent(evt, settings, exclusions, inclusions, context.Warnings))
+                continue;
+
+            var newName = _nameGenerator.Generate(evt.Name, settings.Mode);
+            eventRenames[evt] = newName;
+            context.SymbolMap[$"Event:{type.FullName}.{evt.Name}"] = newName;
+            if (evt.AddMethod != null)
+                methodRenames[evt.AddMethod] = "add_" + newName;
+            if (evt.RemoveMethod != null)
+                methodRenames[evt.RemoveMethod] = "remove_" + newName;
+            if (evt.InvokeMethod != null && !methodRenames.ContainsKey(evt.InvokeMethod))
+                methodRenames[evt.InvokeMethod] = "raise_" + newName;
+            foreach (var other in evt.OtherMethods)
+            {
+                if (!methodRenames.ContainsKey(other))
+                    methodRenames[other] = _nameGenerator.Generate(other.Name, settings.Mode);
+            }
+        }
+    }
+
+    private static bool IsRenamableInjectedHelper(PipelineContext context, TypeDef type) =>
+        RuntimeInjection.IsInjectedHelper(context, type) &&
+        RuntimeInjection.ShouldRename(context, type);
+
     private static bool ShouldSkipType(
         TypeDef type,
         PipelineContext context,
@@ -1638,6 +1906,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (type.IsGlobalModuleType)
             return true;
 
+        var isRenamableInjectedHelper = IsRenamableInjectedHelper(context, type);
+
         for (var current = type; current != null; current = current.DeclaringType)
         {
             if (exclusions.Namespaces.Any(n => MatchesPattern(current.Namespace, n)))
@@ -1647,7 +1917,8 @@ public class SymbolRenamingObfuscator : IObfuscator
                 return true;
 
             if (IsXamlReferencedType(current, xamlReferencedTypes) ||
-                IsXamlReferencedType(current, closedSetBamlTypes))
+                IsXamlReferencedType(current, closedSetBamlTypes) ||
+                IsXamlReferencedType(current, context.XamlExcludedTypes))
             {
                 return true;
             }
@@ -1655,7 +1926,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             if (ObfuscatorHelpers.HasExcludedAttribute(current, exclusions))
                 return true;
 
-            if (ObfuscatorHelpers.IsComVisibleTrue(current))
+            if (ObfuscatorHelpers.IsComVisibleTrue(current) || current.IsImport)
                 return true;
         }
 
@@ -1663,7 +1934,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             ObfuscationAttributeRules.ApplyToMembers(type, ObfuscationFeature.Renaming))
             return true;
 
-        if (!ObfuscationAttributeRules.TypeMayContainInclusions(type, inclusions))
+        if (!isRenamableInjectedHelper && !ObfuscationAttributeRules.TypeMayContainInclusions(type, inclusions))
             return true;
 
         return false;
@@ -1673,13 +1944,15 @@ public class SymbolRenamingObfuscator : IObfuscator
         ModuleDef module,
         ExclusionRules exclusions,
         IReadOnlySet<string>? xamlReferencedTypes,
-        IReadOnlySet<string>? closedSetBamlTypes)
+        IReadOnlySet<string>? closedSetBamlTypes,
+        IReadOnlySet<string>? contextXamlTypes = null)
     {
         var hasFullNameExclusions = exclusions.Types.Any(ObfuscatorHelpers.HasFullNameSeparator);
         var hasModuleXaml = xamlReferencedTypes is { Count: > 0 };
         var hasClosedSetBaml = closedSetBamlTypes is { Count: > 0 };
+        var hasContextXaml = contextXamlTypes is { Count: > 0 };
 
-        if (!hasFullNameExclusions && !hasModuleXaml && !hasClosedSetBaml)
+        if (!hasFullNameExclusions && !hasModuleXaml && !hasClosedSetBaml && !hasContextXaml)
             return null;
 
         HashSet<TypeDef>? preserved = null;
@@ -1691,6 +1964,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             var matched =
                 (hasModuleXaml && IsXamlReferencedType(type, xamlReferencedTypes)) ||
                 (hasClosedSetBaml && IsXamlReferencedType(type, closedSetBamlTypes)) ||
+                (hasContextXaml && IsXamlReferencedType(type, contextXamlTypes)) ||
                 (hasFullNameExclusions && exclusions.Types.Any(t =>
                     ObfuscatorHelpers.HasFullNameSeparator(t) &&
                     ObfuscatorHelpers.MatchesTypePattern(type, t)));
@@ -1740,6 +2014,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(type))
+            return false;
+
+        if (type.IsImport)
             return false;
 
         if (type.IsRuntimeSpecialName || type.IsSpecialName)

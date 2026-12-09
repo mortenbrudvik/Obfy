@@ -114,7 +114,14 @@ public class SourceControlFlowRegressionTests
         var text = SourceOf(context);
         var predicates = text.Split("InvalidOperationException").Length - 1;
         predicates.ShouldBeGreaterThan(0);
-        (text.Split("TickCount").Length - 1).ShouldBe(predicates, "each predicate must read TickCount exactly once");
+        var tickReads = text.Split("TickCount").Length - 1;
+        tickReads.ShouldBeGreaterThan(0);
+        var sourceReads =
+            tickReads +
+            (text.Split("ProcessorCount").Length - 1) +
+            (text.Split("CurrentManagedThreadId").Length - 1) +
+            (text.Split("MaxGeneration").Length - 1);
+        sourceReads.ShouldBe(predicates, "each predicate must read its runtime property exactly once");
         text.ShouldContain("global::System.Environment");
         text.ShouldContain("global::System.InvalidOperationException");
     }

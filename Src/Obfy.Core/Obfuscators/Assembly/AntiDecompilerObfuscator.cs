@@ -156,10 +156,13 @@ public class AntiDecompilerObfuscator : IObfuscator
                                                a.AttributeType.Name == typeName))
             return 0;
 
-        MethodDef ctor;
+        MethodDef? ctor;
         if (attrType != null)
         {
-            ctor = attrType.FindMethod(".ctor");
+            ctor = attrType.Methods.FirstOrDefault(m =>
+                m.IsInstanceConstructor &&
+                m.MethodSig?.Params.Count == 1 &&
+                m.MethodSig.Params[0].RemovePinnedAndModifiers().ElementType == ElementType.String);
             if (ctor == null)
                 return 0;
         }
@@ -196,11 +199,13 @@ public class AntiDecompilerObfuscator : IObfuscator
     private int InjectJunkTypes(PipelineContext context, ModuleDef module, AntiDecompilerSettings settings, CancellationToken cancellationToken)
     {
         var count = 0;
+        var usedTypeNames = new HashSet<string>(module.Types.Select(t => t.Name.String), StringComparer.Ordinal);
+        var usedNamespaces = new HashSet<string>(StringComparer.Ordinal);
 
         for (int i = 0; i < settings.JunkTypeCount; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var junkType = CreateJunkType(module, i, settings.JunkMethodsPerType);
+            var junkType = CreateJunkType(module, i, settings.JunkMethodsPerType, usedTypeNames, usedNamespaces);
             RuntimeInjection.AddType(context, junkType, RuntimeHelperOptions.Pinned);
             count++;
         }
@@ -211,12 +216,17 @@ public class AntiDecompilerObfuscator : IObfuscator
     /// <summary>
     /// Creates a junk type with obfuscated name and complex-looking methods.
     /// </summary>
-    private TypeDef CreateJunkType(ModuleDef module, int index, int methodCount)
+    private TypeDef CreateJunkType(
+        ModuleDef module,
+        int index,
+        int methodCount,
+        HashSet<string> usedTypeNames,
+        HashSet<string> usedNamespaces)
     {
-        var typeName = GenerateConfusingName(index);
+        var typeName = GenerateUniqueConfusingName(index, usedTypeNames);
 
         var typeDef = new TypeDefUser(
-            GenerateConfusingName(index + 50),
+            GenerateUniqueConfusingName(index + 50, usedNamespaces),
             typeName,
             module.CorLibTypes.Object.TypeDefOrRef);
 
@@ -224,12 +234,14 @@ public class AntiDecompilerObfuscator : IObfuscator
         typeDef.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed;
 
         // Add junk fields
-        AddJunkFields(typeDef, module);
+        var usedFieldNames = new HashSet<string>(StringComparer.Ordinal);
+        AddJunkFields(typeDef, module, usedFieldNames);
 
         // Add junk methods
+        var usedMethodNames = new HashSet<string>(StringComparer.Ordinal) { ".cctor" };
         for (int i = 0; i < methodCount; i++)
         {
-            var method = CreateJunkMethod(module, i);
+            var method = CreateJunkMethod(module, i, usedMethodNames);
             typeDef.Methods.Add(method);
         }
 
@@ -243,23 +255,23 @@ public class AntiDecompilerObfuscator : IObfuscator
     /// <summary>
     /// Adds junk fields to confuse analysis.
     /// </summary>
-    private void AddJunkFields(TypeDef type, ModuleDef module)
+    private void AddJunkFields(TypeDef type, ModuleDef module, HashSet<string> usedFieldNames)
     {
         // Add a few confusing static fields
         var field1 = new FieldDefUser(
-            GenerateConfusingName(100),
+            GenerateUniqueConfusingName(100, usedFieldNames),
             new FieldSig(module.CorLibTypes.Int32),
             FieldAttributes.Private | FieldAttributes.Static);
         type.Fields.Add(field1);
 
         var field2 = new FieldDefUser(
-            GenerateConfusingName(101),
+            GenerateUniqueConfusingName(101, usedFieldNames),
             new FieldSig(module.CorLibTypes.String),
             FieldAttributes.Private | FieldAttributes.Static);
         type.Fields.Add(field2);
 
         var field3 = new FieldDefUser(
-            GenerateConfusingName(102),
+            GenerateUniqueConfusingName(102, usedFieldNames),
             new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
             FieldAttributes.Private | FieldAttributes.Static);
         type.Fields.Add(field3);
@@ -268,9 +280,9 @@ public class AntiDecompilerObfuscator : IObfuscator
     /// <summary>
     /// Creates a junk method with complex-looking but valid IL.
     /// </summary>
-    private MethodDef CreateJunkMethod(ModuleDef module, int index)
+    private MethodDef CreateJunkMethod(ModuleDef module, int index, HashSet<string> usedMethodNames)
     {
-        var methodName = GenerateConfusingName(index + 200);
+        var methodName = GenerateUniqueConfusingName(index + 200, usedMethodNames);
 
         var method = new MethodDefUser(
             methodName,
@@ -377,6 +389,28 @@ public class AntiDecompilerObfuscator : IObfuscator
         body.UpdateInstructionOffsets();
 
         return cctor;
+    }
+
+    /// <summary>
+    /// Generates a unique confusing name using zero-width and similar-looking characters.
+    /// </summary>
+    private static string GenerateUniqueConfusingName(int seed, HashSet<string> usedNames)
+    {
+        for (var attempt = 0; attempt < 128; attempt++)
+        {
+            var candidate = GenerateConfusingName(unchecked(seed + attempt));
+            if (usedNames.Add(candidate))
+                return candidate;
+        }
+
+        var suffix = usedNames.Count;
+        string fallback;
+        do
+        {
+            fallback = GenerateConfusingName(unchecked(seed + suffix)) + "_" + suffix++;
+        } while (!usedNames.Add(fallback));
+
+        return fallback;
     }
 
     /// <summary>

@@ -49,6 +49,7 @@ public class SourceStringEncryptor : IObfuscator
 
             var newTrees = new List<SyntaxTree>();
             var encryptedStrings = new List<(string Original, string Encrypted)>();
+            var hasUtf8Span = false;
 
             // A second run over already obfuscated source finds the first run's helper. The new helper
             // gets a free name so the two never collide (CS0101) and each keeps its own key.
@@ -66,6 +67,7 @@ public class SourceStringEncryptor : IObfuscator
                 var newRoot = rewriter.Visit(root);
 
                 stats.StringsEncrypted += rewriter.EncryptedCount;
+                hasUtf8Span |= rewriter.HasUtf8Span;
 
                 newTrees.Add(CSharpSyntaxTree.Create(
                     (CSharpSyntaxNode)newRoot,
@@ -77,8 +79,9 @@ public class SourceStringEncryptor : IObfuscator
             // Add decryption helper class if any strings were encrypted
             if (stats.StringsEncrypted > 0)
             {
-                var helperClass = GenerateDecryptionHelper(helperName, keyBase64, settings.Algorithm);
-                var helperRoot = SyntaxFactory.ParseCompilationUnit(helperClass);
+                var helperOptions = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
+                var helperClass = GenerateDecryptionHelper(helperName, keyBase64, settings.Algorithm, hasUtf8Span);
+                var helperRoot = SyntaxFactory.ParseCompilationUnit(helperClass, options: helperOptions);
                 if (newTrees.Count == 1)
                 {
                     // One input file stays one output file: the helper goes into the same file.
@@ -87,7 +90,7 @@ public class SourceStringEncryptor : IObfuscator
                 else
                 {
                     // A fixed per-name path, so a re-run overwrites the helper instead of adding another.
-                    newTrees.Add(CSharpSyntaxTree.Create(helperRoot, path: helperName + ".cs"));
+                    newTrees.Add(CSharpSyntaxTree.Create(helperRoot, options: helperOptions, path: helperName + ".cs"));
                 }
             }
 
@@ -319,11 +322,27 @@ public class SourceStringEncryptor : IObfuscator
     /// usings, so it can sit in its own file or at the end of a user's file without clashing with user
     /// types (a type called Convert or Buffer, a namespace called System).
     /// </summary>
-    private static string GenerateDecryptionHelper(string helperName, string keyBase64, EncryptionAlgorithm algorithm)
+    private static string GenerateDecryptionHelper(
+        string helperName,
+        string keyBase64,
+        EncryptionAlgorithm algorithm,
+        bool includeUtf8Span)
     {
         var algorithmCode = algorithm == EncryptionAlgorithm.Aes256
             ? GenerateAesDecryptor()
             : GenerateXorDecryptor();
+
+        var utf8Methods = new System.Text.StringBuilder();
+        if (includeUtf8Span)
+        {
+            utf8Methods.Append("""
+
+                    internal static global::System.ReadOnlySpan<byte> DecryptUtf8(string encrypted)
+                    {
+                        return global::System.Text.Encoding.UTF8.GetBytes(Decrypt(encrypted));
+                    }
+            """);
+        }
 
         return $$"""
             namespace Obfy.Runtime
@@ -331,13 +350,26 @@ public class SourceStringEncryptor : IObfuscator
                 internal static class {{helperName}}
                 {
                     private static readonly byte[] _key = global::System.Convert.FromBase64String("{{keyBase64}}");
+                    private static readonly global::System.Collections.Generic.Dictionary<string, string> _cache = new global::System.Collections.Generic.Dictionary<string, string>(global::System.StringComparer.Ordinal);
+                    private static readonly object _cacheLock = new object();
 
                     internal static string Decrypt(string encrypted)
                     {
                         if (string.IsNullOrEmpty(encrypted)) return encrypted;
+                        lock (_cacheLock)
+                        {
+                            if (_cache.TryGetValue(encrypted, out var cached))
+                                return cached;
+                        }
                         var data = global::System.Convert.FromBase64String(encrypted);
-                        {{algorithmCode}}
-                    }
+                        string plain;
+            {{algorithmCode}}
+                        lock (_cacheLock)
+                        {
+                            _cache[encrypted] = plain;
+                        }
+                        return plain;
+                    }{{utf8Methods}}
                 }
             }
             """;
@@ -346,19 +378,23 @@ public class SourceStringEncryptor : IObfuscator
     private static string GenerateAesDecryptor()
     {
         return """
-                        using var aes = global::System.Security.Cryptography.Aes.Create();
-                        aes.Key = _key;
-                        var iv = new byte[aes.BlockSize / 8];
-                        global::System.Buffer.BlockCopy(data, 0, iv, 0, iv.Length);
-                        aes.IV = iv;
-                        var ciphertext = new byte[data.Length - iv.Length];
-                        global::System.Buffer.BlockCopy(data, iv.Length, ciphertext, 0, ciphertext.Length);
-                        using var decryptor = aes.CreateDecryptor();
-                        var decrypted = decryptor.TransformFinalBlock(ciphertext, 0, ciphertext.Length);
-                        var chars = new char[decrypted.Length / 2];
-                        for (int i = 0; i < chars.Length; i++)
-                            chars[i] = (char)(decrypted[i * 2] | (decrypted[(i * 2) + 1] << 8));
-                        return new string(chars);
+                        using (var aes = global::System.Security.Cryptography.Aes.Create())
+                        {
+                            aes.Key = _key;
+                            var iv = new byte[aes.BlockSize / 8];
+                            global::System.Buffer.BlockCopy(data, 0, iv, 0, iv.Length);
+                            aes.IV = iv;
+                            var ciphertext = new byte[data.Length - iv.Length];
+                            global::System.Buffer.BlockCopy(data, iv.Length, ciphertext, 0, ciphertext.Length);
+                            using (var decryptor = aes.CreateDecryptor())
+                            {
+                                var decrypted = decryptor.TransformFinalBlock(ciphertext, 0, ciphertext.Length);
+                                var chars = new char[decrypted.Length / 2];
+                                for (int i = 0; i < chars.Length; i++)
+                                    chars[i] = (char)(decrypted[i * 2] | (decrypted[(i * 2) + 1] << 8));
+                                plain = new string(chars);
+                            }
+                        }
             """;
     }
 
@@ -371,7 +407,7 @@ public class SourceStringEncryptor : IObfuscator
                         var chars = new char[result.Length / 2];
                         for (int i = 0; i < chars.Length; i++)
                             chars[i] = (char)(result[i * 2] | (result[(i * 2) + 1] << 8));
-                        return new string(chars);
+                        plain = new string(chars);
             """;
     }
 
@@ -382,9 +418,11 @@ public class SourceStringEncryptor : IObfuscator
         private readonly List<(string Original, string Encrypted)> _encryptedStrings;
         private readonly SemanticModel _model;
         private readonly ExpressionSyntax _decryptTarget;
+        private readonly ExpressionSyntax _decryptUtf8Target;
         private readonly SourceScope _scope;
 
         public int EncryptedCount { get; private set; }
+        public bool HasUtf8Span { get; private set; }
 
         public StringEncryptionRewriter(
             StringEncryptionSettings settings,
@@ -400,6 +438,7 @@ public class SourceStringEncryptor : IObfuscator
             _model = model;
             // global:: so a user namespace or type called Obfy cannot capture the name.
             _decryptTarget = SyntaxFactory.ParseExpression($"global::Obfy.Runtime.{helperName}.Decrypt");
+            _decryptUtf8Target = SyntaxFactory.ParseExpression($"global::Obfy.Runtime.{helperName}.DecryptUtf8");
             _scope = scope;
         }
 
@@ -411,15 +450,139 @@ public class SourceStringEncryptor : IObfuscator
             node.Ancestors().OfType<TypeDeclarationSyntax>()
                 .Any(t => t.Identifier.ValueText.StartsWith(HelperBaseName, StringComparison.Ordinal));
 
+        private bool IsInsideExpressionTree(SyntaxNode node)
+        {
+            SyntaxNode? child = node;
+            for (var current = node.Parent; current != null; child = current, current = current.Parent)
+            {
+                if (current is AnonymousFunctionExpressionSyntax lambda)
+                {
+                    var converted = _model.GetTypeInfo(lambda).ConvertedType;
+                    if (IsExpressionType(converted))
+                        return true;
+                }
+                else if (current is QueryClauseSyntax clause)
+                {
+                    var isInitialFromSource =
+                        clause is FromClauseSyntax fromClause &&
+                        child == fromClause.Expression &&
+                        fromClause.Parent is QueryExpressionSyntax;
+                    var isJoinInSource =
+                        clause is JoinClauseSyntax joinClause &&
+                        child == joinClause.InExpression;
+
+                    if (!isInitialFromSource && !isJoinInSource && IsQueryableQueryClause(clause))
+                        return true;
+                }
+                else if (current is SelectOrGroupClauseSyntax or OrderingSyntax)
+                {
+                    if (_model.GetSymbolInfo(current).Symbol is IMethodSymbol method &&
+                        TakesExpressionParameter(method))
+                    {
+                        return true;
+                    }
+                }
+                else if (current is QueryBodySyntax body &&
+                         FindEnclosingQueryExpression(body) is { } query &&
+                         IsQueryableExpression(query.FromClause.Expression))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool IsQueryableQueryClause(QueryClauseSyntax clause)
+        {
+            var info = _model.GetQueryClauseInfo(clause);
+            return (info.OperationInfo.Symbol is IMethodSymbol op && TakesExpressionParameter(op)) ||
+                   (info.CastInfo.Symbol is IMethodSymbol cast && TakesExpressionParameter(cast));
+        }
+
+        private bool IsQueryableExpression(ExpressionSyntax expr)
+        {
+            var typeInfo = _model.GetTypeInfo(expr);
+            return IsQueryableType(typeInfo.Type) || IsQueryableType(typeInfo.ConvertedType);
+        }
+
+        private static QueryExpressionSyntax? FindEnclosingQueryExpression(QueryBodySyntax body)
+        {
+            SyntaxNode? current = body.Parent;
+            while (current != null)
+            {
+                switch (current)
+                {
+                    case QueryExpressionSyntax query:
+                        return query;
+                    case QueryContinuationSyntax or QueryBodySyntax:
+                        current = current.Parent;
+                        break;
+                    default:
+                        return null;
+                }
+            }
+
+            return null;
+        }
+
+        private static bool TakesExpressionParameter(IMethodSymbol method) =>
+            method.Parameters.Any(p => IsExpressionType(p.Type));
+
+        private static bool IsQueryableType(ITypeSymbol? type)
+        {
+            if (type == null)
+                return false;
+            if (IsSystemLinqIQueryable(type))
+                return true;
+            return type.AllInterfaces.Any(IsSystemLinqIQueryable);
+
+            static bool IsSystemLinqIQueryable(ITypeSymbol t) =>
+                t is INamedTypeSymbol { Name: "IQueryable" } named &&
+                named.ContainingNamespace?.ToDisplayString() == "System.Linq";
+        }
+
+        private static bool IsExpressionType(ITypeSymbol? type)
+        {
+            for (var current = type; current != null; current = current.BaseType)
+            {
+                if (current is INamedTypeSymbol named &&
+                    named.Name is "Expression" or "LambdaExpression" &&
+                    named.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions")
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static bool IsInsideUtf8Concatenation(SyntaxNode node)
+        {
+            SyntaxNode current = node;
+            while (current.Parent is ParenthesizedExpressionSyntax parenthesized)
+                current = parenthesized;
+
+            return current.Parent is BinaryExpressionSyntax binary &&
+                   binary.IsKind(SyntaxKind.AddExpression);
+        }
+
         public override SyntaxNode? VisitLiteralExpression(LiteralExpressionSyntax node)
         {
-            if (!node.IsKind(SyntaxKind.StringLiteralExpression))
+            var isUtf8 = node.IsKind(SyntaxKind.Utf8StringLiteralExpression);
+            if (!node.IsKind(SyntaxKind.StringLiteralExpression) && !isUtf8)
+                return base.VisitLiteralExpression(node);
+
+            if (isUtf8 && IsInsideUtf8Concatenation(node))
                 return base.VisitLiteralExpression(node);
 
             if (node.Ancestors().Any(a => a is AttributeArgumentSyntax or AttributeSyntax))
                 return base.VisitLiteralExpression(node);
 
             if (IsInsideDecryptorHelper(node))
+                return base.VisitLiteralExpression(node);
+
+            if (IsInsideExpressionTree(node))
                 return base.VisitLiteralExpression(node);
 
             var enclosing = _model.GetEnclosingSymbol(node.SpanStart);
@@ -440,6 +603,32 @@ public class SourceStringEncryptor : IObfuscator
             if (MustRemainConstant(node))
                 return base.VisitLiteralExpression(node);
 
+            ExpressionSyntax targetExpression;
+            if (isUtf8)
+            {
+                var typeInfo = _model.GetTypeInfo(node);
+                var targetType = typeInfo.ConvertedType ?? typeInfo.Type;
+                if (targetType is INamedTypeSymbol
+                    {
+                        Name: "ReadOnlySpan",
+                        TypeArguments.Length: 1
+                    } spanType &&
+                    spanType.ContainingNamespace?.ToDisplayString() == "System" &&
+                    spanType.TypeArguments[0].SpecialType == SpecialType.System_Byte)
+                {
+                    targetExpression = _decryptUtf8Target;
+                    HasUtf8Span = true;
+                }
+                else
+                {
+                    return base.VisitLiteralExpression(node);
+                }
+            }
+            else
+            {
+                targetExpression = _decryptTarget;
+            }
+
             // Encrypt the string
             var encrypted = EncryptionHelper.EncryptToBase64(value, _key, _settings.Algorithm);
             _encryptedStrings.Add((value, encrypted));
@@ -447,7 +636,7 @@ public class SourceStringEncryptor : IObfuscator
 
             // Inside an interpolation hole a ':' starts the format clause, so the '::' of "global::" would
             // end the hole early. Parentheses keep the whole call in the hole.
-            ExpressionSyntax replacement = CreateDecryptCall(encrypted);
+            ExpressionSyntax replacement = CreateDecryptCall(targetExpression, encrypted);
             if (node.Ancestors().OfType<InterpolationSyntax>().Any())
                 replacement = SyntaxFactory.ParenthesizedExpression(replacement);
 
@@ -456,6 +645,9 @@ public class SourceStringEncryptor : IObfuscator
 
         public override SyntaxNode? VisitInterpolatedStringExpression(InterpolatedStringExpressionSyntax node)
         {
+            if (IsInsideExpressionTree(node))
+                return node;
+
             // Visit the holes first: string literals nested in them (and nested interpolated strings)
             // are rewritten on their own, whether or not this string's own text is encrypted.
             var visited = (InterpolatedStringExpressionSyntax)base.VisitInterpolatedStringExpression(node)!;
@@ -519,7 +711,7 @@ public class SourceStringEncryptor : IObfuscator
                     encryptedAny = true;
                     // Parenthesized: a bare "global::" inside a hole would be cut at the first ':'.
                     contents.Add(SyntaxFactory.Interpolation(
-                        SyntaxFactory.ParenthesizedExpression(CreateDecryptCall(encrypted))));
+                        SyntaxFactory.ParenthesizedExpression(CreateDecryptCall(_decryptTarget, encrypted))));
                 }
                 else
                 {
@@ -692,10 +884,10 @@ public class SourceStringEncryptor : IObfuscator
             };
         }
 
-        private InvocationExpressionSyntax CreateDecryptCall(string encrypted)
+        private static InvocationExpressionSyntax CreateDecryptCall(ExpressionSyntax target, string encrypted)
         {
             return SyntaxFactory.InvocationExpression(
-                _decryptTarget,
+                target,
                 SyntaxFactory.ArgumentList(
                     SyntaxFactory.SingletonSeparatedList(
                         SyntaxFactory.Argument(

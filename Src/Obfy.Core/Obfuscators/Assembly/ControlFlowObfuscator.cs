@@ -57,6 +57,7 @@ public class ControlFlowObfuscator : IObfuscator
 
         try
         {
+            var predicateRefs = new PredicateRefs(module);
             foreach (var type in module.GetTypes())
             {
                 if (!RuntimeInjection.ShouldFlattenControlFlow(context, type))
@@ -83,9 +84,9 @@ public class ControlFlowObfuscator : IObfuscator
                     {
                         var obfuscated = settings.Mode switch
                         {
-                            ControlFlowMode.Switch => ApplySwitchFlattening(method, intensity, isHelper, random),
-                            ControlFlowMode.OpaquePredicate => ApplyOpaquePredicates(method, intensity, random),
-                            ControlFlowMode.Combined => ApplyCombined(method, intensity, isHelper, random),
+                            ControlFlowMode.Switch => ApplySwitchFlattening(method, intensity, isHelper, random, predicateRefs),
+                            ControlFlowMode.OpaquePredicate => ApplyOpaquePredicates(method, intensity, random, predicateRefs),
+                            ControlFlowMode.Combined => ApplyCombined(method, intensity, isHelper, random, predicateRefs),
                             _ => throw new ArgumentOutOfRangeException(
                                 nameof(settings.Mode), settings.Mode, "Unknown ControlFlowMode.")
                         };
@@ -142,19 +143,27 @@ public class ControlFlowObfuscator : IObfuscator
         return true;
     }
 
-    private static bool ApplySwitchFlattening(MethodDef method, int intensity, bool isHelper, Random random)
+    private static bool ApplySwitchFlattening(
+        MethodDef method,
+        int intensity,
+        bool isHelper,
+        Random random,
+        PredicateRefs predicateRefs)
     {
+        if (intensity <= 0)
+            return false;
+
         if (method.Body.HasExceptionHandlers)
         {
             // Flattening rebuilds the body and would invalidate EH ranges. Opaque predicates
             // still raise the bar for try/catch/using/await methods.
-            return ApplyOpaquePredicates(method, intensity, random);
+            return ApplyOpaquePredicates(method, intensity, random, predicateRefs);
         }
 
         if (method.Body.Instructions.Count < 10)
-            return isHelper && ApplyOpaquePredicates(method, intensity, random);
+            return isHelper && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
 
-        if (random.Next(100) > intensity)
+        if (random.Next(100) >= intensity)
             return false;
 
         if (ControlFlowFlattener.Flatten(method, random))
@@ -165,9 +174,10 @@ public class ControlFlowObfuscator : IObfuscator
         for (var i = 0; i < lastIndex; i++)
         {
             if (instructions[i].OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch
-                or FlowControl.Return or FlowControl.Throw)
+                or FlowControl.Return or FlowControl.Throw ||
+                instructions[i].OpCode.Code == Code.Jmp)
             {
-                return isHelper && ApplyOpaquePredicates(method, intensity, random);
+                return isHelper && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
             }
         }
 
@@ -180,6 +190,12 @@ public class ControlFlowObfuscator : IObfuscator
         var instructions = body.Instructions;
         if (instructions.Count < 8)
             return false;
+
+        foreach (var instr in instructions)
+        {
+            if (instr.OpCode.Code == Code.Jmp)
+                return false;
+        }
 
         var ret = instructions.Last();
         if (ret.OpCode != OpCodes.Ret)
@@ -219,7 +235,9 @@ public class ControlFlowObfuscator : IObfuscator
             current.Add(work[i]);
             if (depthAfter[i] == 0 &&
                 current.Count >= chunkSize &&
-                work[i].OpCode.FlowControl != FlowControl.Meta)
+                i + 1 < work.Count &&
+                work[i].OpCode.FlowControl != FlowControl.Meta &&
+                !ControlFlowFlattener.HasTailPrefixBefore(work, i))
             {
                 chunks.Add(current);
                 current = new List<Instruction>();
@@ -297,8 +315,15 @@ public class ControlFlowObfuscator : IObfuscator
         return true;
     }
 
-    private static bool ApplyOpaquePredicates(MethodDef method, int intensity, Random random)
+    private static bool ApplyOpaquePredicates(
+        MethodDef method,
+        int intensity,
+        Random random,
+        PredicateRefs predicateRefs)
     {
+        if (intensity <= 0)
+            return false;
+
         var body = method.Body;
         var instructions = body.Instructions;
         var depthBefore = ControlFlowFlattener.ComputeDepthBefore(method);
@@ -306,7 +331,8 @@ public class ControlFlowObfuscator : IObfuscator
             return false;
 
         // Insert opaque predicates only at reachable zero-stack-depth points that are neither
-        // immediately after a prefix/unconditional transfer nor on an EH boundary.
+        // immediately after a prefix/unconditional transfer, between a tail. call and ret,
+        // nor on an EH boundary.
         var clampedIntensity = Math.Clamp(intensity, 1, 100);
         var positions = new List<int>();
         for (var i = 0; i < instructions.Count - 1; i++)
@@ -318,6 +344,9 @@ public class ControlFlowObfuscator : IObfuscator
                 continue;
 
             if (i > 0 && IsUnconditionalTransfer(instructions[i - 1]))
+                continue;
+
+            if (ControlFlowFlattener.IsTailCallReturnBoundary(instructions, i))
                 continue;
 
             if (IsExceptionHandlerBoundary(body, instructions[i]))
@@ -342,7 +371,7 @@ public class ControlFlowObfuscator : IObfuscator
             if (pos >= instructions.Count)
                 continue;
 
-            InsertOpaquePredicate(method, pos, random);
+            InsertOpaquePredicate(method, pos, random, predicateRefs);
             insertCount++;
         }
 
@@ -369,10 +398,15 @@ public class ControlFlowObfuscator : IObfuscator
         instr.OpCode.Code == Code.Jmp ||
         instr.OpCode == OpCodes.Switch;
 
-    private static bool ApplyCombined(MethodDef method, int intensity, bool isHelper, Random random)
+    private static bool ApplyCombined(
+        MethodDef method,
+        int intensity,
+        bool isHelper,
+        Random random,
+        PredicateRefs predicateRefs)
     {
-        var result1 = ApplySwitchFlattening(method, intensity, isHelper, random);
-        var result2 = ApplyOpaquePredicates(method, isHelper ? intensity : intensity / 2, random);
+        var result1 = ApplySwitchFlattening(method, intensity, isHelper, random, predicateRefs);
+        var result2 = ApplyOpaquePredicates(method, isHelper ? intensity : intensity / 2, random, predicateRefs);
         return result1 || result2;
     }
 
@@ -391,45 +425,10 @@ public class ControlFlowObfuscator : IObfuscator
         return false;
     }
 
-    private static void InsertOpaquePredicate(MethodDef method, int position, Random random)
+    private static void InsertOpaquePredicate(MethodDef method, int position, Random random, PredicateRefs refs)
     {
         var instructions = method.Body.Instructions;
         var target = instructions[position];
-        var module = method.Module;
-
-        var env = FrameworkReferences.Type(module, "System", "Environment");
-        var getTickCount = new MemberRefUser(
-            module,
-            "get_TickCount",
-            MethodSig.CreateStatic(module.CorLibTypes.Int32),
-            env);
-        var getProcessorCount = new MemberRefUser(
-            module,
-            "get_ProcessorCount",
-            MethodSig.CreateStatic(module.CorLibTypes.Int32),
-            env);
-        var getThreadId = new MemberRefUser(
-            module,
-            "get_CurrentManagedThreadId",
-            MethodSig.CreateStatic(module.CorLibTypes.Int32),
-            env);
-        MemberRefUser? getTickCount64 = null;
-        var hasTickCount64 = FrameworkReferences.SupportsTickCount64(module);
-        if (hasTickCount64)
-        {
-            getTickCount64 = new MemberRefUser(
-                module,
-                "get_TickCount64",
-                MethodSig.CreateStatic(module.CorLibTypes.Int64),
-                env);
-        }
-
-        var gcType = FrameworkReferences.Type(module, "System", "GC");
-        var getMaxGeneration = new MemberRefUser(
-            module,
-            "get_MaxGeneration",
-            MethodSig.CreateStatic(module.CorLibTypes.Int32),
-            gcType);
 
         var dead = new[]
         {
@@ -439,12 +438,13 @@ public class ControlFlowObfuscator : IObfuscator
         };
 
         // Runtime values so they are not compile-time constants. A decompiler may still see them as opaque.
-        var formCount = hasTickCount64 ? 8 : 7;
-        Instruction[] predicate = random.Next(formCount) switch
+        var formCount = refs.HasTickCount64 ? 8 : 7;
+        var variant = random.Next(formCount);
+        Instruction[] predicate = variant switch
         {
             0 =>
             [
-                Instruction.Create(OpCodes.Call, getTickCount),
+                Instruction.Create(OpCodes.Call, refs.TickCount),
                 Instruction.Create(OpCodes.Dup),
                 Instruction.Create(OpCodes.Not),
                 Instruction.Create(OpCodes.Or),
@@ -454,21 +454,21 @@ public class ControlFlowObfuscator : IObfuscator
             ],
             1 =>
             [
-                Instruction.Create(OpCodes.Call, getTickCount),
+                Instruction.Create(OpCodes.Call, refs.TickCount),
                 Instruction.Create(OpCodes.Dup),
                 Instruction.Create(OpCodes.Xor),
                 Instruction.Create(OpCodes.Brfalse, target)
             ],
             2 =>
             [
-                Instruction.Create(OpCodes.Call, getTickCount),
+                Instruction.Create(OpCodes.Call, refs.TickCount),
                 Instruction.Create(OpCodes.Ldc_I4_1),
                 Instruction.Create(OpCodes.Or),
                 Instruction.Create(OpCodes.Brtrue, target)
             ],
             3 =>
             [
-                Instruction.Create(OpCodes.Call, getTickCount),
+                Instruction.Create(OpCodes.Call, refs.TickCount),
                 Instruction.Create(OpCodes.Dup),
                 Instruction.Create(OpCodes.Ldc_I4_1),
                 Instruction.Create(OpCodes.Add),
@@ -479,21 +479,21 @@ public class ControlFlowObfuscator : IObfuscator
             ],
             4 =>
             [
-                Instruction.Create(OpCodes.Call, getProcessorCount),
+                Instruction.Create(OpCodes.Call, refs.ProcessorCount),
                 Instruction.Create(OpCodes.Ldc_I4_1),
                 Instruction.Create(OpCodes.Or),
                 Instruction.Create(OpCodes.Brtrue, target)
             ],
             5 =>
             [
-                Instruction.Create(OpCodes.Call, getThreadId),
+                Instruction.Create(OpCodes.Call, refs.ThreadId),
                 Instruction.Create(OpCodes.Dup),
                 Instruction.Create(OpCodes.Xor),
                 Instruction.Create(OpCodes.Brfalse, target)
             ],
-            6 when hasTickCount64 =>
+            6 when refs.HasTickCount64 =>
             [
-                Instruction.Create(OpCodes.Call, getTickCount64!),
+                Instruction.Create(OpCodes.Call, refs.TickCount64),
                 Instruction.Create(OpCodes.Dup),
                 Instruction.Create(OpCodes.Xor),
                 Instruction.Create(OpCodes.Conv_I4),
@@ -501,7 +501,7 @@ public class ControlFlowObfuscator : IObfuscator
             ],
             _ =>
             [
-                Instruction.Create(OpCodes.Call, getMaxGeneration),
+                Instruction.Create(OpCodes.Call, refs.MaxGeneration),
                 Instruction.Create(OpCodes.Ldc_I4_0),
                 Instruction.Create(OpCodes.Clt),
                 Instruction.Create(OpCodes.Brfalse, target)
@@ -511,5 +511,37 @@ public class ControlFlowObfuscator : IObfuscator
         var inserted = predicate.Concat(dead).ToArray();
         for (var i = inserted.Length - 1; i >= 0; i--)
             instructions.Insert(position, inserted[i]);
+    }
+
+    private sealed class PredicateRefs(ModuleDef module)
+    {
+        private ITypeDefOrRef? _env;
+        private ITypeDefOrRef? _gc;
+        private MemberRefUser? _tickCount;
+        private MemberRefUser? _processorCount;
+        private MemberRefUser? _threadId;
+        private MemberRefUser? _tickCount64;
+        private MemberRefUser? _maxGeneration;
+
+        public bool HasTickCount64 { get; } = FrameworkReferences.SupportsTickCount64(module);
+
+        private ITypeDefOrRef Env => _env ??= FrameworkReferences.Type(module, "System", "Environment");
+
+        public MemberRefUser TickCount => _tickCount ??= CreateInt32Getter("get_TickCount", Env);
+        public MemberRefUser ProcessorCount => _processorCount ??= CreateInt32Getter("get_ProcessorCount", Env);
+        public MemberRefUser ThreadId => _threadId ??= CreateInt32Getter("get_CurrentManagedThreadId", Env);
+
+        public MemberRefUser TickCount64 => _tickCount64 ??= new MemberRefUser(
+            module,
+            "get_TickCount64",
+            MethodSig.CreateStatic(module.CorLibTypes.Int64),
+            Env);
+
+        public MemberRefUser MaxGeneration => _maxGeneration ??= CreateInt32Getter(
+            "get_MaxGeneration",
+            _gc ??= FrameworkReferences.Type(module, "System", "GC"));
+
+        private MemberRefUser CreateInt32Getter(string name, ITypeDefOrRef declaringType) =>
+            new(module, name, MethodSig.CreateStatic(module.CorLibTypes.Int32), declaringType);
     }
 }

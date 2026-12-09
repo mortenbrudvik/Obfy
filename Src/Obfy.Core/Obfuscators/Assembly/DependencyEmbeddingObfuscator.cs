@@ -63,7 +63,9 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                 return Task.FromResult(ObfuscationResult.Successful(stats));
             }
 
-            var selfName = Path.GetFileNameWithoutExtension(inputPath);
+            var selfName = string.IsNullOrWhiteSpace(module.Assembly?.Name?.String)
+                ? Path.GetFileNameWithoutExtension(inputPath)
+                : module.Assembly.Name.String;
             var searchDirs = BuildSearchDirectories(inputDir, context.DependencySearchDirectories);
             var embedded = 0;
 
@@ -72,6 +74,9 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                 cancellationToken.ThrowIfCancellationRequested();
                 var simple = asmRef.Name.String;
                 if (string.Equals(simple, selfName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (IsFrameworkAssembly(simple))
                     continue;
 
                 // The name comes from the (untrusted) input assembly: only a plain file name that resolves
@@ -90,11 +95,8 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                 var path = FindSiblingInDirectories(searchDirs, simple, fileName);
                 if (path is null)
                 {
-                    if (!IsFrameworkAssembly(simple))
-                    {
-                        context.Warnings.Add(
-                            $"Dependency embedding: referenced assembly '{fileName}' was not found next to the input and was not packed.");
-                    }
+                    context.Warnings.Add(
+                        $"Dependency embedding: referenced assembly '{fileName}' was not found next to the input and was not packed.");
                     continue;
                 }
 
@@ -251,8 +253,14 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         var resolve = CreateResolveMethod(module);
         typeDef.Methods.Add(resolve);
 
-        var cctor = ObfuscatorHelpers.FindOrCreateModuleInitializer(module, requireBody: true);
+        var register = CreateRegisterMethod(module, resolve);
+        typeDef.Methods.Add(register);
 
+        RuntimeInjection.AppendHelperModuleInitializerCall(context, module, register);
+    }
+
+    private static MethodDef CreateRegisterMethod(ModuleDef module, MethodDef resolve)
+    {
         var domain = FrameworkReferences.Type(module, "System", "AppDomain");
         var handler = FrameworkReferences.Type(module, "System", "ResolveEventHandler");
         var getDomain = new MemberRefUser(module, "get_CurrentDomain",
@@ -263,14 +271,20 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         var addResolve = new MemberRefUser(module, "add_AssemblyResolve",
             MethodSig.CreateInstance(module.CorLibTypes.Void, new ClassSig(handler)), domain);
 
-        var body = cctor.Body!;
-        var i = 0;
-        body.Instructions.Insert(i++, Instruction.Create(OpCodes.Call, getDomain));
-        body.Instructions.Insert(i++, Instruction.Create(OpCodes.Ldnull));
-        body.Instructions.Insert(i++, Instruction.Create(OpCodes.Ldftn, resolve));
-        body.Instructions.Insert(i++, Instruction.Create(OpCodes.Newobj, handlerCtor));
-        body.Instructions.Insert(i, Instruction.Create(OpCodes.Callvirt, addResolve));
+        var method = new MethodDefUser(
+            "Register",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Assembly | MethodAttributes.Static);
+        var body = new CilBody();
+        method.Body = body;
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getDomain));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldftn, resolve));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, handlerCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, addResolve));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.UpdateInstructionOffsets();
+        return method;
     }
 
     private static MethodDef CreateResolveMethod(ModuleDef module)
@@ -279,6 +293,8 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         var assemblyNameType = FrameworkReferences.Type(module, "System.Reflection", "AssemblyName");
         var streamType = FrameworkReferences.Type(module, "System.IO", "Stream");
         var argsType = FrameworkReferences.Type(module, "System", "ResolveEventArgs");
+        var exceptionType = FrameworkReferences.Type(module, "System", "Exception");
+        var stringType = FrameworkReferences.Type(module, "System", "String");
 
         var method = new MethodDefUser(
             "Resolve",
@@ -295,11 +311,13 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         var bufLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
         var offsetLocal = new Local(module.CorLibTypes.Int32);
         var nLocal = new Local(module.CorLibTypes.Int32);
+        var resultLocal = new Local(new ClassSig(assemblyType));
         body.Variables.Add(nameLocal);
         body.Variables.Add(streamLocal);
         body.Variables.Add(bufLocal);
         body.Variables.Add(offsetLocal);
         body.Variables.Add(nLocal);
+        body.Variables.Add(resultLocal);
 
         var getArgsName = new MemberRefUser(module, "get_Name",
             MethodSig.CreateInstance(module.CorLibTypes.String), argsType);
@@ -307,13 +325,15 @@ public class DependencyEmbeddingObfuscator : IObfuscator
             MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), assemblyNameType);
         var getAsmName = new MemberRefUser(module, "get_Name",
             MethodSig.CreateInstance(module.CorLibTypes.String), assemblyNameType);
+        var isNullOrEmpty = new MemberRefUser(module, "IsNullOrEmpty",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String), stringType);
         var getExecuting = new MemberRefUser(module, "GetExecutingAssembly",
             MethodSig.CreateStatic(new ClassSig(assemblyType)), assemblyType);
         var getStream = new MemberRefUser(module, "GetManifestResourceStream",
             MethodSig.CreateInstance(new ClassSig(streamType), module.CorLibTypes.String), assemblyType);
         var concat3 = new MemberRefUser(module, "Concat",
             MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.String, module.CorLibTypes.String, module.CorLibTypes.String),
-            module.CorLibTypes.String.TypeDefOrRef);
+            stringType);
         var getLength = new MemberRefUser(module, "get_Length",
             MethodSig.CreateInstance(module.CorLibTypes.Int64), streamType);
         var read = new MemberRefUser(module, "Read",
@@ -325,32 +345,57 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         var dispose = new MemberRefUser(module, "Dispose",
             MethodSig.CreateInstance(module.CorLibTypes.Void), streamType);
 
+        var tryNameStart = Instruction.Create(OpCodes.Ldarg_1);
+        var nameCatchStart = Instruction.Create(OpCodes.Pop);
+        var afterNameTry = Instruction.Create(OpCodes.Ldloc, nameLocal);
+        var tryStreamStart = Instruction.Create(OpCodes.Ldloc, streamLocal);
+        var readLoop = Instruction.Create(OpCodes.Ldloc, offsetLocal);
+        var doneRead = Instruction.Create(OpCodes.Ldloc, offsetLocal);
+        var afterStreamTry = Instruction.Create(OpCodes.Ldloc, resultLocal);
+        var leaveStreamTry = Instruction.Create(OpCodes.Leave, afterStreamTry);
+        var finallyStart = Instruction.Create(OpCodes.Ldloc, streamLocal);
+        var endFinally = Instruction.Create(OpCodes.Endfinally);
         var retNull = Instruction.Create(OpCodes.Ldnull);
-        var haveStream = Instruction.Create(OpCodes.Stloc, streamLocal);
-        var readLoop = Instruction.Create(OpCodes.Nop);
-        var doneRead = Instruction.Create(OpCodes.Nop);
-        var fail = Instruction.Create(OpCodes.Ldnull);
 
+        // if (args == null) return null;
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, tryNameStart));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        // try { nameLocal = new AssemblyName(args.Name).Name; } catch (Exception) { return null; }
+        body.Instructions.Add(tryNameStart);
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getArgsName));
         body.Instructions.Add(Instruction.Create(OpCodes.Newobj, asmNameCtor));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getAsmName));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, nameLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterNameTry));
 
+        body.Instructions.Add(nameCatchStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, retNull));
+
+        // if (string.IsNullOrEmpty(nameLocal)) return null;
+        body.Instructions.Add(afterNameTry);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, isNullOrEmpty));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, retNull));
+
+        // streamLocal = Assembly.GetExecutingAssembly().GetManifestResourceStream(ResourcePrefix + nameLocal + ".dll");
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getExecuting));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, ResourcePrefix));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, ".dll"));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, concat3));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getStream));
-        body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveStream));
-        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
-        body.Instructions.Add(retNull);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-
-        body.Instructions.Add(haveStream);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, streamLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, streamLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retNull));
+
+        // resultLocal = null; try { ... read stream ... resultLocal = Assembly.Load(bufLocal); }
+        // finally { streamLocal?.Dispose(); }
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+
+        body.Instructions.Add(tryStreamStart);
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getLength));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_Ovf_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
@@ -359,7 +404,6 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, offsetLocal));
 
         body.Instructions.Add(readLoop);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
@@ -383,19 +427,42 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Br, readLoop));
 
         body.Instructions.Add(doneRead);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, streamLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, dispose));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, fail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, leaveStreamTry));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, load));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+        body.Instructions.Add(leaveStreamTry);
+
+        body.Instructions.Add(finallyStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, endFinally));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, streamLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, dispose));
+        body.Instructions.Add(endFinally);
+
+        body.Instructions.Add(afterStreamTry);
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
-        body.Instructions.Add(fail);
+        body.Instructions.Add(retNull);
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = tryNameStart,
+            TryEnd = nameCatchStart,
+            HandlerStart = nameCatchStart,
+            HandlerEnd = afterNameTry,
+            CatchType = exceptionType
+        });
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = tryStreamStart,
+            TryEnd = finallyStart,
+            HandlerStart = finallyStart,
+            HandlerEnd = afterStreamTry
+        });
 
         body.KeepOldMaxStack = true;
         body.MaxStack = 8;

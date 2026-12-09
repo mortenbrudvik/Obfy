@@ -72,7 +72,39 @@ public static class RuntimeInjection
         Register(context, type, options);
     }
 
-    public static void PrependModuleInitializerCall(ModuleDef module, MethodDef method)
+    public static void EnsureModuleInitializerMaxStack(CilBody body, ushort minStack = 8)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        if (body.KeepOldMaxStack && body.MaxStack < minStack)
+            body.MaxStack = minStack;
+    }
+
+    public static void PrependModuleInitializerCall(ModuleDef module, MethodDef method) =>
+        InsertModuleInitializerCall(module, method, _ => 0);
+
+    public static void AppendHelperModuleInitializerCall(PipelineContext context, ModuleDef module, MethodDef method)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        InsertModuleInitializerCall(module, method, instructions =>
+        {
+            var insertIndex = 0;
+            while (insertIndex < instructions.Count &&
+                   instructions[insertIndex].OpCode.Code == Code.Call &&
+                   instructions[insertIndex].Operand is IMethod called &&
+                   called.DeclaringType is TypeDef declaringType &&
+                   IsInjectedHelper(context, declaringType))
+            {
+                insertIndex++;
+            }
+
+            return insertIndex;
+        });
+    }
+
+    private static void InsertModuleInitializerCall(
+        ModuleDef module,
+        MethodDef method,
+        Func<IList<Instruction>, int> getInsertIndex)
     {
         ArgumentNullException.ThrowIfNull(module);
         ArgumentNullException.ThrowIfNull(method);
@@ -83,8 +115,11 @@ public static class RuntimeInjection
                 "Cannot inject runtime helper: module initializer has no IL body (native or abstract .cctor).");
         }
 
-        initializer.Body.Instructions.Insert(0, Instruction.Create(OpCodes.Call, method));
-        initializer.Body.UpdateInstructionOffsets();
+        var body = initializer.Body;
+        var index = getInsertIndex(body.Instructions);
+        body.Instructions.Insert(index, Instruction.Create(OpCodes.Call, method));
+        EnsureModuleInitializerMaxStack(body);
+        body.UpdateInstructionOffsets();
     }
 
     public static bool ShouldFlattenControlFlow(PipelineContext context, TypeDef type)

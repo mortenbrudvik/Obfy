@@ -101,7 +101,7 @@ public class MethodEncryptionObfuscator : IObfuscator
             var decrypt = decryptor.FindMethod("DecryptBodies")
                 ?? throw new InvalidOperationException("Method-encryption decryptor was not injected.");
 
-            RuntimeInjection.PrependModuleInitializerCall(module, decrypt);
+            RuntimeInjection.AppendHelperModuleInitializerCall(context, module, decrypt);
 
             var entries = new EncryptedMethodBody[targets.Count];
             for (var i = 0; i < targets.Count; i++)

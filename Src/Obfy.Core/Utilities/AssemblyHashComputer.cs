@@ -13,41 +13,69 @@ public static class AssemblyHashComputer
 {
     /// <summary>
     /// 16-byte marker that precedes the hash slot in the PE image.
-    /// Non-ASCII so it is not a searchable "OBFY" fingerprint.
+    /// Built at runtime from XOR-encoded bytes so Obfy.Core.dll itself does not
+    /// contain the literal 16-byte marker sequence, and non-ASCII so it is not
+    /// a searchable "OBFY" fingerprint.
     /// </summary>
-    public static readonly byte[] Magic =
-    [
-        0xA7, 0x3C, 0x91, 0xD4, 0x5E, 0xB2, 0x88, 0xE2,
-        0x9C, 0xA8, 0x01, 0xF3, 0x6D, 0x4A, 0xC1, 0x7B
-    ];
+    public static readonly byte[] Magic = BuildMagic();
 
     public const int HashSize = 32;
     public const int BlobSize = 16 + HashSize;
 
+    private static byte[] BuildMagic()
+    {
+        const byte mask = 0x5A;
+        ReadOnlySpan<byte> encoded =
+        [
+            unchecked((byte)(0xA7 ^ (byte)(mask + 0 * 17))),
+            unchecked((byte)(0x3C ^ (byte)(mask + 1 * 17))),
+            unchecked((byte)(0x91 ^ (byte)(mask + 2 * 17))),
+            unchecked((byte)(0xD4 ^ (byte)(mask + 3 * 17))),
+            unchecked((byte)(0x5E ^ (byte)(mask + 4 * 17))),
+            unchecked((byte)(0xB2 ^ (byte)(mask + 5 * 17))),
+            unchecked((byte)(0x88 ^ (byte)(mask + 6 * 17))),
+            unchecked((byte)(0xE2 ^ (byte)(mask + 7 * 17))),
+            unchecked((byte)(0x9C ^ (byte)(mask + 8 * 17))),
+            unchecked((byte)(0xA8 ^ (byte)(mask + 9 * 17))),
+            unchecked((byte)(0x01 ^ (byte)(mask + 10 * 17))),
+            unchecked((byte)(0xF3 ^ (byte)(mask + 11 * 17))),
+            unchecked((byte)(0x6D ^ (byte)(mask + 12 * 17))),
+            unchecked((byte)(0x4A ^ (byte)(mask + 13 * 17))),
+            unchecked((byte)(0xC1 ^ (byte)(mask + 14 * 17))),
+            unchecked((byte)(0x7B ^ (byte)(mask + 15 * 17)))
+        ];
+
+        var magic = new byte[encoded.Length];
+        for (var i = 0; i < encoded.Length; i++)
+            magic[i] = (byte)(encoded[i] ^ (byte)(mask + i * 17));
+        return magic;
+    }
+
     /// <summary>
-    /// Finds the magic marker and returns the file offset of the 32-byte hash slot.
+    /// Finds the unique magic marker and returns the file offset of the 32-byte hash slot.
+    /// Throws <see cref="InvalidOperationException"/> if the marker occurs more than once.
     /// </summary>
     public static int FindHashOffset(byte[] fileBytes)
     {
+        ArgumentNullException.ThrowIfNull(fileBytes);
         var magic = Magic;
         var max = fileBytes.Length - BlobSize;
+        var foundOffset = -1;
         for (var i = 0; i <= max; i++)
         {
-            var match = true;
-            for (var j = 0; j < magic.Length; j++)
+            if (!fileBytes.AsSpan(i, magic.Length).SequenceEqual(magic))
+                continue;
+
+            if (foundOffset >= 0)
             {
-                if (fileBytes[i + j] != magic[j])
-                {
-                    match = false;
-                    break;
-                }
+                throw new InvalidOperationException(
+                    "Anti-tamper magic marker appeared more than once; cannot locate integrity hash unambiguously.");
             }
 
-            if (match)
-                return i + magic.Length;
+            foundOffset = i + magic.Length;
         }
 
-        return -1;
+        return foundOffset;
     }
 
     /// <summary>

@@ -3688,12 +3688,14 @@ public class AssemblyObfuscatorTests
     {
         var module = CreateTestModule();
         var type = CreateTestType(module, "Calc");
-        var getLength = new MemberRefUser(module, "get_Length",
-            MethodSig.CreateInstance(module.CorLibTypes.Int32), module.CorLibTypes.String.TypeDefOrRef);
+        var isNullOrEmpty = new MemberRefUser(module, "IsNullOrEmpty",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String),
+            module.CorLibTypes.String.TypeDefOrRef);
         var caller = CreateTestMethod(type, "Run");
+        caller.MethodSig.RetType = module.CorLibTypes.Boolean;
         caller.Body.Instructions.Clear();
         caller.Body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "ab"));
-        caller.Body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getLength));
+        caller.Body.Instructions.Add(Instruction.Create(OpCodes.Call, isNullOrEmpty));
         caller.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         var obfuscator = new ReferenceProxyObfuscator(new Mock<ILogger<ReferenceProxyObfuscator>>().Object);
@@ -3707,7 +3709,7 @@ public class AssemblyObfuscatorTests
         called.DeclaringType.Name.String.ShouldBe("<RefProxy>");
         var proxy = called.ResolveMethodDef();
         proxy!.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Calli);
-        proxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldvirtftn);
+        proxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldftn);
     }
 
     [Fact]

@@ -120,14 +120,22 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
     /// <summary>
     /// Whether the module already holds the loader this pass injects: a static
-    /// <c>Stream (Assembly, string)</c> method that calls <c>GetManifestResourceStream</c> and wraps the
-    /// decrypted bytes with <c>new MemoryStream(byte[])</c>. Matched by shape, not by name, because symbol
+    /// class (<c>IsAbstract &amp;&amp; IsSealed</c>) with static <c>byte[]</c> and <c>string[]</c>
+    /// fields and a static <c>Stream (Assembly, string)</c> method that reads both fields,
+    /// calls <c>GetManifestResourceStream</c>, and wraps the decrypted bytes with
+    /// <c>new MemoryStream(byte[])</c>. Matched by shape, not by name, because symbol
     /// renaming changes the helper type, field and method names of a protected assembly.
     /// </summary>
     internal static bool ContainsObfyResourceLoader(ModuleDef module)
     {
         foreach (var type in module.GetTypes())
         {
+            if (!type.IsAbstract || !type.IsSealed)
+                continue;
+
+            if (!HasStaticArrayField(type, ElementType.U1) || !HasStaticArrayField(type, ElementType.String))
+                continue;
+
             foreach (var method in type.Methods)
             {
                 if (!method.IsStatic || !method.HasBody || !HasLoaderSignature(method.MethodSig))
@@ -135,8 +143,22 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
                 var callsGetStream = false;
                 var wrapsBytes = false;
+                var readsByteArrayField = false;
+                var readsStringArrayField = false;
                 foreach (var instr in method.Body.Instructions)
                 {
+                    if (instr.OpCode == OpCodes.Ldsfld && instr.Operand is IField field &&
+                        ReferenceEquals(field.DeclaringType, type) &&
+                        field.FieldSig?.Type is SZArraySig arraySig)
+                    {
+                        var elemType = arraySig.Next?.ElementType;
+                        if (elemType == ElementType.U1)
+                            readsByteArrayField = true;
+                        else if (elemType == ElementType.String)
+                            readsStringArrayField = true;
+                        continue;
+                    }
+
                     if (instr.Operand is not IMethod called)
                         continue;
 
@@ -155,8 +177,23 @@ public class ResourceEncryptionObfuscator : IObfuscator
                     }
                 }
 
-                if (callsGetStream && wrapsBytes)
+                if (callsGetStream && wrapsBytes && readsByteArrayField && readsStringArrayField)
                     return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasStaticArrayField(TypeDef type, ElementType elementType)
+    {
+        foreach (var field in type.Fields)
+        {
+            if (field.IsStatic &&
+                field.FieldSig?.Type is SZArraySig arraySig &&
+                arraySig.Next?.ElementType == elementType)
+            {
+                return true;
             }
         }
 
@@ -221,7 +258,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
             : DecryptorIl.CreateXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static);
         typeDef.Methods.Add(bytesDecrypt);
 
-        var loadResource = CreateLoadResourceStreamMethod(module, bytesDecrypt, keyField, namesField);
+        var loadResource = CreateLoadResourceStreamMethod(module, typeDef, bytesDecrypt, keyField, namesField);
         typeDef.Methods.Add(loadResource);
         loadResource.Attributes = MethodAttributes.Assembly | MethodAttributes.Static;
 
@@ -274,6 +311,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
     /// </summary>
     private static MethodDef CreateLoadResourceStreamMethod(
         ModuleDef module,
+        TypeDef decryptorType,
         MethodDef bytesDecrypt,
         FieldDef keyField,
         FieldDef namesField)
@@ -281,6 +319,8 @@ public class ResourceEncryptionObfuscator : IObfuscator
         var streamType = FrameworkReferences.Type(module, "System.IO", "Stream");
         var memoryStreamType = FrameworkReferences.Type(module, "System.IO", "MemoryStream");
         var assemblyType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
+        var typeType = FrameworkReferences.Type(module, "System", "Type");
+        var runtimeTypeHandleType = FrameworkReferences.Type(module, "System", "RuntimeTypeHandle");
         var stringType = module.CorLibTypes.String.ToTypeDefOrRef();
 
         var method = new MethodDefUser(
@@ -302,6 +342,10 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
         var getStream = new MemberRefUser(module, "GetManifestResourceStream",
             MethodSig.CreateInstance(new ClassSig(streamType), module.CorLibTypes.String), assemblyType);
+        var getTypeFromHandle = new MemberRefUser(module, "GetTypeFromHandle",
+            MethodSig.CreateStatic(new ClassSig(typeType), new ValueTypeSig(runtimeTypeHandleType)), typeType);
+        var getTypeAssembly = new MemberRefUser(module, "get_Assembly",
+            MethodSig.CreateInstance(new ClassSig(assemblyType)), typeType);
         var stringEquality = new MemberRefUser(module, "op_Equality",
             MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String, module.CorLibTypes.String),
             stringType);
@@ -317,6 +361,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
         var msEmptyCtor = new MemberRefUser(module, ".ctor",
             MethodSig.CreateInstance(module.CorLibTypes.Void), memoryStreamType);
 
+        var checkEncryptedNames = Instruction.Create(OpCodes.Ldc_I4_0);
         var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
         var loopBody = Instruction.Create(OpCodes.Ldsfld, namesField);
         var encrypted = Instruction.Create(OpCodes.Ldloc, streamLocal);
@@ -328,8 +373,17 @@ public class ResourceEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getStream));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, streamLocal));
 
+        // Only decrypt resources belonging to this assembly; foreign assembly streams pass through untouched.
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, decryptorType));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getTypeFromHandle));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getTypeAssembly));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, checkEncryptedNames));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, streamLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
         // for (i = 0; i < _n.Length; i++) if (_n[i] == name) goto encrypted;
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(checkEncryptedNames); // ldc.i4.0
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
 
@@ -430,36 +484,42 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
         var getNamespace = new MemberRefUser(module, "get_Namespace",
             MethodSig.CreateInstance(module.CorLibTypes.String), typeType);
+        var isNullOrEmpty = new MemberRefUser(module, "IsNullOrEmpty",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String), stringType);
         var concat = new MemberRefUser(module, "Concat",
             MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.String, module.CorLibTypes.String, module.CorLibTypes.String),
             stringType);
 
-        var typeNull = Instruction.Create(OpCodes.Ldarg_0);
-        var nsNull = Instruction.Create(OpCodes.Nop);
-        var resolved = Instruction.Create(OpCodes.Ldarg_0);
+        var returnNameOnly = Instruction.Create(OpCodes.Ldarg_0);
+        var checkNamespace = Instruction.Create(OpCodes.Ldarg_1);
+        var concatNames = Instruction.Create(OpCodes.Ldarg_0);
 
         // if (type == null) return Load(asm, name);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, nsNull));
-        body.Instructions.Add(typeNull);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, checkNamespace));
+        body.Instructions.Add(returnNameOnly);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, loadResource));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
-        // ns = type.Namespace; if (ns == null) return Load(asm, name);
-        body.Instructions.Add(nsNull);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        // ns = type.Namespace; if (string.IsNullOrEmpty(ns)) return Load(asm, name);
+        body.Instructions.Add(checkNamespace);
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getNamespace));
-        body.Instructions.Add(Instruction.Create(OpCodes.Dup));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, nameLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, resolved));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, isNullOrEmpty));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, returnNameOnly));
+
+        // if (name == null) return Load(asm, ns);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, concatNames));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, loadResource));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         // return Load(asm, ns + "." + name);
-        body.Instructions.Add(resolved);
+        body.Instructions.Add(concatNames);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "."));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
@@ -515,8 +575,9 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
                 var instructions = method.Body.Instructions;
                 var modified = false;
-                foreach (var instr in instructions)
+                for (var i = 0; i < instructions.Count; i++)
                 {
+                    var instr = instructions[i];
                     if (instr.OpCode != OpCodes.Call && instr.OpCode != OpCodes.Callvirt)
                         continue;
 
@@ -532,8 +593,19 @@ public class ResourceEncryptionObfuscator : IObfuscator
                     if (!isAssembly && !isModule)
                         continue;
 
+                    var isPrefixedNonTail = false;
+                    if (i > 0 && ObfuscatorHelpers.IsPrefix(instructions[i - 1]))
+                    {
+                        var isValidTail = instructions[i - 1].OpCode == OpCodes.Tailcall &&
+                            !(i > 1 && ObfuscatorHelpers.IsPrefix(instructions[i - 2])) &&
+                            i + 1 < instructions.Count &&
+                            instructions[i + 1].OpCode == OpCodes.Ret;
+                        if (!isValidTail)
+                            isPrefixedNonTail = true;
+                    }
+
                     var sig = called.MethodSig;
-                    if (sig is { HasThis: true })
+                    if (!isPrefixedNonTail && sig is { HasThis: true })
                     {
                         if (isAssembly &&
                             sig.Params.Count == 1 &&

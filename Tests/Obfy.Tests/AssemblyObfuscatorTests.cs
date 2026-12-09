@@ -1065,23 +1065,30 @@ public class AssemblyObfuscatorTests
 
         (await obfuscator.ObfuscateAsync(context)).Success.ShouldBeTrue();
 
-        method.Body.Instructions.Any(i => i.OpCode == OpCodes.Switch).ShouldBeFalse();
-        method.Body.Instructions.Any(i => i.OpCode == OpCodes.Beq).ShouldBeTrue();
+        method.Body.Instructions.Any(i => i.OpCode == OpCodes.Switch).ShouldBeTrue();
+        method.Body.Instructions.Any(i => i.OpCode == OpCodes.Beq).ShouldBeFalse();
 
         var stateVar = method.Body.Variables.Last();
-        var states = new List<int>();
         var instructions = method.Body.Instructions;
-        for (var i = 0; i < instructions.Count - 1; i++)
+        var initialState = TryReadLdcI4(instructions[0]);
+        initialState.ShouldNotBeNull();
+        instructions[1].OpCode.ShouldBe(OpCodes.Stloc);
+        Equals(instructions[1].Operand, stateVar).ShouldBeTrue();
+
+        var xorDeltas = new List<int>();
+        for (var i = 2; i < instructions.Count - 2; i++)
         {
-            if (instructions[i + 1].OpCode != OpCodes.Stloc || !Equals(instructions[i + 1].Operand, stateVar))
-                continue;
-            var value = TryReadLdcI4(instructions[i]);
-            value.ShouldNotBeNull();
-            states.Add(value!.Value);
+            if (instructions[i].OpCode == OpCodes.Ldloc && Equals(instructions[i].Operand, stateVar) &&
+                TryReadLdcI4(instructions[i + 1]) is { } delta &&
+                instructions[i + 2].OpCode == OpCodes.Xor &&
+                instructions[i + 3].OpCode == OpCodes.Stloc && Equals(instructions[i + 3].Operand, stateVar))
+            {
+                xorDeltas.Add(delta);
+            }
         }
 
-        states.Count.ShouldBeGreaterThan(1);
-        states.SequenceEqual(Enumerable.Range(0, states.Count)).ShouldBeFalse();
+        xorDeltas.Count.ShouldBeGreaterThan(0);
+        xorDeltas.Distinct().Count().ShouldBeGreaterThan(1);
     }
 
     [Fact]
@@ -2662,7 +2669,8 @@ public class AssemblyObfuscatorTests
         var result = await obfuscator.ObfuscateAsync(context);
         result.Success.ShouldBeTrue();
         result.Statistics.ConstantsEncrypted.ShouldBeGreaterThan(0);
-        tryStart.OpCode.ShouldNotBe(OpCodes.Ldc_I4);
+        tryStart.GetLdcI4Value().ShouldNotBe(123456);
+        handled.Body.Instructions[1].OpCode.ShouldBe(OpCodes.Call);
         handled.Body.HasExceptionHandlers.ShouldBeTrue();
     }
 
@@ -3706,10 +3714,12 @@ public class AssemblyObfuscatorTests
         (await obfuscator.ObfuscateAsync(context)).Success.ShouldBeTrue();
 
         var called = (IMethod)caller.Body.Instructions[1].Operand;
-        called.DeclaringType.Name.String.ShouldBe("<RefProxy>");
+        called.DeclaringType.Name.String.ShouldStartWith("<RefProxy");
         var proxy = called.ResolveMethodDef();
+        proxy.ShouldNotBeNull();
         proxy!.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Calli);
         proxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldftn);
+        proxy.DeclaringType!.FindStaticConstructor().ShouldBeNull();
     }
 
     [Fact]
@@ -3933,7 +3943,15 @@ public class AssemblyObfuscatorTests
         var neutralize = dump.FindMethod("NeutralizeDumpers")!;
         neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "dbghelp.dll").ShouldBeTrue();
         neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "MiniDumpWriteDump").ShouldBeTrue();
-        neutralize.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 0xC3).ShouldBeTrue();
+        neutralize.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 0x00C3C031).ShouldBeTrue();
+        neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_I8 && i.Operand is long v && v == 0x001CC2C031L).ShouldBeTrue();
+        neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_I8 && i.Operand is long v && v == unchecked((long)0xD65F03C052800000UL)).ShouldBeTrue();
+        neutralize.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "WriteInt32").ShouldBeTrue();
+        neutralize.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "WriteInt64").ShouldBeTrue();
+        neutralize.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "FlushInstructionCache").ShouldBeTrue();
         neutralize.Body.Instructions.Any(i =>
             i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "VirtualProtect").ShouldBeTrue();
         neutralize.Body.Instructions.Any(i =>
@@ -3946,6 +3964,8 @@ public class AssemblyObfuscatorTests
             i.IsLdcI4() && i.GetLdcI4Value() == (int)Architecture.X86).ShouldBeTrue();
         neutralize.Body.Instructions.Any(i =>
             i.IsLdcI4() && i.GetLdcI4Value() == (int)Architecture.X64).ShouldBeTrue();
+        neutralize.Body.Instructions.Any(i =>
+            i.IsLdcI4() && i.GetLdcI4Value() == (int)Architecture.Arm64).ShouldBeTrue();
         neutralize.Body.Instructions.Any(i =>
             i.OpCode == OpCodes.Brfalse && i.Operand is Instruction).ShouldBeTrue();
 
@@ -3965,8 +3985,7 @@ public class AssemblyObfuscatorTests
         wipe.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 112).ShouldBeTrue();
         context.Warnings.ShouldContain(w => w.Contains("Windows-only", StringComparison.OrdinalIgnoreCase));
         context.Warnings.ShouldContain(w =>
-            w.Contains("X86/X64", StringComparison.OrdinalIgnoreCase) &&
-            w.Contains("ARM64 is skipped", StringComparison.Ordinal));
+            w.Contains("X86/X64/ARM64", StringComparison.OrdinalIgnoreCase));
         context.Warnings.ShouldNotContain(w =>
             w.Contains("ARM64 is not patched", StringComparison.Ordinal));
     }
@@ -4153,7 +4172,7 @@ public class AssemblyObfuscatorTests
         var anti = module.Types.First(t => t.Name == "<AntiDebug>");
         anti.FindMethod("Check").ShouldNotBeNull();
         anti.FindMethod("IsDebuggerPresent").ShouldNotBeNull();
-        context.Warnings.ShouldContain(w => w.Contains("Windows-only", StringComparison.OrdinalIgnoreCase));
+        context.Warnings.ShouldContain(w => w.Contains("PlatformID.Win32NT", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

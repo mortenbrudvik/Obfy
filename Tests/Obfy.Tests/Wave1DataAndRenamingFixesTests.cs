@@ -459,14 +459,20 @@ public class Wave1DataAndRenamingFixesTests : IDisposable
             var regRes = module.Resources.OfType<EmbeddedResource>().Single(r => r.Name == "StrDedup.Strings.resources");
             regRes.CreateReader().ToArray().ShouldNotBe(regularResourcesBytes);
 
-            // Deduplication: only 1 encrypted entry in <StringDecryptor> RVA table!
+            // Deduplication: only 1 encrypted entry in <StringDecryptor> RVA table (with masked framing)!
             var decryptor = module.Types.Single(t => t.Name == "<StringDecryptor>");
             var rvaField = decryptor.Fields.Single(f => f.HasFieldRVA);
-            var packedCount = BitConverter.ToInt32(rvaField.InitialValue, 0);
-            packedCount.ShouldBe(1);
+            var cctor = decryptor.FindStaticConstructor()!;
+            var cctorIns = cctor.Body.Instructions;
+            var initIdx = cctorIns.ToList().FindIndex(i =>
+                i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "InitializeArray");
+            var xorIdx = cctorIns.ToList().FindIndex(initIdx + 1, i => i.OpCode == OpCodes.Xor);
+            var frameMask = cctorIns[xorIdx - 1].GetLdcI4Value();
+            var rawCount = BitConverter.ToInt32(rvaField.InitialValue, 0);
+            rawCount.ShouldNotBe(1);
+            (rawCount ^ frameMask).ShouldBe(1);
 
             // Cache field _c is pre-initialized in .cctor (no race on _c initialization).
-            var cctor = decryptor.FindStaticConstructor()!;
             cctor.Body.Instructions.ShouldContain(i =>
                 i.OpCode == OpCodes.Stsfld && i.Operand is IField && ((IField)i.Operand).Name == "_c");
 

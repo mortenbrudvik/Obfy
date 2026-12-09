@@ -67,14 +67,23 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                 ? Path.GetFileNameWithoutExtension(inputPath)
                 : module.Assembly.Name.String;
             var searchDirs = BuildSearchDirectories(inputDir, context.DependencySearchDirectories);
+            var key = EncryptionHelper.GenerateKey(EncryptionAlgorithm.Xor);
             var embedded = 0;
 
-            foreach (var asmRef in module.GetAssemblyRefs())
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(selfName))
+                visited.Add(selfName);
+            var inputFileStem = Path.GetFileNameWithoutExtension(inputPath);
+            if (!string.IsNullOrWhiteSpace(inputFileStem))
+                visited.Add(inputFileStem);
+
+            var queue = new Queue<string>();
+            EnqueueAssemblyRefs(module, visited, queue);
+
+            while (queue.Count > 0)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var simple = asmRef.Name.String;
-                if (string.Equals(simple, selfName, StringComparison.OrdinalIgnoreCase))
-                    continue;
+                var simple = queue.Dequeue();
 
                 if (IsFrameworkAssembly(simple))
                     continue;
@@ -108,13 +117,17 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                     continue;
                 }
 
-                module.Resources.Add(new EmbeddedResource(resourceName, File.ReadAllBytes(path)));
+                var rawBytes = File.ReadAllBytes(path);
+                EnqueueTransitiveRefs(rawBytes, visited, queue);
+
+                var encryptedBytes = EncryptionHelper.EncryptBytesSaltedXor(rawBytes, key);
+                module.Resources.Add(new EmbeddedResource(resourceName, encryptedBytes));
                 embedded++;
                 stats.AssembliesEmbedded++;
             }
 
             if (embedded > 0)
-                InjectResolver(module, context);
+                InjectResolver(module, context, key);
             else
             {
                 const string unused =
@@ -239,7 +252,30 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         simpleName.StartsWith("Microsoft.", StringComparison.OrdinalIgnoreCase) ||
         simpleName.StartsWith("Windows.", StringComparison.OrdinalIgnoreCase);
 
-    private static void InjectResolver(ModuleDef module, PipelineContext context)
+    private static void EnqueueAssemblyRefs(ModuleDef sourceModule, HashSet<string> visited, Queue<string> queue)
+    {
+        foreach (var asmRef in sourceModule.GetAssemblyRefs())
+        {
+            var simple = asmRef.Name?.String;
+            if (!string.IsNullOrEmpty(simple) && visited.Add(simple))
+                queue.Enqueue(simple);
+        }
+    }
+
+    private static void EnqueueTransitiveRefs(byte[] assemblyBytes, HashSet<string> visited, Queue<string> queue)
+    {
+        try
+        {
+            using var depModule = ModuleDefMD.Load(assemblyBytes);
+            EnqueueAssemblyRefs(depModule, visited, queue);
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or IOException or InvalidDataException)
+        {
+            // Non-PE or synthetic test payloads still embed cleanly without transitive refs.
+        }
+    }
+
+    private static void InjectResolver(ModuleDef module, PipelineContext context, byte[] key)
     {
         var typeDef = new TypeDefUser(
             "Obfy.Runtime",
@@ -250,7 +286,29 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         };
         RuntimeInjection.AddType(context, typeDef);
 
-        var resolve = CreateResolveMethod(module);
+        var keyField = new FieldDefUser(
+            "_k",
+            new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
+            FieldAttributes.Private | FieldAttributes.Static);
+        typeDef.Fields.Add(keyField);
+
+        var cctor = new MethodDefUser(
+            ".cctor",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Private | MethodAttributes.Static |
+            MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
+        var cctorBody = new CilBody { InitLocals = true };
+        cctor.Body = cctorBody;
+        DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, key);
+        cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        cctorBody.UpdateInstructionOffsets();
+        typeDef.Methods.Add(cctor);
+
+        var decryptMethod = DecryptorIl.CreateSaltedXorDecryptBytes(
+            module, "D", MethodAttributes.Private | MethodAttributes.Static);
+        typeDef.Methods.Add(decryptMethod);
+
+        var resolve = CreateResolveMethod(module, keyField, decryptMethod);
         typeDef.Methods.Add(resolve);
 
         var register = CreateRegisterMethod(module, resolve);
@@ -287,7 +345,7 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         return method;
     }
 
-    private static MethodDef CreateResolveMethod(ModuleDef module)
+    private static MethodDef CreateResolveMethod(ModuleDef module, FieldDef keyField, MethodDef decryptMethod)
     {
         var assemblyType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
         var assemblyNameType = FrameworkReferences.Type(module, "System.Reflection", "AssemblyName");
@@ -432,6 +490,8 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, leaveStreamTry));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, decryptMethod));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, load));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
         body.Instructions.Add(leaveStreamTry);

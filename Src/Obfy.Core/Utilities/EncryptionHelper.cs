@@ -4,10 +4,12 @@ using Obfy.Core.Models;
 namespace Obfy.Core.Utilities;
 
 /// <summary>
-/// Provides encryption utilities for string obfuscation.
+/// Provides encryption utilities for string, constant, resource, and dependency obfuscation.
 /// </summary>
 public static class EncryptionHelper
 {
+    private const int SaltedXorSaltLength = 8;
+
     /// <summary>
     /// Encrypts a string using the specified algorithm.
     /// </summary>
@@ -111,11 +113,38 @@ public static class EncryptionHelper
         };
     }
 
-    private static byte[] EncryptXor(string plainText, byte[] key)
+    /// <summary>
+    /// Encrypts a string using repeating XOR over raw UTF-16 code units.
+    /// </summary>
+    public static byte[] EncryptXor(string plainText, byte[] key)
     {
-        var data = EncodeString(plainText);
-        var result = new byte[data.Length];
+        ArgumentNullException.ThrowIfNull(plainText);
+        ValidateKey(key);
 
+        var data = EncodeString(plainText);
+        return EncryptBytesXor(data, key);
+    }
+
+    /// <summary>
+    /// Decrypts a string previously encrypted with <see cref="EncryptXor"/>.
+    /// </summary>
+    public static string DecryptXor(byte[] encryptedData, byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedData);
+        ValidateKey(key);
+
+        return DecodeString(DecryptBytesXor(encryptedData, key));
+    }
+
+    /// <summary>
+    /// Encrypts binary data using repeating XOR.
+    /// </summary>
+    public static byte[] EncryptBytesXor(byte[] data, byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ValidateKey(key);
+
+        var result = new byte[data.Length];
         for (var i = 0; i < data.Length; i++)
         {
             result[i] = (byte)(data[i] ^ key[i % key.Length]);
@@ -124,20 +153,108 @@ public static class EncryptionHelper
         return result;
     }
 
-    private static string DecryptXor(byte[] encryptedData, byte[] key)
+    /// <summary>
+    /// Decrypts binary data previously encrypted with <see cref="EncryptBytesXor"/>.
+    /// </summary>
+    public static byte[] DecryptBytesXor(byte[] encryptedData, byte[] key)
     {
-        var result = new byte[encryptedData.Length];
+        return EncryptBytesXor(encryptedData, key);
+    }
 
-        for (var i = 0; i < encryptedData.Length; i++)
+    /// <summary>
+    /// Encrypts a UTF-16 string with a per-entry 8-byte CSPRNG salt and a non-repeating ARX keystream.
+    /// </summary>
+    public static byte[] EncryptSaltedXor(string plainText, byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(plainText);
+        ValidateKey(key);
+
+        return EncryptBytesSaltedXor(EncodeString(plainText), key);
+    }
+
+    /// <summary>
+    /// Decrypts a UTF-16 string previously encrypted with <see cref="EncryptSaltedXor"/>.
+    /// </summary>
+    public static string DecryptSaltedXor(byte[] encryptedData, byte[] key)
+    {
+        return DecodeString(DecryptBytesSaltedXor(encryptedData, key));
+    }
+
+    /// <summary>
+    /// Encrypts binary data with a prepended 8-byte CSPRNG salt and a non-repeating keyed ARX stream cipher.
+    /// </summary>
+    public static byte[] EncryptBytesSaltedXor(byte[] data, byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        ValidateKey(key);
+
+        var salt = RandomNumberGenerator.GetBytes(SaltedXorSaltLength);
+        var result = new byte[SaltedXorSaltLength + data.Length];
+        Buffer.BlockCopy(salt, 0, result, 0, SaltedXorSaltLength);
+        ApplySaltedXorKeystream(data, 0, data.Length, salt, key, result, SaltedXorSaltLength);
+        return result;
+    }
+
+    /// <summary>
+    /// Decrypts binary data previously encrypted with <see cref="EncryptBytesSaltedXor"/>.
+    /// </summary>
+    public static byte[] DecryptBytesSaltedXor(byte[] encryptedData, byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(encryptedData);
+        ValidateKey(key);
+        if (encryptedData.Length < SaltedXorSaltLength)
+            throw new ArgumentException("Salted XOR payload is shorter than the 8-byte salt.", nameof(encryptedData));
+
+        var payloadLength = encryptedData.Length - SaltedXorSaltLength;
+        var result = new byte[payloadLength];
+        ApplySaltedXorKeystream(encryptedData, SaltedXorSaltLength, payloadLength, encryptedData, key, result, 0);
+        return result;
+    }
+
+    private static void ApplySaltedXorKeystream(
+        byte[] source,
+        int sourceOffset,
+        int length,
+        byte[] saltSource,
+        byte[] key,
+        byte[] destination,
+        int destinationOffset)
+    {
+        unchecked
         {
-            result[i] = (byte)(encryptedData[i] ^ key[i % key.Length]);
-        }
+            var seed0 = (uint)(saltSource[0] | (saltSource[1] << 8) | (saltSource[2] << 16) | (saltSource[3] << 24));
+            var seed1 = (uint)(saltSource[4] | (saltSource[5] << 8) | (saltSource[6] << 16) | (saltSource[7] << 24));
+            var state = seed0 ^ (seed1 * 0x9E3779B9u);
 
-        return DecodeString(result);
+            for (var i = 0; i < length; i++)
+            {
+                var k0 = (uint)key[i % key.Length];
+                var saltByte = (uint)saltSource[i & 7];
+                var k1 = (uint)key[(int)(((uint)i + saltByte) % (uint)key.Length)];
+                state ^= (k0 + (uint)(i * 0x9E3779B9u)) ^ ((k1 << 16) | saltByte);
+                state ^= state >> 16;
+                state *= 0x85EBCA6Bu;
+                state ^= state >> 13;
+                state *= 0xC2B2AE35u;
+                state ^= state >> 16;
+                var ks = (byte)(state ^ (state >> 8));
+                destination[destinationOffset + i] = (byte)(source[sourceOffset + i] ^ ks);
+            }
+        }
+    }
+
+    private static void ValidateKey(byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (key.Length == 0)
+            throw new ArgumentException("Encryption key must not be empty.", nameof(key));
     }
 
     private static byte[] EncryptAes(string plainText, byte[] key)
     {
+        ArgumentNullException.ThrowIfNull(plainText);
+        ValidateKey(key);
+
         using var aes = Aes.Create();
         aes.Key = key;
         aes.GenerateIV();
@@ -156,6 +273,7 @@ public static class EncryptionHelper
 
     private static string DecryptAes(byte[] encryptedData, byte[] key)
     {
+        ValidateKey(key);
         var encrypted = ReadAesPayload(encryptedData);
         using var aes = Aes.Create();
         aes.Key = key;
@@ -167,24 +285,11 @@ public static class EncryptionHelper
         return DecodeString(decrypted);
     }
 
-    private static byte[] EncryptBytesXor(byte[] data, byte[] key)
-    {
-        var result = new byte[data.Length];
-        for (var i = 0; i < data.Length; i++)
-        {
-            result[i] = (byte)(data[i] ^ key[i % key.Length]);
-        }
-        return result;
-    }
-
-    private static byte[] DecryptBytesXor(byte[] encryptedData, byte[] key)
-    {
-        // XOR is symmetric
-        return EncryptBytesXor(encryptedData, key);
-    }
-
     private static byte[] EncryptBytesAes(byte[] data, byte[] key)
     {
+        ArgumentNullException.ThrowIfNull(data);
+        ValidateKey(key);
+
         using var aes = Aes.Create();
         aes.Key = key;
         aes.GenerateIV();
@@ -202,6 +307,7 @@ public static class EncryptionHelper
 
     private static byte[] DecryptBytesAes(byte[] encryptedData, byte[] key)
     {
+        ValidateKey(key);
         var encrypted = ReadAesPayload(encryptedData);
         using var aes = Aes.Create();
         aes.Key = key;

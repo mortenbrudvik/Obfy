@@ -641,8 +641,9 @@ public class VmRuntimeExecuteTests
                 xorKey = VmSeed.CreateXorKey(seed);
                 opMap.SequenceEqual(identity).ShouldBeFalse();
                 xorKey.SequenceEqual(new byte[8]).ShouldBeFalse();
-                VmSeed.Apply(code, opMap, xorKey);
             }
+
+            VmSeed.Apply(code, opMap, xorKey);
 
             var retType = method.MethodSig.RetType.ToTypeDefOrRef();
             var argumentTypes = method.Parameters.Select(p => p.Type.ToTypeDefOrRef()).ToArray();
@@ -746,8 +747,9 @@ public class VmRuntimeExecuteTests
                 xorKey = VmSeed.CreateXorKey(seed);
                 opMap.SequenceEqual(identity).ShouldBeFalse();
                 xorKey.SequenceEqual(new byte[8]).ShouldBeFalse();
-                VmSeed.Apply(code, opMap, xorKey);
             }
+
+            VmSeed.Apply(code, starts, opMap, xorKey);
 
             var argumentCounts = new int[selected.Count];
             var argumentTypes = new List<ITypeDefOrRef>();

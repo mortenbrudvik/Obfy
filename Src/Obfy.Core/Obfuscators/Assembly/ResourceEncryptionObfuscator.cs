@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Microsoft.Extensions.Logging;
@@ -84,8 +87,11 @@ public class ResourceEncryptionObfuscator : IObfuscator
                 // Get original data
                 var data = embeddedResource.CreateReader().ToArray();
 
-                // Encrypt data and replace the resource in place so no plaintext remains in the assembly.
-                var encrypted = EncryptionHelper.EncryptBytes(data, key, settings.Algorithm);
+                // Derive a resource-specific key and encrypt data in place so no plaintext remains.
+                var resourceKey = DeriveResourceKey(key, resourceName);
+                var encrypted = settings.Algorithm == EncryptionAlgorithm.Xor
+                    ? EncryptionHelper.EncryptBytesSaltedXor(data, resourceKey)
+                    : EncryptionHelper.EncryptBytes(data, resourceKey, settings.Algorithm);
 
                 module.Resources[i] = new EmbeddedResource(
                     embeddedResource.Name,
@@ -120,10 +126,10 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
     /// <summary>
     /// Whether the module already holds the loader this pass injects: a static
-    /// class (<c>IsAbstract &amp;&amp; IsSealed</c>) with static <c>byte[]</c> and <c>string[]</c>
-    /// fields and a static <c>Stream (Assembly, string)</c> method that reads both fields,
-    /// calls <c>GetManifestResourceStream</c>, and wraps the decrypted bytes with
-    /// <c>new MemoryStream(byte[])</c>. Matched by shape, not by name, because symbol
+    /// class (<c>IsAbstract &amp;&amp; IsSealed</c>) with static <c>byte[]</c> and <c>long[]</c>
+    /// (or legacy <c>string[]</c>) fields and a static <c>Stream (Assembly, string)</c> method
+    /// that reads both fields, calls <c>GetManifestResourceStream</c>, and wraps the decrypted
+    /// bytes with <c>new MemoryStream(byte[])</c>. Matched by shape, not by name, because symbol
     /// renaming changes the helper type, field and method names of a protected assembly.
     /// </summary>
     internal static bool ContainsObfyResourceLoader(ModuleDef module)
@@ -133,8 +139,11 @@ public class ResourceEncryptionObfuscator : IObfuscator
             if (!type.IsAbstract || !type.IsSealed)
                 continue;
 
-            if (!HasStaticArrayField(type, ElementType.U1) || !HasStaticArrayField(type, ElementType.String))
+            if (!HasStaticArrayField(type, ElementType.U1) ||
+                (!HasStaticArrayField(type, ElementType.I8) && !HasStaticArrayField(type, ElementType.String)))
+            {
                 continue;
+            }
 
             foreach (var method in type.Methods)
             {
@@ -144,7 +153,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
                 var callsGetStream = false;
                 var wrapsBytes = false;
                 var readsByteArrayField = false;
-                var readsStringArrayField = false;
+                var readsNameTableField = false;
                 foreach (var instr in method.Body.Instructions)
                 {
                     if (instr.OpCode == OpCodes.Ldsfld && instr.Operand is IField field &&
@@ -154,8 +163,8 @@ public class ResourceEncryptionObfuscator : IObfuscator
                         var elemType = arraySig.Next?.ElementType;
                         if (elemType == ElementType.U1)
                             readsByteArrayField = true;
-                        else if (elemType == ElementType.String)
-                            readsStringArrayField = true;
+                        else if (elemType is ElementType.I8 or ElementType.String)
+                            readsNameTableField = true;
                         continue;
                     }
 
@@ -177,7 +186,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
                     }
                 }
 
-                if (callsGetStream && wrapsBytes && readsByteArrayField && readsStringArrayField)
+                if (callsGetStream && wrapsBytes && readsByteArrayField && readsNameTableField)
                     return true;
             }
         }
@@ -223,6 +232,56 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
     private static bool MatchesPattern(string name, string pattern) => WildcardMatcher.IsMatch(name, pattern);
 
+    internal static byte[] DeriveResourceKey(byte[] masterKey, string resourceName)
+    {
+        var nameBytes = Encoding.UTF8.GetBytes(resourceName);
+        var combined = new byte[masterKey.Length + nameBytes.Length];
+        Buffer.BlockCopy(masterKey, 0, combined, 0, masterKey.Length);
+        Buffer.BlockCopy(nameBytes, 0, combined, masterKey.Length, nameBytes.Length);
+        using var sha = SHA256.Create();
+        return sha.ComputeHash(combined);
+    }
+
+    internal static long ComputeSaltedNameHash(string name, long salt)
+    {
+        unchecked
+        {
+            var h = 14695981039346656037UL ^ (ulong)salt;
+            for (var i = 0; i < name.Length; i++)
+            {
+                h ^= name[i];
+                h *= 1099511628211UL;
+            }
+
+            h ^= (ulong)name.Length;
+            h ^= h >> 30;
+            h *= 0xBF58476D1CE4E5B9UL;
+            h ^= h >> 27;
+            h *= 0x94D049BB133111EBUL;
+            h ^= h >> 31;
+            return (long)h;
+        }
+    }
+
+    private static (long Salt, long[] Hashes) ComputeDistinctNameHashes(List<string> resourceNames)
+    {
+        var distinctCount = resourceNames.Distinct(StringComparer.Ordinal).Count();
+        while (true)
+        {
+            var salt = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+            var hashes = new long[resourceNames.Count];
+            var unique = new HashSet<long>(distinctCount);
+            for (var i = 0; i < resourceNames.Count; i++)
+            {
+                hashes[i] = ComputeSaltedNameHash(resourceNames[i], salt);
+                unique.Add(hashes[i]);
+            }
+
+            if (unique.Count == distinctCount)
+                return (salt, hashes);
+        }
+    }
+
     private void InjectDecryptorType(
         ModuleDef module,
         byte[] key,
@@ -238,27 +297,36 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
         typeDef.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract;
 
-        // Key field
+        // Master key field
         var keyField = new FieldDefUser(
             "_k",
             new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(keyField);
 
-        // Names of encrypted resources (the loader only decrypts a stream whose name is listed here)
-        var namesField = new FieldDefUser(
-            "_n",
-            new FieldSig(new SZArraySig(module.CorLibTypes.String)),
+        // Salted 64-bit hashes of encrypted resource names (zero plaintext names in .cctor).
+        var hashesField = new FieldDefUser(
+            "_h",
+            new FieldSig(new SZArraySig(module.CorLibTypes.Int64)),
             FieldAttributes.Private | FieldAttributes.Static);
-        typeDef.Fields.Add(namesField);
+        typeDef.Fields.Add(hashesField);
 
-        // Algorithm-aware byte[] -> byte[] decryptor that inverts EncryptionHelper.EncryptBytes.
+        var (hashSalt, nameHashes) = ComputeDistinctNameHashes(encryptedResourceNames);
+
+        // Algorithm-aware byte[] -> byte[] decryptor.
         var bytesDecrypt = algorithm == EncryptionAlgorithm.Aes256
             ? DecryptorIl.CreateAesDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static)
-            : DecryptorIl.CreateXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static);
+            : DecryptorIl.CreateSaltedXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static);
         typeDef.Methods.Add(bytesDecrypt);
 
-        var loadResource = CreateLoadResourceStreamMethod(module, typeDef, bytesDecrypt, keyField, namesField);
+        var hashName = CreateHashNameMethod(module, hashSalt);
+        typeDef.Methods.Add(hashName);
+
+        var deriveKey = CreateDeriveKeyMethod(module);
+        typeDef.Methods.Add(deriveKey);
+
+        var loadResource = CreateLoadResourceStreamMethod(
+            module, typeDef, bytesDecrypt, keyField, hashesField, hashName, deriveKey);
         typeDef.Methods.Add(loadResource);
         loadResource.Attributes = MethodAttributes.Assembly | MethodAttributes.Static;
 
@@ -268,7 +336,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
         var loadModule = CreateLoadResourceStreamModuleMethod(module, loadResource);
         typeDef.Methods.Add(loadModule);
 
-        // Static constructor initializes the key and encrypted-resource-name table.
+        // Static constructor initializes the master key and salted resource-name hash table.
         var cctor = new MethodDefUser(
             ".cctor",
             MethodSig.CreateStatic(module.CorLibTypes.Void),
@@ -278,22 +346,72 @@ public class ResourceEncryptionObfuscator : IObfuscator
         cctor.Body = cctorBody;
         DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, key);
 
-        cctorBody.Instructions.Add(Instruction.CreateLdcI4(encryptedResourceNames.Count));
-        cctorBody.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.String.TypeDefOrRef));
-        for (var i = 0; i < encryptedResourceNames.Count; i++)
+        cctorBody.Instructions.Add(Instruction.CreateLdcI4(nameHashes.Length));
+        cctorBody.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Int64.TypeDefOrRef));
+        var hashInstructions = new Dictionary<string, List<Instruction>>(encryptedResourceNames.Count, StringComparer.Ordinal);
+        for (var i = 0; i < nameHashes.Length; i++)
         {
+            var hashInstr = Instruction.Create(OpCodes.Ldc_I8, nameHashes[i]);
             cctorBody.Instructions.Add(Instruction.Create(OpCodes.Dup));
             cctorBody.Instructions.Add(Instruction.CreateLdcI4(i));
-            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ldstr, encryptedResourceNames[i]));
-            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
+            cctorBody.Instructions.Add(hashInstr);
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stelem_I8));
+            if (!hashInstructions.TryGetValue(encryptedResourceNames[i], out var instrList))
+            {
+                instrList = new List<Instruction>(1);
+                hashInstructions[encryptedResourceNames[i]] = instrList;
+            }
+            instrList.Add(hashInstr);
         }
 
-        cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, namesField));
+        cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, hashesField));
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
         cctorBody.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
 
         context.ResourceDecryptorCctors[module] = cctor;
+        context.ResourceRenameCallbacks[module] = (oldName, newName) =>
+        {
+            if (string.Equals(oldName, newName, StringComparison.Ordinal))
+                return;
+            if (!hashInstructions.Remove(oldName, out var instrList))
+                return;
+
+            for (var i = 0; i < module.Resources.Count; i++)
+            {
+                if (module.Resources[i] is EmbeddedResource embedded &&
+                    string.Equals(embedded.Name.String, newName, StringComparison.Ordinal))
+                {
+                    var encrypted = embedded.CreateReader().ToArray();
+                    var oldResourceKey = DeriveResourceKey(key, oldName);
+                    var plain = algorithm == EncryptionAlgorithm.Xor
+                        ? EncryptionHelper.DecryptBytesSaltedXor(encrypted, oldResourceKey)
+                        : EncryptionHelper.DecryptBytes(encrypted, oldResourceKey, algorithm);
+
+                    var newResourceKey = DeriveResourceKey(key, newName);
+                    var reencrypted = algorithm == EncryptionAlgorithm.Xor
+                        ? EncryptionHelper.EncryptBytesSaltedXor(plain, newResourceKey)
+                        : EncryptionHelper.EncryptBytes(plain, newResourceKey, algorithm);
+
+                    module.Resources[i] = new EmbeddedResource(
+                        embedded.Name,
+                        reencrypted,
+                        embedded.Attributes);
+                    break;
+                }
+            }
+
+            var newHash = ComputeSaltedNameHash(newName, hashSalt);
+            foreach (var instr in instrList)
+                instr.Operand = newHash;
+
+            if (hashInstructions.TryGetValue(newName, out var existingList))
+                existingList.AddRange(instrList);
+            else
+                hashInstructions[newName] = instrList;
+
+            cctor.Body?.UpdateInstructionOffsets();
+        };
         RuntimeInjection.AddType(context, typeDef);
 
         if (RewriteResourceLoads(module, loadResource, loadTyped, loadModule, context) == 0)
@@ -303,25 +421,251 @@ public class ResourceEncryptionObfuscator : IObfuscator
         }
     }
 
+    private static MethodDef CreateHashNameMethod(ModuleDef module, long salt)
+    {
+        var stringType = FrameworkReferences.Type(module, "System", "String");
+        var getLength = new MemberRefUser(module, "get_Length",
+            MethodSig.CreateInstance(module.CorLibTypes.Int32), stringType);
+        var getChars = new MemberRefUser(module, "get_Chars",
+            MethodSig.CreateInstance(module.CorLibTypes.Char, module.CorLibTypes.Int32), stringType);
+
+        var method = new MethodDefUser(
+            "HashName",
+            MethodSig.CreateStatic(module.CorLibTypes.Int64, module.CorLibTypes.String),
+            MethodAttributes.Private | MethodAttributes.Static);
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var hLocal = new Local(module.CorLibTypes.Int64);
+        var iLocal = new Local(module.CorLibTypes.Int32);
+        var lenLocal = new Local(module.CorLibTypes.Int32);
+        body.Variables.Add(hLocal);
+        body.Variables.Add(iLocal);
+        body.Variables.Add(lenLocal);
+
+        var initSeed = unchecked((long)(14695981039346656037UL ^ (ulong)salt));
+        var start = Instruction.Create(OpCodes.Ldc_I8, initSeed);
+
+        // if (name == null) return 0L;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, start));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(start);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, hLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getLength));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        var loopStart = Instruction.Create(OpCodes.Ldloc, hLocal);
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        body.Instructions.Add(loopStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getChars));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I8, 1099511628211L));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, hLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopStart));
+
+        // h ^= (ulong)len;
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, hLocal));
+
+        // SplitMix64 finalizer
+        EmitInt64XorShiftRight(body, hLocal, 30);
+        EmitInt64MulConst(body, hLocal, unchecked((long)0xBF58476D1CE4E5B9UL));
+        EmitInt64XorShiftRight(body, hLocal, 27);
+        EmitInt64MulConst(body, hLocal, unchecked((long)0x94D049BB133111EBUL));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(31));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static void EmitInt64XorShiftRight(CilBody body, Local local, int shift)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, local));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, local));
+        body.Instructions.Add(Instruction.CreateLdcI4(shift));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, local));
+    }
+
+    private static void EmitInt64MulConst(CilBody body, Local local, long factor)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, local));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I8, factor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, local));
+    }
+
+    private static MethodDef CreateDeriveKeyMethod(ModuleDef module)
+    {
+        var encodingType = FrameworkReferences.Type(module, "System.Text", "Encoding");
+        var bufferType = FrameworkReferences.Type(module, "System", "Buffer");
+        var arrayType = FrameworkReferences.Type(module, "System", "Array");
+        var sha256Type = FrameworkReferences.Type(module, "System.Security.Cryptography", "SHA256");
+        var disposableType = FrameworkReferences.Type(module, "System", "IDisposable");
+
+        var getUtf8 = new MemberRefUser(module, "get_UTF8",
+            MethodSig.CreateStatic(new ClassSig(encodingType)), encodingType);
+        var getBytes = new MemberRefUser(module, "GetBytes",
+            MethodSig.CreateInstance(new SZArraySig(module.CorLibTypes.Byte), module.CorLibTypes.String), encodingType);
+        var blockCopy = new MemberRefUser(module, "BlockCopy",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Void,
+                new ClassSig(arrayType),
+                module.CorLibTypes.Int32,
+                new ClassSig(arrayType),
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int32),
+            bufferType);
+        var shaCreate = new MemberRefUser(module, "Create",
+            MethodSig.CreateStatic(new ClassSig(sha256Type)), sha256Type);
+        var computeHash = new MemberRefUser(module, "ComputeHash",
+            MethodSig.CreateInstance(new SZArraySig(module.CorLibTypes.Byte), new SZArraySig(module.CorLibTypes.Byte)),
+            sha256Type);
+        var dispose = new MemberRefUser(module, "Dispose",
+            MethodSig.CreateInstance(module.CorLibTypes.Void), disposableType);
+
+        var method = new MethodDefUser(
+            "DeriveKey",
+            MethodSig.CreateStatic(
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Byte),
+                module.CorLibTypes.String),
+            MethodAttributes.Private | MethodAttributes.Static);
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var nameBytesLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var combinedLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var shaLocal = new Local(new ClassSig(sha256Type));
+        var resultLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        body.Variables.Add(nameBytesLocal);
+        body.Variables.Add(combinedLocal);
+        body.Variables.Add(shaLocal);
+        body.Variables.Add(resultLocal);
+
+        // nameBytes = Encoding.UTF8.GetBytes(resourceName);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getUtf8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getBytes));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, nameBytesLocal));
+
+        // combined = new byte[masterKey.Length + nameBytes.Length];
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameBytesLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, combinedLocal));
+
+        // Buffer.BlockCopy(masterKey, 0, combined, 0, masterKey.Length);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, combinedLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, blockCopy));
+
+        // Buffer.BlockCopy(nameBytes, 0, combined, masterKey.Length, nameBytes.Length);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameBytesLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, combinedLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameBytesLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, blockCopy));
+
+        var tryStart = Instruction.Create(OpCodes.Call, shaCreate);
+        var finallyStart = Instruction.Create(OpCodes.Ldloc, shaLocal);
+        var endFinally = Instruction.Create(OpCodes.Endfinally);
+        var afterTry = Instruction.Create(OpCodes.Ldloc, resultLocal);
+
+        body.Instructions.Add(tryStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, shaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, shaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, combinedLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, computeHash));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
+
+        body.Instructions.Add(finallyStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, endFinally));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, shaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, dispose));
+        body.Instructions.Add(endFinally);
+
+        body.Instructions.Add(afterTry);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = tryStart,
+            TryEnd = finallyStart,
+            HandlerStart = finallyStart,
+            HandlerEnd = afterTry
+        });
+
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
     /// <summary>
     /// Emits <c>static Stream LoadResourceStream(Assembly asm, string name)</c>. It fetches the
-    /// manifest resource stream, and if <c>name</c> is one of the encrypted resources,
-    /// decrypts the stream and returns it as a new MemoryStream; otherwise the original stream is
-    /// returned unchanged so non-encrypted resources are never corrupted.
+    /// manifest resource stream, and if <c>HashName(name)</c> matches one of the encrypted resource
+    /// hashes, derives the resource-specific key and decrypts the stream into a new MemoryStream;
+    /// otherwise the original stream is returned unchanged.
     /// </summary>
     private static MethodDef CreateLoadResourceStreamMethod(
         ModuleDef module,
         TypeDef decryptorType,
         MethodDef bytesDecrypt,
         FieldDef keyField,
-        FieldDef namesField)
+        FieldDef hashesField,
+        MethodDef hashNameMethod,
+        MethodDef deriveKeyMethod)
     {
         var streamType = FrameworkReferences.Type(module, "System.IO", "Stream");
         var memoryStreamType = FrameworkReferences.Type(module, "System.IO", "MemoryStream");
         var assemblyType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
         var typeType = FrameworkReferences.Type(module, "System", "Type");
         var runtimeTypeHandleType = FrameworkReferences.Type(module, "System", "RuntimeTypeHandle");
-        var stringType = module.CorLibTypes.String.ToTypeDefOrRef();
 
         var method = new MethodDefUser(
             "LoadResourceStream",
@@ -335,10 +679,12 @@ public class ResourceEncryptionObfuscator : IObfuscator
         var bufferLocal = new Local(new ClassSig(memoryStreamType));
         var resultLocal = new Local(new ClassSig(streamType));
         var iLocal = new Local(module.CorLibTypes.Int32);
+        var nameHashLocal = new Local(module.CorLibTypes.Int64);
         body.Variables.Add(streamLocal);
         body.Variables.Add(bufferLocal);
         body.Variables.Add(resultLocal);
         body.Variables.Add(iLocal);
+        body.Variables.Add(nameHashLocal);
 
         var getStream = new MemberRefUser(module, "GetManifestResourceStream",
             MethodSig.CreateInstance(new ClassSig(streamType), module.CorLibTypes.String), assemblyType);
@@ -346,9 +692,6 @@ public class ResourceEncryptionObfuscator : IObfuscator
             MethodSig.CreateStatic(new ClassSig(typeType), new ValueTypeSig(runtimeTypeHandleType)), typeType);
         var getTypeAssembly = new MemberRefUser(module, "get_Assembly",
             MethodSig.CreateInstance(new ClassSig(assemblyType)), typeType);
-        var stringEquality = new MemberRefUser(module, "op_Equality",
-            MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String, module.CorLibTypes.String),
-            stringType);
         var copyTo = new MemberRefUser(module, "CopyTo",
             MethodSig.CreateInstance(module.CorLibTypes.Void, new ClassSig(streamType)), streamType);
         var dispose = new MemberRefUser(module, "Dispose",
@@ -361,9 +704,9 @@ public class ResourceEncryptionObfuscator : IObfuscator
         var msEmptyCtor = new MemberRefUser(module, ".ctor",
             MethodSig.CreateInstance(module.CorLibTypes.Void), memoryStreamType);
 
-        var checkEncryptedNames = Instruction.Create(OpCodes.Ldc_I4_0);
+        var checkEncryptedNames = Instruction.Create(OpCodes.Ldarg_1);
         var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
-        var loopBody = Instruction.Create(OpCodes.Ldsfld, namesField);
+        var loopBody = Instruction.Create(OpCodes.Ldsfld, hashesField);
         var encrypted = Instruction.Create(OpCodes.Ldloc, streamLocal);
         var readAndDecrypt = Instruction.Create(OpCodes.Newobj, msEmptyCtor);
 
@@ -382,24 +725,27 @@ public class ResourceEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, streamLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
-        // for (i = 0; i < _n.Length; i++) if (_n[i] == name) goto encrypted;
-        body.Instructions.Add(checkEncryptedNames); // ldc.i4.0
+        // nameHash = HashName(name);
+        // for (i = 0; i < _h.Length; i++) if (_h[i] == nameHash) goto encrypted;
+        body.Instructions.Add(checkEncryptedNames); // ldarg.1
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, hashNameMethod));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, nameHashLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
 
-        body.Instructions.Add(loopBody); // ldsfld _n
+        body.Instructions.Add(loopBody); // ldsfld _h
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEquality));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, encrypted));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nameHashLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, encrypted));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
 
         body.Instructions.Add(loopCheck); // ldloc i
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, namesField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, hashesField));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
@@ -414,7 +760,8 @@ public class ResourceEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
-        // try { buffer = new MemoryStream(); stream.CopyTo(buffer); result = new MemoryStream(D(buffer.ToArray(), _k)); }
+        // try { buffer = new MemoryStream(); stream.CopyTo(buffer);
+        //       result = new MemoryStream(D(buffer.ToArray(), DeriveKey(_k, name))); }
         // finally { stream?.Dispose(); buffer?.Dispose(); }
         var finallyStart = Instruction.Create(OpCodes.Ldloc, streamLocal);
         var checkBuffer = Instruction.Create(OpCodes.Ldloc, bufferLocal);
@@ -430,6 +777,8 @@ public class ResourceEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bufferLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, toArray));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, deriveKeyMethod));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, bytesDecrypt));
         body.Instructions.Add(Instruction.Create(OpCodes.Newobj, msByteCtor));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));

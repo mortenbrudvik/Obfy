@@ -1289,29 +1289,38 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (map.Count == 0)
             return;
 
-        var renamed = new Dictionary<string, string>(StringComparer.Ordinal);
+        var renamed = new List<(string OldName, string NewName)>();
         foreach (var resource in module.Resources)
         {
             if (map.TryGetValue(resource.Name, out var updated))
             {
-                renamed[resource.Name] = updated;
+                renamed.Add((resource.Name.String, updated));
                 resource.Name = updated;
             }
         }
 
-        if (renamed.Count == 0 ||
-            !context.ResourceDecryptorCctors.TryGetValue(module, out var cctor) ||
+        if (renamed.Count == 0)
+            return;
+
+        if (context.ResourceRenameCallbacks.TryGetValue(module, out var callback))
+        {
+            foreach (var (oldName, newName) in renamed)
+                callback(oldName, newName);
+        }
+
+        if (!context.ResourceDecryptorCctors.TryGetValue(module, out var cctor) ||
             cctor.Body is null)
         {
             return;
         }
 
+        var renamedMap = renamed.ToDictionary(r => r.OldName, r => r.NewName, StringComparer.Ordinal);
         var updatedCctor = false;
         foreach (var instr in cctor.Body.Instructions)
         {
             if (instr.OpCode == OpCodes.Ldstr &&
                 instr.Operand is string literal &&
-                renamed.TryGetValue(literal, out var updatedLiteral))
+                renamedMap.TryGetValue(literal, out var updatedLiteral))
             {
                 instr.Operand = updatedLiteral;
                 updatedCctor = true;

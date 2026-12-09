@@ -193,7 +193,7 @@ public class ControlFlowObfuscator : IObfuscator
 
         foreach (var instr in instructions)
         {
-            if (instr.OpCode.Code == Code.Jmp)
+            if (instr.OpCode.Code is Code.Jmp or Code.Leave or Code.Leave_S)
                 return false;
         }
 
@@ -251,68 +251,19 @@ public class ControlFlowObfuscator : IObfuscator
         if (chunks.Count < 2)
             return false;
 
-        var states = new int[chunks.Count];
-        var used = new HashSet<int>();
-        for (var i = 0; i < chunks.Count; i++)
-        {
-            int state;
-            do
-            {
-                state = random.Next(1, 1_000_000);
-            } while (!used.Add(state));
-            states[i] = state;
-        }
+        // Keep the trailing ret inside the final logical chunk so shuffling physical chunk order
+        // never separates a tail. call from ret or leaves a fallthrough off the end.
+        chunks[^1].Add(ret);
 
-        var stateVar = new Local(method.Module.CorLibTypes.Int32);
-        body.Variables.Add(stateVar);
-        body.InitLocals = true;
-
-        var dispatcher = Instruction.Create(OpCodes.Nop);
-        var blockHeads = chunks.Select(_ => Instruction.Create(OpCodes.Nop)).ToList();
-
-        var rebuilt = new List<Instruction>
-        {
-            Instruction.CreateLdcI4(states[0]),
-            Instruction.Create(OpCodes.Stloc, stateVar),
-            dispatcher
-        };
-
+        var exits = new ControlFlowFlattener.BlockExit[chunks.Count];
         for (var c = 0; c < chunks.Count; c++)
         {
-            rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
-            rebuilt.Add(Instruction.CreateLdcI4(states[c]));
-            rebuilt.Add(Instruction.Create(OpCodes.Beq, blockHeads[c]));
+            exits[c] = c + 1 < chunks.Count
+                ? new ControlFlowFlattener.BlockExit(ControlFlowFlattener.BlockExitKind.Fallthrough, TargetBlock: c + 1)
+                : new ControlFlowFlattener.BlockExit(ControlFlowFlattener.BlockExitKind.ReturnOrThrow);
         }
 
-        rebuilt.Add(Instruction.Create(OpCodes.Br, blockHeads[0]));
-
-        for (var c = 0; c < chunks.Count; c++)
-        {
-            rebuilt.Add(blockHeads[c]);
-            rebuilt.AddRange(chunks[c]);
-            if (c + 1 < chunks.Count)
-            {
-                rebuilt.Add(Instruction.CreateLdcI4(states[c + 1]));
-                rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
-                rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
-            }
-        }
-
-        rebuilt.Add(Instruction.Create(OpCodes.Ret));
-        instructions.Clear();
-        foreach (var instr in rebuilt)
-            instructions.Add(instr);
-
-        if (body.MaxStack == 0)
-        {
-            body.KeepOldMaxStack = false;
-        }
-        else if (body.KeepOldMaxStack)
-        {
-            body.MaxStack = (ushort)Math.Max((int)body.MaxStack, 8);
-        }
-        body.UpdateInstructionOffsets();
-        return true;
+        return ControlFlowFlattener.FlattenPreparedBlocks(method, chunks, exits, random);
     }
 
     private static bool ApplyOpaquePredicates(
@@ -361,6 +312,8 @@ public class ControlFlowObfuscator : IObfuscator
         if (positions.Count == 0)
             return false;
 
+        var liveIntVars = CollectLiveInt32Vars(method);
+
         body.SimplifyBranches();
 
         var insertCount = 0;
@@ -371,7 +324,7 @@ public class ControlFlowObfuscator : IObfuscator
             if (pos >= instructions.Count)
                 continue;
 
-            InsertOpaquePredicate(method, pos, random, predicateRefs);
+            InsertOpaquePredicate(method, pos, random, predicateRefs, liveIntVars);
             insertCount++;
         }
 
@@ -425,90 +378,154 @@ public class ControlFlowObfuscator : IObfuscator
         return false;
     }
 
-    private static void InsertOpaquePredicate(MethodDef method, int position, Random random, PredicateRefs refs)
+    private static List<object> CollectLiveInt32Vars(MethodDef method)
+    {
+        var result = new List<object>();
+        foreach (var param in method.Parameters)
+        {
+            if (param.IsHiddenThisParameter)
+                continue;
+            if (param.Type.RemovePinnedAndModifiers()?.ElementType == ElementType.I4)
+                result.Add(param);
+        }
+
+        if (method.Body.InitLocals)
+        {
+            foreach (var local in method.Body.Variables)
+            {
+                if (local.Type.RemovePinnedAndModifiers()?.ElementType == ElementType.I4)
+                    result.Add(local);
+            }
+        }
+
+        return result;
+    }
+
+    private static Instruction CreateLoadInt32Var(object variable) => variable switch
+    {
+        Parameter parameter => parameter.Index switch
+        {
+            0 => Instruction.Create(OpCodes.Ldarg_0),
+            1 => Instruction.Create(OpCodes.Ldarg_1),
+            2 => Instruction.Create(OpCodes.Ldarg_2),
+            3 => Instruction.Create(OpCodes.Ldarg_3),
+            <= byte.MaxValue => Instruction.Create(OpCodes.Ldarg_S, parameter),
+            _ => Instruction.Create(OpCodes.Ldarg, parameter)
+        },
+        Local local => Instruction.Create(OpCodes.Ldloc, local),
+        _ => throw new InvalidOperationException("Unexpected variable type for opaque predicate.")
+    };
+
+    private static void InsertOpaquePredicate(
+        MethodDef method,
+        int position,
+        Random random,
+        PredicateRefs refs,
+        IReadOnlyList<object> liveIntVars)
     {
         var instructions = method.Body.Instructions;
         var target = instructions[position];
 
-        var dead = new[]
+        // Non-convergent trap arm so branch-equivalence simplifiers cannot fold both arms to target.
+        var trap = new[]
         {
-            Instruction.CreateLdcI4(random.Next(1, 1000)),
-            Instruction.Create(OpCodes.Pop),
-            Instruction.Create(OpCodes.Br, target)
+            Instruction.Create(OpCodes.Newobj, refs.InvalidOperationExceptionCtor),
+            Instruction.Create(OpCodes.Throw)
         };
 
-        // Runtime values so they are not compile-time constants. A decompiler may still see them as opaque.
-        var formCount = refs.HasTickCount64 ? 8 : 7;
+        var liveVariant = refs.HasTickCount64 ? 8 : 7;
+        var formCount = liveVariant + (liveIntVars.Count > 0 ? 1 : 0);
         var variant = random.Next(formCount);
-        Instruction[] predicate = variant switch
+
+        Instruction[] predicate;
+        if (variant == liveVariant)
         {
-            0 =>
+            // ((v * (v + 1)) & 1) == 0 holds for all Int32 in unchecked two's-complement arithmetic.
+            var variable = liveIntVars[random.Next(liveIntVars.Count)];
+            predicate =
             [
-                Instruction.Create(OpCodes.Call, refs.TickCount),
-                Instruction.Create(OpCodes.Dup),
-                Instruction.Create(OpCodes.Not),
-                Instruction.Create(OpCodes.Or),
-                Instruction.Create(OpCodes.Ldc_I4_M1),
-                Instruction.Create(OpCodes.Ceq),
-                Instruction.Create(OpCodes.Brtrue, target)
-            ],
-            1 =>
-            [
-                Instruction.Create(OpCodes.Call, refs.TickCount),
-                Instruction.Create(OpCodes.Dup),
-                Instruction.Create(OpCodes.Xor),
-                Instruction.Create(OpCodes.Brfalse, target)
-            ],
-            2 =>
-            [
-                Instruction.Create(OpCodes.Call, refs.TickCount),
-                Instruction.Create(OpCodes.Ldc_I4_1),
-                Instruction.Create(OpCodes.Or),
-                Instruction.Create(OpCodes.Brtrue, target)
-            ],
-            3 =>
-            [
-                Instruction.Create(OpCodes.Call, refs.TickCount),
+                CreateLoadInt32Var(variable),
                 Instruction.Create(OpCodes.Dup),
                 Instruction.Create(OpCodes.Ldc_I4_1),
                 Instruction.Create(OpCodes.Add),
                 Instruction.Create(OpCodes.Mul),
-                Instruction.Create(OpCodes.Ldc_I4_2),
-                Instruction.Create(OpCodes.Rem),
-                Instruction.Create(OpCodes.Brfalse, target)
-            ],
-            4 =>
-            [
-                Instruction.Create(OpCodes.Call, refs.ProcessorCount),
                 Instruction.Create(OpCodes.Ldc_I4_1),
-                Instruction.Create(OpCodes.Or),
-                Instruction.Create(OpCodes.Brtrue, target)
-            ],
-            5 =>
-            [
-                Instruction.Create(OpCodes.Call, refs.ThreadId),
-                Instruction.Create(OpCodes.Dup),
-                Instruction.Create(OpCodes.Xor),
+                Instruction.Create(OpCodes.And),
                 Instruction.Create(OpCodes.Brfalse, target)
-            ],
-            6 when refs.HasTickCount64 =>
-            [
-                Instruction.Create(OpCodes.Call, refs.TickCount64),
-                Instruction.Create(OpCodes.Dup),
-                Instruction.Create(OpCodes.Xor),
-                Instruction.Create(OpCodes.Conv_I4),
-                Instruction.Create(OpCodes.Brfalse, target)
-            ],
-            _ =>
-            [
-                Instruction.Create(OpCodes.Call, refs.MaxGeneration),
-                Instruction.Create(OpCodes.Ldc_I4_0),
-                Instruction.Create(OpCodes.Clt),
-                Instruction.Create(OpCodes.Brfalse, target)
-            ]
-        };
+            ];
+        }
+        else
+        {
+            predicate = variant switch
+            {
+                0 =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.TickCount),
+                    Instruction.Create(OpCodes.Dup),
+                    Instruction.Create(OpCodes.Not),
+                    Instruction.Create(OpCodes.Or),
+                    Instruction.Create(OpCodes.Ldc_I4_M1),
+                    Instruction.Create(OpCodes.Ceq),
+                    Instruction.Create(OpCodes.Brtrue, target)
+                ],
+                1 =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.TickCount),
+                    Instruction.Create(OpCodes.Dup),
+                    Instruction.Create(OpCodes.Xor),
+                    Instruction.Create(OpCodes.Brfalse, target)
+                ],
+                2 =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.TickCount),
+                    Instruction.Create(OpCodes.Ldc_I4_1),
+                    Instruction.Create(OpCodes.Or),
+                    Instruction.Create(OpCodes.Brtrue, target)
+                ],
+                3 =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.TickCount),
+                    Instruction.Create(OpCodes.Dup),
+                    Instruction.Create(OpCodes.Ldc_I4_1),
+                    Instruction.Create(OpCodes.Add),
+                    Instruction.Create(OpCodes.Mul),
+                    Instruction.Create(OpCodes.Ldc_I4_2),
+                    Instruction.Create(OpCodes.Rem),
+                    Instruction.Create(OpCodes.Brfalse, target)
+                ],
+                4 =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.ProcessorCount),
+                    Instruction.Create(OpCodes.Ldc_I4_1),
+                    Instruction.Create(OpCodes.Or),
+                    Instruction.Create(OpCodes.Brtrue, target)
+                ],
+                5 =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.ThreadId),
+                    Instruction.Create(OpCodes.Dup),
+                    Instruction.Create(OpCodes.Xor),
+                    Instruction.Create(OpCodes.Brfalse, target)
+                ],
+                6 =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.MaxGeneration),
+                    Instruction.Create(OpCodes.Ldc_I4_0),
+                    Instruction.Create(OpCodes.Clt),
+                    Instruction.Create(OpCodes.Brfalse, target)
+                ],
+                _ =>
+                [
+                    Instruction.Create(OpCodes.Call, refs.TickCount64),
+                    Instruction.Create(OpCodes.Dup),
+                    Instruction.Create(OpCodes.Xor),
+                    Instruction.Create(OpCodes.Conv_I4),
+                    Instruction.Create(OpCodes.Brfalse, target)
+                ]
+            };
+        }
 
-        var inserted = predicate.Concat(dead).ToArray();
+        var inserted = predicate.Concat(trap).ToArray();
         for (var i = inserted.Length - 1; i >= 0; i--)
             instructions.Insert(position, inserted[i]);
     }
@@ -517,11 +534,13 @@ public class ControlFlowObfuscator : IObfuscator
     {
         private ITypeDefOrRef? _env;
         private ITypeDefOrRef? _gc;
+        private ITypeDefOrRef? _invalidOpEx;
         private MemberRefUser? _tickCount;
         private MemberRefUser? _processorCount;
         private MemberRefUser? _threadId;
         private MemberRefUser? _tickCount64;
         private MemberRefUser? _maxGeneration;
+        private MemberRefUser? _invalidOpExCtor;
 
         public bool HasTickCount64 { get; } = FrameworkReferences.SupportsTickCount64(module);
 
@@ -540,6 +559,12 @@ public class ControlFlowObfuscator : IObfuscator
         public MemberRefUser MaxGeneration => _maxGeneration ??= CreateInt32Getter(
             "get_MaxGeneration",
             _gc ??= FrameworkReferences.Type(module, "System", "GC"));
+
+        public MemberRefUser InvalidOperationExceptionCtor => _invalidOpExCtor ??= new MemberRefUser(
+            module,
+            ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void),
+            _invalidOpEx ??= FrameworkReferences.Type(module, "System", "InvalidOperationException"));
 
         private MemberRefUser CreateInt32Getter(string name, ITypeDefOrRef declaringType) =>
             new(module, name, MethodSig.CreateStatic(module.CorLibTypes.Int32), declaringType);

@@ -61,8 +61,9 @@ public class AntiDebugObfuscator : IObfuscator
                 else
                 {
                     const string windowsWarning =
-                        "Anti-debug kernel32 checks (IsDebuggerPresent / CheckRemoteDebuggerPresent) are Windows-only. " +
-                        "On non-Windows they are swallowed; managed Debugger and TickCount checks still run.";
+                        "Anti-debug Windows native checks (kernel32 IsDebuggerPresent / CheckRemoteDebuggerPresent, " +
+                        "ntdll NtQueryInformationProcess) are gated on PlatformID.Win32NT; Unix /proc/self/status " +
+                        "TracerPid, managed Debugger, profiler env, and TickCount checks run cross-platform.";
                     context.Warnings.Add(windowsWarning);
                     _logger.LogWarning("{Warning}", windowsWarning);
                 }
@@ -122,10 +123,32 @@ public class AntiDebugObfuscator : IObfuscator
             Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract
         };
 
+        var lastDeepCheckField = new FieldDefUser(
+            "_lastDeepCheck",
+            new FieldSig(module.CorLibTypes.Int32),
+            FieldAttributes.Private | FieldAttributes.Static);
+        typeDef.Fields.Add(lastDeepCheckField);
+
+        var deepCheckedField = new FieldDefUser(
+            "_deepChecked",
+            new FieldSig(module.CorLibTypes.Int32),
+            FieldAttributes.Private | FieldAttributes.Static);
+        typeDef.Fields.Add(deepCheckedField);
+
+        var unixProbeField = new FieldDefUser(
+            "_unixProbe",
+            new FieldSig(module.CorLibTypes.Int32),
+            FieldAttributes.Private | FieldAttributes.Static);
+        typeDef.Fields.Add(unixProbeField);
+
+        var isUnixTraced = CreateIsUnixTracedMethod(module, unixProbeField);
+        typeDef.Methods.Add(isUnixTraced);
+
         FieldDef? nativeProbeField = null;
         MethodDef? isDebuggerPresent = null;
         MethodDef? getCurrentProcess = null;
         MethodDef? checkRemote = null;
+        MethodDef? ntQueryInfo = null;
         if (emitKernel32Checks)
         {
             nativeProbeField = new FieldDefUser(
@@ -134,24 +157,47 @@ public class AntiDebugObfuscator : IObfuscator
                 FieldAttributes.Private | FieldAttributes.Static);
             typeDef.Fields.Add(nativeProbeField);
 
-            isDebuggerPresent = CreateKernel32PInvoke(
-                module, "IsDebuggerPresent", MethodSig.CreateStatic(module.CorLibTypes.Boolean));
-            getCurrentProcess = CreateKernel32PInvoke(
-                module, "GetCurrentProcess", MethodSig.CreateStatic(module.CorLibTypes.IntPtr));
-            checkRemote = CreateKernel32PInvoke(
-                module, "CheckRemoteDebuggerPresent",
+            isDebuggerPresent = CreateNativePInvoke(
+                module, "kernel32", "IsDebuggerPresent",
+                MethodSig.CreateStatic(module.CorLibTypes.Boolean),
+                PInvokeAttributes.SupportsLastError);
+            getCurrentProcess = CreateNativePInvoke(
+                module, "kernel32", "GetCurrentProcess",
+                MethodSig.CreateStatic(module.CorLibTypes.IntPtr),
+                PInvokeAttributes.SupportsLastError);
+            checkRemote = CreateNativePInvoke(
+                module, "kernel32", "CheckRemoteDebuggerPresent",
                 MethodSig.CreateStatic(
                     module.CorLibTypes.Boolean,
                     module.CorLibTypes.IntPtr,
-                    new ByRefSig(module.CorLibTypes.Boolean)));
+                    new ByRefSig(module.CorLibTypes.Boolean)),
+                PInvokeAttributes.SupportsLastError);
+            ntQueryInfo = CreateNativePInvoke(
+                module, "ntdll", "NtQueryInformationProcess",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.Int32,
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.Int32,
+                    new ByRefSig(module.CorLibTypes.IntPtr),
+                    module.CorLibTypes.Int32,
+                    new ByRefSig(module.CorLibTypes.Int32)));
 
             typeDef.Methods.Add(isDebuggerPresent);
             typeDef.Methods.Add(getCurrentProcess);
             typeDef.Methods.Add(checkRemote);
+            typeDef.Methods.Add(ntQueryInfo);
         }
 
         var checkMethod = CreateCheckDebuggerMethod(
-            module, nativeProbeField, isDebuggerPresent, getCurrentProcess, checkRemote);
+            module,
+            lastDeepCheckField,
+            deepCheckedField,
+            isUnixTraced,
+            nativeProbeField,
+            isDebuggerPresent,
+            getCurrentProcess,
+            checkRemote,
+            ntQueryInfo);
         typeDef.Methods.Add(checkMethod);
 
         module.Types.Add(typeDef);
@@ -159,7 +205,12 @@ public class AntiDebugObfuscator : IObfuscator
         return typeDef;
     }
 
-    private static MethodDef CreateKernel32PInvoke(ModuleDef module, string name, MethodSig sig)
+    private static MethodDef CreateNativePInvoke(
+        ModuleDef module,
+        string dllName,
+        string name,
+        MethodSig sig,
+        PInvokeAttributes extraAttributes = 0)
     {
         return new MethodDefUser(
             name,
@@ -168,18 +219,175 @@ public class AntiDebugObfuscator : IObfuscator
             MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.PinvokeImpl)
         {
             ImplMap = new ImplMapUser(
-                new ModuleRefUser(module, "kernel32"),
+                new ModuleRefUser(module, dllName),
                 name,
-                PInvokeAttributes.SupportsLastError | PInvokeAttributes.CallConvWinapi | PInvokeAttributes.NoMangle)
+                PInvokeAttributes.CallConvWinapi | PInvokeAttributes.NoMangle | extraAttributes)
         };
+    }
+
+    private static MethodDef CreateIsUnixTracedMethod(ModuleDef module, FieldDef unixProbeField)
+    {
+        var method = new MethodDefUser(
+            "IsUnixTraced",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var textLocal = new Local(module.CorLibTypes.String);
+        var idxLocal = new Local(module.CorLibTypes.Int32);
+        var posLocal = new Local(module.CorLibTypes.Int32);
+        var lenLocal = new Local(module.CorLibTypes.Int32);
+        var chLocal = new Local(module.CorLibTypes.Int32);
+        var tracedLocal = new Local(module.CorLibTypes.Boolean);
+        body.Variables.Add(textLocal);
+        body.Variables.Add(idxLocal);
+        body.Variables.Add(posLocal);
+        body.Variables.Add(lenLocal);
+        body.Variables.Add(chLocal);
+        body.Variables.Add(tracedLocal);
+
+        var fileType = FrameworkReferences.Type(module, "System.IO", "File");
+        var stringType = FrameworkReferences.Type(module, "System", "String");
+        var stringComparisonType = FrameworkReferences.Type(module, "System", "StringComparison");
+
+        var fileExists = new MemberRefUser(
+            module, "Exists", MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String), fileType);
+        var readAllText = new MemberRefUser(
+            module, "ReadAllText", MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.String), fileType);
+        var indexOf = new MemberRefUser(
+            module, "IndexOf",
+            MethodSig.CreateInstance(
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.String,
+                new ValueTypeSig(stringComparisonType)),
+            stringType);
+        var getLength = new MemberRefUser(
+            module, "get_Length", MethodSig.CreateInstance(module.CorLibTypes.Int32), stringType);
+        var getChars = new MemberRefUser(
+            module, "get_Chars", MethodSig.CreateInstance(module.CorLibTypes.Char, module.CorLibTypes.Int32), stringType);
+
+        var retFalseDirect = Instruction.Create(OpCodes.Ldc_I4_0);
+        var tryStart = Instruction.Create(OpCodes.Ldstr, "/proc/self/status");
+        var readFile = Instruction.Create(OpCodes.Ldstr, "/proc/self/status");
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, posLocal);
+        var loopBody = Instruction.Create(OpCodes.Ldloc, textLocal);
+        var advance = Instruction.Create(OpCodes.Ldloc, posLocal);
+        var leaveDone = Instruction.Create(OpCodes.Nop);
+        var catchStart = Instruction.Create(OpCodes.Pop);
+        var retResult = Instruction.Create(OpCodes.Ldloc, tracedLocal);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, unixProbeField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFalseDirect));
+
+        body.Instructions.Add(tryStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, fileExists));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, readFile));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, unixProbeField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, retResult));
+
+        body.Instructions.Add(readFile);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readAllText));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, textLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, textLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "TracerPid:"));
+        body.Instructions.Add(Instruction.CreateLdcI4((int)StringComparison.Ordinal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, indexOf));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, idxLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, leaveDone));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4("TracerPid:".Length));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, posLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, textLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getLength));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, posLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getChars));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, chLocal));
+
+        // Skip whitespace (' ' and '\t') after "TracerPid:"
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(' '));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, advance));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('\t'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, advance));
+
+        // Stop on non-digit; fail if any digit != '0'
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('0'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, leaveDone));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('9'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, leaveDone));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('0'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, advance));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, tracedLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, retResult));
+
+        body.Instructions.Add(advance);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, posLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, posLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+
+        body.Instructions.Add(leaveDone);
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, retResult));
+
+        body.Instructions.Add(catchStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, unixProbeField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, tracedLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, retResult));
+
+        body.Instructions.Add(retResult);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(retFalseDirect);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = tryStart,
+            TryEnd = catchStart,
+            HandlerStart = catchStart,
+            HandlerEnd = retResult,
+            CatchType = module.CorLibTypes.Object.ToTypeDefOrRef()
+        });
+
+        body.KeepOldMaxStack = true;
+        body.MaxStack = 8;
+        body.UpdateInstructionOffsets();
+        return method;
     }
 
     private MethodDef CreateCheckDebuggerMethod(
         ModuleDef module,
+        FieldDef lastDeepCheckField,
+        FieldDef deepCheckedField,
+        MethodDef isUnixTraced,
         FieldDef? nativeProbeField,
         MethodDef? isDebuggerPresent,
         MethodDef? getCurrentProcess,
-        MethodDef? checkRemote)
+        MethodDef? checkRemote,
+        MethodDef? ntQueryInfo)
     {
         var method = new MethodDefUser(
             "Check",
@@ -191,8 +399,22 @@ public class AntiDebugObfuscator : IObfuscator
 
         var remoteLocal = new Local(module.CorLibTypes.Boolean);
         var tickLocal = new Local(module.CorLibTypes.Int32);
+        var platformLocal = new Local(module.CorLibTypes.Int32);
+        var envValLocal = new Local(module.CorLibTypes.String);
         body.Variables.Add(remoteLocal);
         body.Variables.Add(tickLocal);
+        body.Variables.Add(platformLocal);
+        body.Variables.Add(envValLocal);
+
+        Local? debugPortLocal = null;
+        Local? retLenLocal = null;
+        if (nativeProbeField != null)
+        {
+            debugPortLocal = new Local(module.CorLibTypes.IntPtr);
+            retLenLocal = new Local(module.CorLibTypes.Int32);
+            body.Variables.Add(debugPortLocal);
+            body.Variables.Add(retLenLocal);
+        }
 
         var debuggerType = FrameworkReferences.Type(module, "System.Diagnostics", "Debugger");
         var isAttachedGetter = new MemberRefUser(
@@ -205,6 +427,27 @@ public class AntiDebugObfuscator : IObfuscator
         var getTickCount = new MemberRefUser(
             module, "get_TickCount",
             MethodSig.CreateStatic(module.CorLibTypes.Int32), env);
+        var getEnvVar = new MemberRefUser(
+            module, "GetEnvironmentVariable",
+            MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.String), env);
+        var operatingSystemType = FrameworkReferences.Type(module, "System", "OperatingSystem");
+        var platformIdType = FrameworkReferences.Type(module, "System", "PlatformID");
+        var getOsVersion = new MemberRefUser(
+            module, "get_OSVersion",
+            MethodSig.CreateStatic(new ClassSig(operatingSystemType)), env);
+        var getPlatform = new MemberRefUser(
+            module, "get_Platform",
+            MethodSig.CreateInstance(new ValueTypeSig(platformIdType)), operatingSystemType);
+        var stringType = FrameworkReferences.Type(module, "System", "String");
+        var stringComparisonType = FrameworkReferences.Type(module, "System", "StringComparison");
+        var stringEquals = new MemberRefUser(
+            module, "Equals",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Boolean,
+                module.CorLibTypes.String,
+                module.CorLibTypes.String,
+                new ValueTypeSig(stringComparisonType)),
+            stringType);
         var dllNotFound = FrameworkReferences.Type(module, "System", "DllNotFoundException");
         var entryNotFound = FrameworkReferences.Type(module, "System", "EntryPointNotFoundException");
 
@@ -215,22 +458,74 @@ public class AntiDebugObfuscator : IObfuscator
         EmitFail(body, module, ref nextFail);
         body.Instructions.Add(afterAttached);
 
+        // Run deep managed/env/OS probes on first call and then at most once every 500ms.
+        var runDeepCheck = Instruction.Create(OpCodes.Call, getTickCount);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, deepCheckedField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, runDeepCheck));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getTickCount));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, lastDeepCheckField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.CreateLdcI4(500));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, runDeepCheck));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(runDeepCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, lastDeepCheckField));
+        body.Instructions.Add(Instruction.CreateLdcI4(1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, deepCheckedField));
+
         var afterLogging = Instruction.Create(OpCodes.Nop);
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isLogging));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterLogging));
         EmitFail(body, module, ref nextFail);
         body.Instructions.Add(afterLogging);
 
+        // Active CLR profiler environment checks (all profiles)
+        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, "CORECLR_ENABLE_PROFILING", ref nextFail);
+        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, "COR_ENABLE_PROFILING", ref nextFail);
+
+        // Platform gate: Unix (/proc/self/status TracerPid) and Win32NT (kernel32 + ntdll)
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getOsVersion));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getPlatform));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, platformLocal));
+
+        var checkUnix = Instruction.Create(OpCodes.Call, isUnixTraced);
+        var afterUnix = Instruction.Create(OpCodes.Nop);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, platformLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4((int)PlatformID.Unix));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, checkUnix));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, platformLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4((int)PlatformID.MacOSX));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, afterUnix));
+        body.Instructions.Add(checkUnix);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterUnix));
+        EmitFail(body, module, ref nextFail);
+        body.Instructions.Add(afterUnix);
+
         var afterTry = Instruction.Create(OpCodes.Call, getTickCount);
-        if (nativeProbeField != null && isDebuggerPresent != null && getCurrentProcess != null && checkRemote != null)
+        if (nativeProbeField != null && isDebuggerPresent != null && getCurrentProcess != null &&
+            checkRemote != null && ntQueryInfo != null && debugPortLocal != null && retLenLocal != null)
         {
+            var intPtrSize = new MemberRefUser(
+                module, "get_Size",
+                MethodSig.CreateStatic(module.CorLibTypes.Int32),
+                FrameworkReferences.Type(module, "System", "IntPtr"));
+
             var tryStart = Instruction.Create(OpCodes.Call, isDebuggerPresent);
             var afterPresent = Instruction.Create(OpCodes.Call, getCurrentProcess);
-            var afterRemote = Instruction.Create(OpCodes.Nop);
+            var afterRemote = Instruction.Create(OpCodes.Ldc_I4_0);
+            var afterDebugPort = Instruction.Create(OpCodes.Ldc_I4_0);
+            var afterDebugObj = Instruction.Create(OpCodes.Ldc_I4_1);
+            var afterNtQuery = Instruction.Create(OpCodes.Ldc_I4_1);
             var catchDll = Instruction.Create(OpCodes.Pop);
             var catchEntry = Instruction.Create(OpCodes.Pop);
 
-            // Avoid per-call DllNotFoundException storms on Linux/macOS once native P/Invoke fails.
+            // Gate Windows native P/Invokes behind PlatformID.Win32NT so Linux/macOS emit 0 exceptions.
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, platformLocal));
+            body.Instructions.Add(Instruction.CreateLdcI4((int)PlatformID.Win32NT));
+            body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, afterTry));
+
+            // Avoid per-call DllNotFoundException storms once native P/Invoke fails.
             body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, nativeProbeField));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
             body.Instructions.Add(Instruction.Create(OpCodes.Blt, afterTry));
@@ -249,8 +544,65 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(afterProtectOk);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
             EmitFail(body, module, ref nextFail);
+
+            // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugPort=7, ref debugPort, IntPtr.Size, out retLen)
             body.Instructions.Add(afterRemote);
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, retLenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, getCurrentProcess));
+            body.Instructions.Add(Instruction.CreateLdcI4(7)); // ProcessDebugPort
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, intPtrSize));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, retLenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, ntQueryInfo));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterDebugPort));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+            body.Instructions.Add(Instruction.Create(OpCodes.Beq, afterDebugPort));
+            EmitFail(body, module, ref nextFail);
+
+            // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugObjectHandle=30, ref debugPort, IntPtr.Size, out retLen)
+            body.Instructions.Add(afterDebugPort);
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, retLenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, getCurrentProcess));
+            body.Instructions.Add(Instruction.CreateLdcI4(30)); // ProcessDebugObjectHandle
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, intPtrSize));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, retLenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, ntQueryInfo));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterDebugObj));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+            body.Instructions.Add(Instruction.Create(OpCodes.Beq, afterDebugObj));
+            EmitFail(body, module, ref nextFail);
+
+            // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugFlags=31, ref debugFlags, 4, out retLen)
+            // Returns 0 (STATUS_SUCCESS) with debugFlags == 0 when a debugger is attached (NoDebugInherit == 0).
+            body.Instructions.Add(afterDebugObj);
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, retLenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, getCurrentProcess));
+            body.Instructions.Add(Instruction.CreateLdcI4(31)); // ProcessDebugFlags
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, debugPortLocal));
+            body.Instructions.Add(Instruction.CreateLdcI4(4));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, retLenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, ntQueryInfo));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterNtQuery));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, debugPortLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterNtQuery));
+            EmitFail(body, module, ref nextFail);
+
+            body.Instructions.Add(afterNtQuery);
             body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, nativeProbeField));
             body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
 
@@ -296,6 +648,28 @@ public class AntiDebugObfuscator : IObfuscator
         body.MaxStack = 8;
         body.UpdateInstructionOffsets();
         return method;
+    }
+
+    private static void EmitProfilerEnvCheck(
+        CilBody body,
+        ModuleDef module,
+        Local envValLocal,
+        MemberRef getEnvVar,
+        MemberRef stringEquals,
+        string varName,
+        ref FailKind nextFail)
+    {
+        var afterCheck = Instruction.Create(OpCodes.Nop);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, varName));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getEnvVar));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, envValLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, envValLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "1"));
+        body.Instructions.Add(Instruction.CreateLdcI4((int)StringComparison.Ordinal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEquals));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterCheck));
+        EmitFail(body, module, ref nextFail);
+        body.Instructions.Add(afterCheck);
     }
 
     private static void EmitFail(CilBody body, ModuleDef module, ref FailKind nextFail)

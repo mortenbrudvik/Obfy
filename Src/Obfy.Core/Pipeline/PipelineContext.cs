@@ -132,9 +132,16 @@ public class PipelineContext
 
     /// <summary>
     /// Tracks injected <c>&lt;ResourceDecryptor&gt;..cctor</c> per module so symbol renaming
-    /// can update encrypted derived <c>.resources</c> names inside the runtime lookup table.
+    /// can inspect or update the decryptor table for derived <c>.resources</c> names.
     /// </summary>
     internal Dictionary<ModuleDef, MethodDef> ResourceDecryptorCctors { get; } = new();
+
+    /// <summary>
+    /// Tracks per-module callbacks registered by <see cref="ResourceEncryptionObfuscator"/> so
+    /// symbol renaming can re-encrypt derived <c>.resources</c> under their new names and update
+    /// the salted 64-bit hash table in <c>&lt;ResourceDecryptor&gt;..cctor</c>.
+    /// </summary>
+    internal Dictionary<ModuleDef, Action<string, string>> ResourceRenameCallbacks { get; } = new();
 
     /// <summary>
     /// XAML-referenced type full names propagated across a closed set. Honored by

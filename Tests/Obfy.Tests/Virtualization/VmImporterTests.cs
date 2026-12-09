@@ -24,7 +24,7 @@ public class VmImporterTests
         type.FindMethod("Run").ShouldNotBeNull();
         var init = type.FindMethod("Init");
         init.ShouldNotBeNull();
-        init!.MethodSig.Params.Count.ShouldBe(8);
+        init!.MethodSig.Params.Count.ShouldBe(13);
         type.FindStaticConstructor().ShouldNotBeNull();
         module.GetAssemblyRefs().ShouldNotContain(r => r.Name == "Obfy.VmRuntime");
         RuntimeInjection.ShouldRename(context, type).ShouldBeTrue();

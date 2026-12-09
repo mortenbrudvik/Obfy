@@ -221,9 +221,11 @@ public class VmEncoderScreeningTests
 
         var code = blobs.SelectMany(b => b).ToArray();
         var identity = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        var xorKey = new byte[8];
+        VmSeed.Apply(code, starts, identity, xorKey);
         var context = Obfy.Core.Pipeline.PipelineContext.ForAssembly(module, new Obfy.Core.Models.ObfySettings());
         var vmType = VmImporter.Import(
-            context, code, starts, identity, new byte[8],
+            context, code, starts, identity, xorKey,
             tables.Methods, tables.Fields, tables.Types,
             methods.Select(m => VmFixHarness.Strip(m.MethodSig.RetType).ToTypeDefOrRef()).ToList(),
             methods.SelectMany(m => m.Parameters).Select(p => VmFixHarness.Strip(p.Type).ToTypeDefOrRef()).ToList(),

@@ -210,13 +210,20 @@ public class VmPassRobustnessTests
 
     private static MethodDef AddGoodMethod(ModuleDef module, TypeDef type)
     {
-        // Returns Int32 so it sorts before the Void spam methods and is the one Select keeps.
+        // Higher complexity than the spam methods so Select keeps it first while all 70 spam methods
+        // still pass through the diagnostic TryEncode loop.
         var method = new MethodDefUser(
             "Good",
             MethodSig.CreateStatic(module.CorLibTypes.Int32, module.CorLibTypes.Int32),
             MethodImplAttributes.IL,
             MethodAttributes.Public | MethodAttributes.Static);
         method.Body = new CilBody();
+        for (var i = 0; i < 501; i++)
+        {
+            method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            method.Body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+        }
+
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         type.Methods.Add(method);

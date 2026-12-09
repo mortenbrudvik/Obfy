@@ -114,6 +114,8 @@ internal static class VmFixHarness
         }
 
         var identity = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        var xorKey = new byte[8];
+        VmSeed.Apply(code, starts, identity, xorKey);
         var returnTypes = methods.Select(m => Strip(m.MethodSig.RetType).ToTypeDefOrRef()).ToList();
         var argumentCounts = methods.Select(m => m.Parameters.Count).ToArray();
         var argumentTypes = methods
@@ -122,7 +124,7 @@ internal static class VmFixHarness
             .ToList();
         var context = PipelineContext.ForAssembly(module, new ObfySettings());
         var vmType = VmImporter.Import(
-            context, code, starts, identity, new byte[8],
+            context, code, starts, identity, xorKey,
             tables.Methods, tables.Fields, tables.Types, returnTypes, argumentTypes, argumentCounts);
         var run = vmType.FindMethod("Run");
         run.ShouldNotBeNull();

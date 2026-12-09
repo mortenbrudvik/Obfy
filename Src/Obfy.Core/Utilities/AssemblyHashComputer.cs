@@ -79,14 +79,16 @@ public static class AssemblyHashComputer
     }
 
     /// <summary>
-    /// SHA-256 of <paramref name="fileBytes"/> with the hash slot and strong-name signature zeroed.
+    /// SHA-256 of <paramref name="fileBytes"/> with the hash slot, strong-name signature,
+    /// PE CheckSum, Authenticode DataDirectory[4], and any trailing Authenticode signature excluded.
     /// </summary>
     public static byte[] ComputeIntegrityHash(byte[] fileBytes, int hashOffset)
     {
         var copy = (byte[])fileBytes.Clone();
         Array.Clear(copy, hashOffset, HashSize);
         ZeroStrongNameSignature(copy);
-        return SHA256.HashData(copy);
+        var hashLength = ZeroAuthenticodeAndCheckSum(copy, hashOffset);
+        return SHA256.HashData(copy.AsSpan(0, hashLength));
     }
 
     /// <summary>
@@ -112,34 +114,51 @@ public static class AssemblyHashComputer
         Array.Clear(fileBytes, offset, size);
     }
 
+    /// <summary>
+    /// Zeroes PE OptionalHeader <c>CheckSum</c> and <c>DataDirectory[4]</c> (Security/Certificate Table)
+    /// in <paramref name="pe"/>, and returns the byte length to hash (excluding a valid appended
+    /// Authenticode trailer at EOF, or <c>pe.Length</c> when none is present).
+    /// </summary>
+    public static int ZeroAuthenticodeAndCheckSum(byte[] pe, int hashOffset = -1)
+    {
+        ArgumentNullException.ThrowIfNull(pe);
+        if (!TryReadPeHeader(pe, out var numberOfSections, out var sizeOfOptional, out var opt, out var sectionStart, out var dd, out var numDirs))
+            return pe.Length;
+
+        if (sizeOfOptional >= 68 && (long)opt + 68 <= pe.Length)
+            Array.Clear(pe, opt + 64, 4);
+
+        if (dd < 0 || (dd - opt) + 5 * 8 > sizeOfOptional || (long)dd + 40 > pe.Length || numDirs <= 4)
+            return pe.Length;
+
+        var certOffset = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd + 32));
+        var certSize = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd + 36));
+        Array.Clear(pe, dd + 32, 8);
+
+        if (certOffset > 0 && certSize > 0 && (ulong)certOffset + certSize == (ulong)pe.Length)
+        {
+            if (!TryComputePeImageEndOffset(pe, (int)sectionStart, numberOfSections, out var minCertOffset))
+                return pe.Length;
+
+            if (certOffset >= minCertOffset &&
+                (hashOffset < 0 || certOffset >= (long)hashOffset + HashSize) &&
+                certOffset <= int.MaxValue)
+            {
+                return (int)certOffset;
+            }
+        }
+
+        return pe.Length;
+    }
+
     public static bool TryGetStrongNameSignatureRange(byte[] pe, out int offset, out int size)
     {
         offset = 0;
         size = 0;
-        if (pe.Length < 0x40 || pe[0] != (byte)'M' || pe[1] != (byte)'Z')
+        if (!TryReadPeHeader(pe, out var numberOfSections, out var sizeOfOptional, out var opt, out var sectionStart, out var dd, out var numDirs))
             return false;
 
-        var lfanew = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(0x3C));
-        if (lfanew < 0x40 || lfanew > (ulong)pe.Length - 26UL)
-            return false;
-        var peOff = (int)lfanew;
-        if (pe[peOff] != (byte)'P' || pe[peOff + 1] != (byte)'E' || pe[peOff + 2] != 0 || pe[peOff + 3] != 0)
-            return false;
-
-        var numberOfSections = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 6));
-        var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 20));
-        var opt = peOff + 24;
-        var sectionStart = (long)opt + sizeOfOptional;
-        if (sectionStart > pe.Length)
-            return false;
-
-        var magic = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(opt));
-        var dd = magic == 0x20B ? opt + 112 : magic == 0x10B ? opt + 96 : -1;
-        if (dd < 0 || (dd - opt) + 15 * 8 > sizeOfOptional || dd > pe.Length - 15 * 8)
-            return false;
-
-        var numDirs = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd - 4));
-        if (numDirs <= 14)
+        if (dd < 0 || (dd - opt) + 15 * 8 > sizeOfOptional || dd > pe.Length - 15 * 8 || numDirs <= 14)
             return false;
 
         var comRva = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd + 14 * 8));
@@ -162,6 +181,69 @@ public static class AssemblyHashComputer
             return false;
 
         size = (int)snSizeU;
+        return true;
+    }
+
+    private static bool TryReadPeHeader(
+        byte[] pe,
+        out int numberOfSections,
+        out int sizeOfOptional,
+        out int opt,
+        out long sectionStart,
+        out int dd,
+        out uint numDirs)
+    {
+        numberOfSections = 0;
+        sizeOfOptional = 0;
+        opt = 0;
+        sectionStart = 0;
+        dd = -1;
+        numDirs = 0;
+
+        if (pe.Length < 0x40 || pe[0] != (byte)'M' || pe[1] != (byte)'Z')
+            return false;
+
+        var lfanew = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(0x3C));
+        if (lfanew < 0x40 || lfanew > (ulong)pe.Length - 26UL)
+            return false;
+        var peOff = (int)lfanew;
+        if (pe[peOff] != (byte)'P' || pe[peOff + 1] != (byte)'E' || pe[peOff + 2] != 0 || pe[peOff + 3] != 0)
+            return false;
+
+        numberOfSections = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 6));
+        sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(peOff + 20));
+        opt = peOff + 24;
+        sectionStart = (long)opt + sizeOfOptional;
+        if (sectionStart > pe.Length || sizeOfOptional < 2 || (long)opt + 2 > pe.Length)
+            return false;
+
+        var magic = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(opt));
+        dd = magic == 0x20B ? opt + 112 : magic == 0x10B ? opt + 96 : -1;
+        if (dd >= 0 && (dd - opt) <= sizeOfOptional && dd <= pe.Length)
+            numDirs = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd - 4));
+
+        return true;
+    }
+
+    private static bool TryComputePeImageEndOffset(byte[] pe, int sectionStart, int numberOfSections, out long minEndOffset)
+    {
+        minEndOffset = (long)sectionStart + (long)numberOfSections * 40L;
+        for (var i = 0; i < numberOfSections; i++)
+        {
+            var recLong = (long)sectionStart + (long)i * 40L;
+            if (recLong < 0 || recLong > (long)pe.Length - 40)
+                return false;
+            var rec = (int)recLong;
+            var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(rec + 16));
+            var rawPtr = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(rec + 20));
+            if (rawSize > 0)
+            {
+                var end = (long)rawPtr + rawSize;
+                if (end > minEndOffset)
+                    minEndOffset = end;
+            }
+        }
+
         return true;
     }
 

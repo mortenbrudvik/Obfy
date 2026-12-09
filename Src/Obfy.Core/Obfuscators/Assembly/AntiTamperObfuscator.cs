@@ -393,11 +393,21 @@ public class AntiTamperObfuscator : IObfuscator
         var snRvaLocal = new Local(module.CorLibTypes.Int64);
         var snSizeLocal = new Local(module.CorLibTypes.Int64);
         var snOffLocal = new Local(module.CorLibTypes.Int32);
+        var certOffsetLocal = new Local(module.CorLibTypes.Int64);
+        var certSizeLocal = new Local(module.CorLibTypes.Int64);
+        var minCertOffLocal = new Local(module.CorLibTypes.Int64);
+        var secIdxLocal = new Local(module.CorLibTypes.Int32);
+        var secRecLongLocal = new Local(module.CorLibTypes.Int64);
+        var secRawSizeLocal = new Local(module.CorLibTypes.Int64);
+        var secRawPtrLocal = new Local(module.CorLibTypes.Int64);
+        var secEndLocal = new Local(module.CorLibTypes.Int64);
         foreach (var local in new[]
                  {
                      lfanewLocal, peOffLocal, numSectionsLocal, sizeOfOptionalLocal,
                      optLocal, sectionStartLocal, peMagicLocal, ddOffsetLocal,
-                     comRvaLocal, comSizeLocal, comOffLocal, snRvaLocal, snSizeLocal, snOffLocal
+                     comRvaLocal, comSizeLocal, comOffLocal, snRvaLocal, snSizeLocal, snOffLocal,
+                     certOffsetLocal, certSizeLocal, minCertOffLocal, secIdxLocal,
+                     secRecLongLocal, secRawSizeLocal, secRawPtrLocal, secEndLocal
                  })
         {
             body.Variables.Add(local);
@@ -410,7 +420,8 @@ public class AntiTamperObfuscator : IObfuscator
         var haveDdOffset = Instruction.Create(OpCodes.Ldloc, ddOffsetLocal);
         var checkSnSign = Instruction.Create(OpCodes.Ldloc, snRvaLocal);
 
-        // snOut[0] = 0; snOut[1] = 0;
+        // snOut[0] = 0 (snOff); snOut[1] = 0 (snSize); snOut[2] = -1 (checkSumOff);
+        // snOut[3] = -1 (certDirOff); snOut[4] = pe.Length (hashLength)
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
@@ -418,6 +429,20 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
 
         // if (pe.Length < 0x40 || pe[0] != 'M' || pe[1] != 'Z') return 1;
@@ -572,9 +597,147 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
         body.Instructions.Add(Instruction.Create(OpCodes.Ble, retNoClr));
 
+        // Record CheckSum (opt + 64) and Authenticode DataDirectory[4] (ddOffset + 32)
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, optLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(64));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+
+        // Check trailing Authenticode signature: certOffset > 0 && certSize > 0 && certOffset + certSize == pe.Length
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, certOffsetLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(36));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, certSizeLocal));
+
+        var afterCertCheck = Instruction.Create(OpCodes.Ldarg_0);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, certOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, afterCertCheck));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, certSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, afterCertCheck));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, certOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, certSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, afterCertCheck));
+
+        // Compute minCertOff = max(sectionStart + numSections * 40, max(rawPtr + rawSize))
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sectionStartLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, numSectionsLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, minCertOffLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, secIdxLocal));
+        var secLoopCheck = Instruction.Create(OpCodes.Ldloc, secIdxLocal);
+        var secLoopBody = Instruction.Create(OpCodes.Ldloc, sectionStartLocal);
+        var secLoopNext = Instruction.Create(OpCodes.Ldloc, secIdxLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, secLoopCheck));
+
+        body.Instructions.Add(secLoopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secIdxLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, secRecLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secRecLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFail));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secRecLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(40));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retFail));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secRecLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(16));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, secRawSizeLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secRawSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, secLoopNext));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secRecLongLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(20));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, secRawPtrLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secRawPtrLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secRawSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, secEndLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secEndLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, minCertOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, secLoopNext));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, secEndLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, minCertOffLocal));
+
+        body.Instructions.Add(secLoopNext);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, secIdxLocal));
+        body.Instructions.Add(secLoopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, numSectionsLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, secLoopBody));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, certOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, minCertOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, afterCertCheck));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, certOffsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(int.MaxValue));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, afterCertCheck));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, certOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I4));
+
         // comRva = ReadUInt32(pe, ddOffset + 14 * 8);
         // comSize = ReadUInt32(pe, ddOffset + 14 * 8 + 4);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(afterCertCheck);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ddOffsetLocal));
         body.Instructions.Add(Instruction.CreateLdcI4(14 * 8));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
@@ -838,6 +1001,9 @@ public class AntiTamperObfuscator : IObfuscator
         var iLocal = new Local(module.CorLibTypes.Int32);
         var snOffLocal = new Local(module.CorLibTypes.Int32);
         var snSizeLocal = new Local(module.CorLibTypes.Int32);
+        var checkSumOffLocal = new Local(module.CorLibTypes.Int32);
+        var certDirOffLocal = new Local(module.CorLibTypes.Int32);
+        var hashLenLocal = new Local(module.CorLibTypes.Int32);
         var fromProcessPathLocal = new Local(module.CorLibTypes.Boolean);
         var snOutLocal = new Local(new SZArraySig(module.CorLibTypes.Int32));
         var statusLocal = new Local(module.CorLibTypes.Int32);
@@ -845,7 +1011,8 @@ public class AntiTamperObfuscator : IObfuscator
         foreach (var local in new[]
                  {
                      pathLocal, bytesLocal, storedLocal, computedLocal, offsetLocal, iLocal,
-                     snOffLocal, snSizeLocal, fromProcessPathLocal, snOutLocal, statusLocal, shaLocal
+                     snOffLocal, snSizeLocal, checkSumOffLocal, certDirOffLocal, hashLenLocal,
+                     fromProcessPathLocal, snOutLocal, statusLocal, shaLocal
                  })
         {
             body.Variables.Add(local);
@@ -869,7 +1036,11 @@ public class AntiTamperObfuscator : IObfuscator
         var sha256Create = new MemberRefUser(module, "Create",
             MethodSig.CreateStatic(new ClassSig(sha256Type)), sha256Type);
         var computeHash = new MemberRefUser(module, "ComputeHash",
-            MethodSig.CreateInstance(new SZArraySig(module.CorLibTypes.Byte), new SZArraySig(module.CorLibTypes.Byte)),
+            MethodSig.CreateInstance(
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Byte),
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int32),
             sha256Type);
         var dispose = new MemberRefUser(module, "Dispose",
             MethodSig.CreateInstance(module.CorLibTypes.Void), disposableType);
@@ -938,8 +1109,8 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Call, readAllBytes));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, bytesLocal));
 
-        // Parse PE headers and CLR StrongNameSignature directly from the PE image (never from mutable _blob).
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        // Parse PE headers, CLR StrongNameSignature, CheckSum, DataDirectory[4], and hash length from PE image.
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_5));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Int32.TypeDefOrRef));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snOutLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
@@ -982,6 +1153,30 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, snSizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOutLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, checkSumOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOutLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, certDirOffLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOutLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, hashLenLocal));
+
+        // Reject Authenticode boundary if it precedes the anti-tamper hash slot or exceeds file length.
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hashLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, exitLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hashLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, exitLabel));
 
         var copyStoredHash = Instruction.CreateLdcI4(AssemblyHashComputer.HashSize);
         var doZeroSn = Instruction.Create(OpCodes.Ldc_I4_0);
@@ -1037,24 +1232,10 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, blockCopy));
 
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
-        var zeroCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
-        var zeroBody = Instruction.Create(OpCodes.Ldloc, bytesLocal);
-        body.Instructions.Add(Instruction.Create(OpCodes.Br, zeroCheck));
-        body.Instructions.Add(zeroBody);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
-        body.Instructions.Add(zeroCheck);
-        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
-        body.Instructions.Add(Instruction.Create(OpCodes.Blt, zeroBody));
+        // Zero hash slot, PE OptionalHeader CheckSum (4 bytes), and DataDirectory[4] (8 bytes).
+        EmitZeroFixedRange(body, bytesLocal, iLocal, offsetLocal, AssemblyHashComputer.HashSize);
+        EmitZeroFixedRange(body, bytesLocal, iLocal, checkSumOffLocal, 4);
+        EmitZeroFixedRange(body, bytesLocal, iLocal, certDirOffLocal, 8);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Call, sha256Create));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, shaLocal));
@@ -1064,6 +1245,8 @@ public class AntiTamperObfuscator : IObfuscator
         var shaAfterFinally = Instruction.Create(OpCodes.Ldc_I4_0);
         body.Instructions.Add(shaTryStart);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hashLenLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, computeHash));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, computedLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Leave, shaAfterFinally));
@@ -1127,6 +1310,39 @@ public class AntiTamperObfuscator : IObfuscator
 
         body.UpdateInstructionOffsets();
         return method;
+    }
+
+    private static void EmitZeroFixedRange(
+        CilBody body,
+        Local bytesLocal,
+        Local iLocal,
+        Local startOffsetLocal,
+        int count)
+    {
+        var skipZero = Instruction.Create(OpCodes.Nop);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, startOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, skipZero));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        var zeroCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var zeroBody = Instruction.Create(OpCodes.Ldloc, bytesLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, zeroCheck));
+        body.Instructions.Add(zeroBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, startOffsetLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        body.Instructions.Add(zeroCheck);
+        body.Instructions.Add(Instruction.CreateLdcI4(count));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, zeroBody));
+        body.Instructions.Add(skipZero);
     }
 
     private bool InjectVerificationCall(MethodDef method, TypeDef antiTamperType)

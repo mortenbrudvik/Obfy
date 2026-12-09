@@ -9,14 +9,14 @@ using Obfy.Core.Utilities;
 namespace Obfy.Core.Obfuscators.Assembly;
 
 /// <summary>
-/// Injects an in-memory PE-header wipe at module load and, on Windows X86/X64, overwrites the
-/// start of in-process <c>dbghelp!MiniDumpWriteDump</c> with <c>31 C0 C3</c> (<c>xor eax, eax; ret</c>)
-/// on x64 or <c>31 C0 C2 1C 00</c> (<c>xor eax, eax; ret 0x1C</c>) on x86, then restores page protection.
-/// There is no ARM64 encoding; non-X86/X64 processes skip the write. <c>VirtualProtect</c> failure
-/// skips the write. Missing <c>kernel32</c>/<c>dbghelp</c> and non-Windows throws are caught in
-/// <c>Wipe</c> so the app still starts. The dump hook always runs after the PE wipe attempt.
-/// External dumpers (ProcDump, Task Manager, other processes' <c>MiniDumpWriteDump</c>),
-/// <c>dbgcore</c>, and raw <c>ReadProcessMemory</c> are unaffected.
+/// Injects an in-memory PE-header wipe at module load and, on Windows X86/X64/ARM64, overwrites
+/// the start of <c>dbghelp!MiniDumpWriteDump</c> (<c>GetModuleHandleW</c> with a
+/// <c>LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)</c> fallback so lazy in-process loads are caught)
+/// and already-loaded <c>dbgcore!MiniDumpWriteDump</c> (<c>GetModuleHandleW</c>-only) atomically with a
+/// return-0 stub (<c>31 C0 C3</c> on x64 via <c>WriteInt32</c>, <c>31 C0 C2 1C 00</c> on x86 via
+/// <c>WriteInt64</c>, or <c>mov w0,#0; ret</c> on ARM64 via <c>WriteInt64</c>), flushes the instruction
+/// cache, and restores page protection.
+/// Missing modules and non-Windows throws are caught in <c>Wipe</c> so the app still starts.
 /// </summary>
 public class AntiDumpObfuscator : IObfuscator
 {
@@ -53,10 +53,9 @@ public class AntiDumpObfuscator : IObfuscator
             stats.ProtectionsApplied++;
 
             const string windowsWarning =
-                "Anti-dump is Windows-only (kernel32 VirtualProtect / dbghelp MiniDumpWriteDump). " +
-                "The MiniDumpWriteDump patch writes xor eax,eax + ret (0x31 0xC0 0xC3 on x64; " +
-                "0x31 0xC0 0xC2 0x1C 0x00 on x86) in this process after an X86/X64 architecture check; " +
-                "ARM64 is skipped. VirtualProtect failure skips the write. " +
+                "Anti-dump is Windows-only (kernel32 VirtualProtect / dbghelp.dll via GetModuleHandleW + LoadLibraryExW / dbgcore.dll via GetModuleHandleW). " +
+                "MiniDumpWriteDump is atomically patched for X86/X64/ARM64 (WriteInt32/WriteInt64 + FlushInstructionCache). " +
+                "VirtualProtect failure or unloaded dbgcore.dll skips the write. " +
                 "External dumpers (ProcDump, Task Manager) are unaffected. " +
                 "PE-wipe failures are swallowed at runtime.";
             context.Warnings.Add(windowsWarning);
@@ -166,7 +165,6 @@ public class AntiDumpObfuscator : IObfuscator
         MethodDef flushInstructionCache)
     {
         const int loadLibrarySearchSystem32 = 0x00000800;
-
         var method = new MethodDefUser(
             "NeutralizeDumpers",
             MethodSig.CreateStatic(module.CorLibTypes.Void),
@@ -179,6 +177,7 @@ public class AntiDumpObfuscator : IObfuscator
         MemberRefUser getProcessArchitecture;
         int x86;
         int x64;
+        int arm64;
         if (supportsRuntimeInfo)
         {
             var architectureType = FrameworkReferences.Type(module, "System.Runtime.InteropServices", "Architecture");
@@ -188,6 +187,7 @@ public class AntiDumpObfuscator : IObfuscator
                 MethodSig.CreateStatic(archSig), runtimeInformationType);
             x86 = (int)Architecture.X86;
             x64 = (int)Architecture.X64;
+            arm64 = (int)Architecture.Arm64;
         }
         else
         {
@@ -198,38 +198,66 @@ public class AntiDumpObfuscator : IObfuscator
                 MethodSig.CreateStatic(module.CorLibTypes.Int32), FrameworkReferences.Type(module, "System", "IntPtr"));
             x86 = 4;
             x64 = 8;
+            arm64 = -1;
         }
 
         var archLocal = new Local(archSig);
-        var isX86Local = new Local(module.CorLibTypes.Boolean);
+        var patchKindLocal = new Local(module.CorLibTypes.Int32); // 0=x86, 1=x64, 2=arm64
         var sizeLocal = new Local(module.CorLibTypes.Int32);
+        var modulesLocal = new Local(new SZArraySig(module.CorLibTypes.String));
+        var idxLocal = new Local(module.CorLibTypes.Int32);
         var moduleLocal = new Local(module.CorLibTypes.IntPtr);
         var procLocal = new Local(module.CorLibTypes.IntPtr);
         var oldProtect = new Local(module.CorLibTypes.UInt32);
         var restoredProtect = new Local(module.CorLibTypes.UInt32);
+        var val32Local = new Local(module.CorLibTypes.Int32);
+        var val64Local = new Local(module.CorLibTypes.Int64);
         body.Variables.Add(archLocal);
-        body.Variables.Add(isX86Local);
+        body.Variables.Add(patchKindLocal);
         body.Variables.Add(sizeLocal);
+        body.Variables.Add(modulesLocal);
+        body.Variables.Add(idxLocal);
         body.Variables.Add(moduleLocal);
         body.Variables.Add(procLocal);
         body.Variables.Add(oldProtect);
         body.Variables.Add(restoredProtect);
+        body.Variables.Add(val32Local);
+        body.Variables.Add(val64Local);
 
         var marshalType = FrameworkReferences.Type(module, "System.Runtime.InteropServices", "Marshal");
-        var writeByte = new MemberRefUser(module, "WriteByte",
+        var readByte = new MemberRefUser(module, "ReadByte",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Byte,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.Int32),
+            marshalType);
+        var writeInt32 = new MemberRefUser(module, "WriteInt32",
             MethodSig.CreateStatic(
                 module.CorLibTypes.Void,
                 module.CorLibTypes.IntPtr,
                 module.CorLibTypes.Int32,
-                module.CorLibTypes.Byte),
+                module.CorLibTypes.Int32),
+            marshalType);
+        var writeInt64 = new MemberRefUser(module, "WriteInt64",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Void,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int64),
             marshalType);
 
         var ret = Instruction.Create(OpCodes.Ret);
-        var setX86 = Instruction.Create(OpCodes.Ldc_I4_1);
-        var setX64 = Instruction.Create(OpCodes.Ldc_I4_0);
-        var loadDbghelp = Instruction.Create(OpCodes.Ldstr, "dbghelp.dll");
-        var haveModule = Instruction.Create(OpCodes.Stloc, moduleLocal);
-        var patchX86 = Instruction.Create(OpCodes.Ldloc, procLocal);
+        var setX86 = Instruction.Create(OpCodes.Ldc_I4_0);
+        var setX64 = Instruction.Create(OpCodes.Ldc_I4_1);
+        var setArm64 = Instruction.Create(OpCodes.Ldc_I4_2);
+        var initModules = Instruction.Create(OpCodes.Ldc_I4_2);
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, idxLocal);
+        var loopBody = Instruction.Create(OpCodes.Ldloc, modulesLocal);
+        var haveModule = Instruction.Create(OpCodes.Ldloc, moduleLocal);
+        var nextIter = Instruction.Create(OpCodes.Ldloc, idxLocal);
+        var patchX86 = Instruction.Create(OpCodes.Ldc_I8, 0x001CC2C031L);
+        var patchX64 = Instruction.Create(OpCodes.Ldloc, procLocal);
+        var patchArm64 = Instruction.Create(OpCodes.Ldloc, procLocal);
         var flushCache = Instruction.Create(OpCodes.Call, getCurrentProcess);
 
         if (!supportsRuntimeInfo)
@@ -274,34 +302,70 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, archLocal));
         body.Instructions.Add(Instruction.CreateLdcI4(x64));
         body.Instructions.Add(Instruction.Create(OpCodes.Beq, setX64));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, archLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(arm64));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, setArm64));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, ret));
 
         body.Instructions.Add(setX86);
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, isX86Local));
-        body.Instructions.Add(Instruction.CreateLdcI4(5));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, patchKindLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(8));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, sizeLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Br, loadDbghelp));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, initModules));
 
         body.Instructions.Add(setX64);
-        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, isX86Local));
-        body.Instructions.Add(Instruction.CreateLdcI4(3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, patchKindLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, sizeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, initModules));
+
+        body.Instructions.Add(setArm64);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, patchKindLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(8));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, sizeLocal));
 
-        body.Instructions.Add(loadDbghelp);
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, getModuleHandle));
+        // modules = new[] { "dbghelp.dll", "dbgcore.dll" }
+        body.Instructions.Add(initModules);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.String.TypeDefOrRef));
         body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveModule));
-        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "dbghelp.dll"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
+        body.Instructions.Add(Instruction.Create(OpCodes.Dup));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "dbgcore.dll"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, modulesLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, idxLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        // For dbghelp.dll (idx == 0), check GetModuleHandleW and fall back to
+        // LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32) so lazy in-process loads are caught.
+        // For dbgcore.dll (idx == 1), check GetModuleHandleW only.
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getModuleHandle));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, moduleLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, moduleLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveModule));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, nextIter));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, modulesLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
         body.Instructions.Add(Instruction.CreateLdcI4(loadLibrarySearchSystem32));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, loadLibraryEx));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, moduleLocal));
+
         body.Instructions.Add(haveModule);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, moduleLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
-        body.Instructions.Add(Instruction.Create(OpCodes.Beq, ret));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, nextIter));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, moduleLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "MiniDumpWriteDump"));
@@ -310,7 +374,7 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
-        body.Instructions.Add(Instruction.Create(OpCodes.Beq, ret));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, nextIter));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sizeLocal));
@@ -318,26 +382,51 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(0x40));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, ret));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, nextIter));
 
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, isX86Local));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, patchX86));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, patchKindLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, patchX86));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, patchKindLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, patchX64));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, patchArm64));
 
-        // x64: xor eax, eax; ret (31 C0 C3)
-        EmitPatchByte(body, procLocal, 0, 0x31, writeByte);
-        EmitPatchByte(body, procLocal, 1, 0xC0, writeByte);
-        EmitPatchByte(body, procLocal, 2, 0xC3, writeByte);
+        // x86 (__stdcall 7 args = 28 bytes): 31 C0 C2 1C 00 + preserve existing bytes 5..7 via atomic WriteInt64
+        body.Instructions.Add(patchX86);
+        EmitShiftByte64(body, procLocal, 5, 40, readByte);
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        EmitShiftByte64(body, procLocal, 6, 48, readByte);
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        EmitShiftByte64(body, procLocal, 7, 56, readByte);
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, val64Local));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, val64Local));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, writeInt64));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, flushCache));
 
-        // x86 (__stdcall 7 args = 28 bytes): xor eax, eax; ret 0x1C (31 C0 C2 1C 00)
-        body.Instructions.Add(patchX86);
-        body.Instructions.Add(Instruction.CreateLdcI4(0));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x31));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, writeByte));
-        EmitPatchByte(body, procLocal, 1, 0xC0, writeByte);
-        EmitPatchByte(body, procLocal, 2, 0xC2, writeByte);
-        EmitPatchByte(body, procLocal, 3, 0x1C, writeByte);
-        EmitPatchByte(body, procLocal, 4, 0x00, writeByte);
+        // x64: xor eax, eax; ret (31 C0 C3) + preserve existing 4th byte via atomic WriteInt32
+        body.Instructions.Add(patchX64);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_3));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readByte));
+        body.Instructions.Add(Instruction.CreateLdcI4(24));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x00C3C031));
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, val32Local));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, val32Local));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, writeInt32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, flushCache));
+
+        // ARM64: mov w0, #0 (0x52800000); ret (0xD65F03C0) via atomic WriteInt64
+        body.Instructions.Add(patchArm64);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I8, unchecked((long)0xD65F03C052800000UL)));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, writeInt64));
 
         // Flush I-cache so concurrent/subsequent calls observe the patched prologue.
         body.Instructions.Add(flushCache);
@@ -355,6 +444,16 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, restoredProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+
+        body.Instructions.Add(nextIter);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, idxLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+
         body.Instructions.Add(ret);
         body.KeepOldMaxStack = true;
         body.MaxStack = 8;
@@ -362,12 +461,14 @@ public class AntiDumpObfuscator : IObfuscator
         return method;
     }
 
-    private static void EmitPatchByte(CilBody body, Local procLocal, int offset, int value, MemberRef writeByte)
+    private static void EmitShiftByte64(CilBody body, Local procLocal, int offset, int shiftBits, MemberRef readByte)
     {
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
         body.Instructions.Add(Instruction.CreateLdcI4(offset));
-        body.Instructions.Add(Instruction.CreateLdcI4(value));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, writeByte));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, readByte));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.CreateLdcI4(shiftBits));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shl));
     }
 
     private static MethodDef CreateWipeMethod(ModuleDef module, TypeDef declaringType, MethodDef virtualProtect, MethodDef neutralize)
@@ -485,6 +586,14 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(112)); // PE32+ data directories
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, dirBaseLocal));
         body.Instructions.Add(usePe32Dirs);
+
+        // PE\0\0 signature (pe + 0) and COFF TimeDateStamp / symbol metadata (pe + 8, +12, +16);
+        // preserve Machine (+4), NumberOfSections (+6), SizeOfOptionalHeader (+20), Characteristics (+22),
+        // OptionalHeader magic, Section Headers (for .pdata unwinding), and CLR header.
+        EmitWriteZero(body, addrLocal, peLocal, 0, writeInt32);
+        EmitWriteZero(body, addrLocal, peLocal, 8, writeInt32);
+        EmitWriteZero(body, addrLocal, peLocal, 12, writeInt32);
+        EmitWriteZero(body, addrLocal, peLocal, 16, writeInt32);
 
         // Optional-header CheckSum is at +64 for both PE32 and PE32+.
         EmitWriteZero(body, addrLocal, peLocal, 24 + 64, writeInt32);

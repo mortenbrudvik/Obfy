@@ -296,12 +296,28 @@ public class PackingTargetTests
     }
 
     [Fact]
-    public void PortablePack_PayloadOlderThanTheObfyRuntime_KeepsTheRuntimeTheLauncherWasCompiledAgainst()
+    public void PortablePack_Net8PayloadOnNewerObfyHost_TargetsNet8PayloadRuntime()
+    {
+        var dir = NewDir("portable-net8");
+        try
+        {
+            var json = PackPortable(dir, ".NETCoreApp,Version=v8.0", "Net8App");
+            json.ShouldContain("\"tfm\": \"net8.0\"");
+            json.ShouldContain("\"version\": \"8.0.0\"");
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public void PortablePack_PayloadOlderThanNet8_FallsBackToHostRuntime()
     {
         var dir = NewDir("portable-older");
         try
         {
-            var json = PackPortable(dir, ".NETCoreApp,Version=v8.0", "OlderApp");
+            var json = PackPortable(dir, ".NETCoreApp,Version=v6.0", "OlderApp");
             var host = Environment.Version.Major;
             json.ShouldContain($"\"tfm\": \"net{host}.0\"");
             json.ShouldContain($"\"version\": \"{host}.0.0\"");
@@ -313,7 +329,7 @@ public class PackingTargetTests
     }
 
     [Fact]
-    public void PortablePack_KeepsDesktopFrameworkAndRaisesItToTheLauncherRuntime()
+    public void PortablePack_KeepsDesktopFrameworkAtPayloadRuntimeForNet8()
     {
         var dir = NewDir("portable-desktop");
         try
@@ -337,10 +353,9 @@ public class PackingTargetTests
 
             using var doc = JsonDocument.Parse(File.ReadAllText(ManagedLauncherPacker.RuntimeConfigPathFor(output)));
             var options = doc.RootElement.GetProperty("runtimeOptions");
-            var host = Environment.Version.Major;
-            options.GetProperty("tfm").GetString().ShouldBe($"net{host}.0");
+            options.GetProperty("tfm").GetString().ShouldBe("net8.0");
             foreach (var framework in options.GetProperty("frameworks").EnumerateArray())
-                framework.GetProperty("version").GetString().ShouldBe($"{host}.0.0");
+                framework.GetProperty("version").GetString().ShouldBe("8.0.0");
             options.GetProperty("frameworks").EnumerateArray()
                 .Select(f => f.GetProperty("name").GetString())
                 .ShouldContain("Microsoft.WindowsDesktop.App");

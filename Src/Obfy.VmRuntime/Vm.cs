@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text;
@@ -22,6 +23,10 @@ public static class Vm
     static int[] _starts = Array.Empty<int>();
     static byte[] _opMap = Array.Empty<byte>();
     static byte[] _xorKey = Array.Empty<byte>();
+    static byte[] _localCounts = Array.Empty<byte>();
+    static byte[] _maxStacks = Array.Empty<byte>();
+    static int _idMask;
+    static ConcurrentDictionary<int, string> _strings = new ConcurrentDictionary<int, string>();
     // Member tables are filled on first use: slot i is resolved through ResolveX(i) the first time the
     // bytecode names it, so a member that cannot be resolved (an optional dependency that is not
     // installed) fails only the methods that use it instead of the whole VM.
@@ -54,6 +59,7 @@ public static class Vm
 
     public static object Run(int id, object[] args)
     {
+        id ^= _idMask;
         if (_xorKey.Length == 0)
             throw Fault("invalid xor key");
         if (id < 0 || id >= _starts.Length)
@@ -241,6 +247,9 @@ public static class Vm
                 case (byte)VmOp.Throw:
                     DoThrow(ref f);
                     break;
+                case (byte)VmOp.Switch:
+                    DoSwitch(ref f);
+                    break;
                 case (byte)VmOp.Ret:
                 {
                     var boxed = DoRet(ref frames, ref depth, out var done);
@@ -264,13 +273,20 @@ public static class Vm
         int methodCount,
         int fieldCount,
         int typeCount,
-        int[] argumentCounts)
+        int[] argumentCounts,
+        byte[] localCounts,
+        byte[] maxStacks,
+        byte opMapMask,
+        byte xorKeyMask,
+        int idMask)
     {
         if (code == null) throw new ArgumentNullException(nameof(code));
         if (starts == null) throw new ArgumentNullException(nameof(starts));
         if (opMap == null) throw new ArgumentNullException(nameof(opMap));
         if (xorKey == null) throw new ArgumentNullException(nameof(xorKey));
         if (argumentCounts == null) throw new ArgumentNullException(nameof(argumentCounts));
+        if (localCounts == null) throw new ArgumentNullException(nameof(localCounts));
+        if (maxStacks == null) throw new ArgumentNullException(nameof(maxStacks));
         if (xorKey.Length != 8)
             throw new ArgumentException("xorKey must be 8 bytes.", nameof(xorKey));
         if (opMap.Length != 256)
@@ -279,6 +295,10 @@ public static class Vm
             throw new ArgumentException("member counts cannot be negative.");
         if (argumentCounts.Length != starts.Length)
             throw new ArgumentException("argumentCounts length must match starts.", nameof(argumentCounts));
+        if (localCounts.Length != starts.Length)
+            throw new ArgumentException("localCounts length must match starts.", nameof(localCounts));
+        if (maxStacks.Length != starts.Length)
+            throw new ArgumentException("maxStacks length must match starts.", nameof(maxStacks));
         for (var i = 0; i < starts.Length; i++)
         {
             if (starts[i] < 0 || starts[i] > code.Length)
@@ -287,10 +307,22 @@ public static class Vm
                 throw new ArgumentException("starts must be strictly increasing.", nameof(starts));
         }
 
+        var unmaskedOpMap = new byte[opMap.Length];
+        for (var i = 0; i < opMap.Length; i++)
+            unmaskedOpMap[i] = (byte)(opMap[i] ^ (byte)(opMapMask ^ (i * 31)));
+
+        var unmaskedXorKey = new byte[xorKey.Length];
+        for (var i = 0; i < xorKey.Length; i++)
+            unmaskedXorKey[i] = (byte)(xorKey[i] ^ (byte)(xorKeyMask ^ (i * 17)));
+
         _code = code;
         _starts = starts;
-        _opMap = opMap;
-        _xorKey = xorKey;
+        _opMap = unmaskedOpMap;
+        _xorKey = unmaskedXorKey;
+        _localCounts = localCounts;
+        _maxStacks = maxStacks;
+        _idMask = idMask;
+        _strings = new ConcurrentDictionary<int, string>();
         _methods = new MethodBase?[methodCount];
         _fields = new FieldInfo?[fieldCount];
         _types = new Type?[typeCount];
@@ -311,6 +343,20 @@ public static class Vm
         _argumentOffsets = offsets;
     }
 
+    static VmValue[] AllocateLocals(int id)
+    {
+        var localCount = (uint)id < (uint)_localCounts.Length ? (int)_localCounts[id] : LocalSlots;
+        if (localCount == 255)
+            localCount = LocalSlots;
+        return localCount > 0 ? new VmValue[localCount] : Array.Empty<VmValue>();
+    }
+
+    static VmValue[] AllocateStack(int id)
+    {
+        var maxStack = (uint)id < (uint)_maxStacks.Length ? (int)_maxStacks[id] : StackSlots;
+        return new VmValue[Math.Max(1, maxStack)];
+    }
+
     static Frame CreateFrame(int id, object[] args)
     {
         var vmArgs = new VmValue[args.Length];
@@ -327,8 +373,8 @@ public static class Vm
             MethodId = id,
             Ip = _starts[id],
             Args = vmArgs,
-            Locals = new VmValue[LocalSlots],
-            Stack = new VmValue[StackSlots],
+            Locals = AllocateLocals(id),
+            Stack = AllocateStack(id),
             Sp = 0
         };
     }
@@ -550,8 +596,8 @@ public static class Vm
             MethodId = id,
             Ip = _starts[id],
             Args = args,
-            Locals = new VmValue[LocalSlots],
-            Stack = new VmValue[StackSlots],
+            Locals = AllocateLocals(id),
+            Stack = AllocateStack(id),
             Sp = 0
         };
         depth = next;
@@ -863,7 +909,7 @@ public static class Vm
         var end = MethodEnd(f.MethodId);
         if (ip < start || ip >= end)
             throw Fault("unexpected end of code");
-        var idx = (byte)(_code[ip] ^ XorAt(ip));
+        var idx = (byte)(_code[ip] ^ KeyByte(ip, start));
         f.Ip = ip + 1;
         if (idx >= _opMap.Length)
             throw Fault("invalid opcode");
@@ -876,14 +922,30 @@ public static class Vm
     static int MethodEnd(int id) =>
         id + 1 < _starts.Length ? _starts[id + 1] : _code.Length;
 
-    static byte XorAt(int ip) => _xorKey[ip % _xorKey.Length];
+    static byte KeyByte(int ip, int methodStart)
+    {
+        unchecked
+        {
+            uint h = ((uint)ip * 0x9E3779B9u)
+                   ^ ((uint)methodStart * 0x85EBCA6Bu)
+                   ^ (uint)(_xorKey[ip & 7]
+                          | (_xorKey[(ip + 3) & 7] << 8)
+                          | (_xorKey[(ip + 5) & 7] << 16)
+                          | (_xorKey[(ip + 7) & 7] << 24));
+            h ^= h >> 16;
+            h *= 0x7FEB352Du;
+            h ^= h >> 15;
+            return (byte)(_xorKey[ip & 7] ^ (h & 0xFFu));
+        }
+    }
 
     static byte ReadU8(ref Frame f)
     {
         var ip = f.Ip;
-        if (ip < _starts[f.MethodId] || ip >= MethodEnd(f.MethodId))
+        var start = _starts[f.MethodId];
+        if (ip < start || ip >= MethodEnd(f.MethodId))
             throw Fault("unexpected end of code");
-        var b = (byte)(_code[ip] ^ XorAt(ip));
+        var b = (byte)(_code[ip] ^ KeyByte(ip, start));
         f.Ip = ip + 1;
         return b;
     }
@@ -913,11 +975,23 @@ public static class Vm
 
     static string ReadUtf8(ref Frame f)
     {
+        var ip = f.Ip;
         var len = ReadU16(ref f);
+        var end = MethodEnd(f.MethodId);
+        if (f.Ip + len > end)
+            throw Fault("unexpected end of code");
+        if (_strings.TryGetValue(ip, out var cached))
+        {
+            f.Ip += len;
+            return cached;
+        }
+
         var bytes = new byte[len];
         for (var i = 0; i < len; i++)
             bytes[i] = ReadU8(ref f);
-        return string.Intern(Encoding.UTF8.GetString(bytes));
+        var text = string.Intern(Encoding.UTF8.GetString(bytes));
+        _strings.TryAdd(ip, text);
+        return text;
     }
 
     static void Push(ref Frame f, VmValue v)
@@ -998,6 +1072,29 @@ public static class Vm
         if (target < start || target >= end)
             throw Fault("branch out of range");
         f.Ip = target;
+    }
+
+    static void DoSwitch(ref Frame f)
+    {
+        var val = Pop(ref f);
+        if (val.Type != VmType.I4)
+            throw Fault("type mismatch");
+        var index = (uint)(int)val.Bits;
+        var count = ReadU16(ref f);
+        var tableStart = f.Ip;
+        var tableBytes = count * 2;
+        if (tableStart + tableBytes > MethodEnd(f.MethodId))
+            throw Fault("unexpected end of code");
+        if (index < (uint)count)
+        {
+            f.Ip = tableStart + (int)index * 2;
+            var offset = ReadU16(ref f);
+            Branch(ref f, offset);
+        }
+        else
+        {
+            f.Ip = tableStart + tableBytes;
+        }
     }
 
     static bool IsTrue(VmValue v)

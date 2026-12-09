@@ -72,7 +72,7 @@ public class Milestone5BHardeningTests : IDisposable
         cctor.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Call && ((IMethod)i.Operand).Name == "InitializeArray");
 
         var rvaField = decryptor.Fields.Single(f => f.HasFieldRVA);
-        var blobs = UnpackBlobs(rvaField.InitialValue);
+        var blobs = UnpackBlobs(rvaField.InitialValue, cctor);
         blobs.Count.ShouldBe(7);
         blobs[0].ShouldNotBe(blobs[1]);
         blobs[1].ShouldNotBe(blobs[2]);
@@ -234,9 +234,13 @@ public class Milestone5BHardeningTests : IDisposable
 
         var callers = module.Types.Single(t => t.Name == "Callers");
         var nonVirtProxy = FindProxyCalledBy(callers.FindMethod("CallNonVirtual")!);
-        nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldftn);
-        nonVirtProxy.Body.Instructions.ShouldNotContain(i => i.OpCode == OpCodes.Ldvirtftn);
         nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Throw);
+        nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldelem_I);
+        nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Calli);
+        nonVirtProxy.Body.Instructions.ShouldNotContain(i => i.OpCode == OpCodes.Ldvirtftn);
+        var nonVirtCctor = nonVirtProxy.DeclaringType.FindStaticConstructor()!;
+        nonVirtCctor.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Ldftn && i.Operand is IMethod m && m.Name == "NonVirtualEcho").ShouldBeTrue();
 
         var virtProxy = FindProxyCalledBy(callers.FindMethod("CallVirtual")!);
         virtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldvirtftn);
@@ -328,14 +332,20 @@ public class Milestone5BHardeningTests : IDisposable
         renamedResourceName.ShouldEndWith(".resources");
 
         var cctor = context.ResourceDecryptorCctors[module];
-        cctor.Body.Instructions
-            .Where(i => i.OpCode == OpCodes.Ldstr)
-            .Select(i => (string)i.Operand)
-            .ShouldContain(renamedResourceName);
-        cctor.Body.Instructions
-            .Where(i => i.OpCode == OpCodes.Ldstr)
-            .Select(i => (string)i.Operand)
-            .ShouldNotContain("Demo.Forms.MainView.resources");
+        cctor.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldstr).ShouldBeEmpty();
+        var hashName = cctor.DeclaringType.Methods.Single(m =>
+            m.HasBody &&
+            m.MethodSig?.RetType.ElementType == ElementType.I8 &&
+            m.MethodSig.Params.Count == 1 &&
+            m.MethodSig.Params[0].ElementType == ElementType.String);
+        var initSeed = (long)hashName.Body.Instructions.First(i => i.OpCode == OpCodes.Ldc_I8).Operand!;
+        var salt = unchecked((long)(14695981039346656037UL ^ (ulong)initSeed));
+        var cctorHashes = cctor.Body.Instructions
+            .Where(i => i.OpCode == OpCodes.Ldc_I8)
+            .Select(i => (long)i.Operand)
+            .ToList();
+        cctorHashes.ShouldContain(ResourceEncryptionObfuscator.ComputeSaltedNameHash(renamedResourceName, salt));
+        cctorHashes.ShouldNotContain(ResourceEncryptionObfuscator.ComputeSaltedNameHash("Demo.Forms.MainView.resources", salt));
 
         var output = Path.Combine(_dir, "DerivedRes.obf.dll");
         module.Write(output);
@@ -413,10 +423,20 @@ public class Milestone5BHardeningTests : IDisposable
         var renamedResourceName = module.Resources.Single().Name.String;
         renamedResourceName.ShouldNotBe("ClosedForms.PanelView.resources");
         var cctor = context.ResourceDecryptorCctors[module];
-        cctor.Body.Instructions
-            .Where(i => i.OpCode == OpCodes.Ldstr)
-            .Select(i => (string)i.Operand)
-            .ShouldContain(renamedResourceName);
+        cctor.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldstr).ShouldBeEmpty();
+        var hashName = cctor.DeclaringType.Methods.Single(m =>
+            m.HasBody &&
+            m.MethodSig?.RetType.ElementType == ElementType.I8 &&
+            m.MethodSig.Params.Count == 1 &&
+            m.MethodSig.Params[0].ElementType == ElementType.String);
+        var initSeed = (long)hashName.Body.Instructions.First(i => i.OpCode == OpCodes.Ldc_I8).Operand!;
+        var salt = unchecked((long)(14695981039346656037UL ^ (ulong)initSeed));
+        var cctorHashes = cctor.Body.Instructions
+            .Where(i => i.OpCode == OpCodes.Ldc_I8)
+            .Select(i => (long)i.Operand)
+            .ToList();
+        cctorHashes.ShouldContain(ResourceEncryptionObfuscator.ComputeSaltedNameHash(renamedResourceName, salt));
+        cctorHashes.ShouldNotContain(ResourceEncryptionObfuscator.ComputeSaltedNameHash("ClosedForms.PanelView.resources", salt));
 
         var output = Path.Combine(_dir, "ClosedDerivedRes.obf.dll");
         module.Write(output);
@@ -784,18 +804,23 @@ public class Milestone5BHardeningTests : IDisposable
     private static MethodDef FindProxyCalledBy(MethodDef caller)
     {
         var call = caller.Body.Instructions.First(i => i.OpCode == OpCodes.Call &&
-            i.Operand is IMethod m && m.DeclaringType?.Name == "<RefProxy>");
+            i.Operand is IMethod m && m.DeclaringType?.Name.String.StartsWith("<RefProxy", StringComparison.Ordinal) == true);
         return ((IMethod)call.Operand).ResolveMethodDef()!;
     }
 
-    private static List<byte[]> UnpackBlobs(byte[] packed)
+    private static List<byte[]> UnpackBlobs(byte[] packed, MethodDef cctor)
     {
-        var count = BinaryPrimitives.ReadInt32LittleEndian(packed.AsSpan(0, 4));
+        var ins = cctor.Body.Instructions.ToList();
+        var initIdx = ins.FindIndex(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "InitializeArray");
+        var xorIdx = ins.FindIndex(initIdx + 1, i => i.OpCode == OpCodes.Xor);
+        var frameMask = ins[xorIdx - 1].GetLdcI4Value();
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(packed.AsSpan(0, 4)) ^ frameMask;
         var result = new List<byte[]>(count);
         var offset = 4;
         for (var i = 0; i < count; i++)
         {
-            var len = BinaryPrimitives.ReadInt32LittleEndian(packed.AsSpan(offset, 4));
+            var len = BinaryPrimitives.ReadInt32LittleEndian(packed.AsSpan(offset, 4)) ^ unchecked(frameMask + i * 0x45D9F3B);
             offset += 4;
             result.Add(packed.AsSpan(offset, len).ToArray());
             offset += len;

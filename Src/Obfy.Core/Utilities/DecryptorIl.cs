@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
@@ -30,10 +31,182 @@ internal static class DecryptorIl
             });
 
     /// <summary>
-    /// Emits <c>static byte[] D(byte[] data, byte[] key, int index)</c> mixing the per-entry
-    /// index into the XOR keystream so distinct constants at different indices never share a pad.
+    /// Emits <c>static byte[] D(byte[] data, byte[] key)</c> matching
+    /// <see cref="EncryptionHelper.EncryptBytesSaltedXor"/>.
     /// </summary>
-    public static MethodDef CreateIndexedXorDecryptBytes(ModuleDef module, string name, MethodAttributes attributes) =>
+    public static MethodDef CreateSaltedXorDecryptBytes(ModuleDef module, string name, MethodAttributes attributes)
+    {
+        var method = new MethodDefUser(
+            name,
+            MethodSig.CreateStatic(
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Byte)),
+            attributes);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var resultLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var payloadLenLocal = new Local(module.CorLibTypes.Int32);
+        var stateLocal = new Local(module.CorLibTypes.Int32);
+        var iLocal = new Local(module.CorLibTypes.Int32);
+        var k0Local = new Local(module.CorLibTypes.Int32);
+        var saltByteLocal = new Local(module.CorLibTypes.Int32);
+        var k1Local = new Local(module.CorLibTypes.Int32);
+        body.Variables.Add(resultLocal);
+        body.Variables.Add(payloadLenLocal);
+        body.Variables.Add(stateLocal);
+        body.Variables.Add(iLocal);
+        body.Variables.Add(k0Local);
+        body.Variables.Add(saltByteLocal);
+        body.Variables.Add(k1Local);
+
+        var argExCtor = CreateArgumentExceptionStringCtor(module);
+        var checkKey = Instruction.Create(OpCodes.Ldarg_1);
+        var validArgs = Instruction.Create(OpCodes.Ldarg_0);
+        var throwArg = Instruction.Create(OpCodes.Ldstr, "Invalid salted XOR payload or key.");
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, throwArg));
+
+        body.Instructions.Add(checkKey);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, validArgs));
+
+        body.Instructions.Add(throwArg);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+
+        // payloadLen = data.Length - 8; result = new byte[payloadLen];
+        body.Instructions.Add(validArgs);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, payloadLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, payloadLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+
+        // state = seed0 ^ (seed1 * 0x9E3779B9)
+        EmitArg0LittleEndianInt32(body, 0);
+        EmitArg0LittleEndianInt32(body, 4);
+        body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)0x9E3779B9u)));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, stateLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        var loopStart = Instruction.Create(OpCodes.Ldarg_1);
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        // k0 = key[i % key.Length]
+        body.Instructions.Add(loopStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Rem_Un));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, k0Local));
+
+        // saltByte = data[i & 7]
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(7));
+        body.Instructions.Add(Instruction.Create(OpCodes.And));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, saltByteLocal));
+
+        // k1 = key[(i + saltByte) % key.Length]
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, saltByteLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Rem_Un));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, k1Local));
+
+        // state ^= (k0 + (i * 0x9E3779B9)) ^ ((k1 << 16) | saltByte)
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, k0Local));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)0x9E3779B9u)));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, k1Local));
+        body.Instructions.Add(Instruction.CreateLdcI4(16));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, saltByteLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, stateLocal));
+
+        EmitXorShiftRight(body, stateLocal, 16);
+        EmitMulConst(body, stateLocal, unchecked((int)0x85EBCA6Bu));
+        EmitXorShiftRight(body, stateLocal, 13);
+        EmitMulConst(body, stateLocal, unchecked((int)0xC2B2AE35u));
+        EmitXorShiftRight(body, stateLocal, 16);
+
+        // result[i] = (byte)(data[i + 8] ^ (state ^ (state >>> 8)))
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, payloadLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopStart));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    /// <summary>
+    /// Emits <c>static byte[] D(byte[] data, byte[] key, int index)</c> mixing the per-entry
+    /// index, per-build <paramref name="saltSeed"/>, and key bytes via a 32-bit ARX permutation.
+    /// </summary>
+    public static MethodDef CreateIndexedXorDecryptBytes(
+        ModuleDef module,
+        string name,
+        MethodAttributes attributes,
+        int saltSeed = 0) =>
         CreateXorDecryptBytesCore(
             module,
             name,
@@ -45,6 +218,14 @@ internal static class DecryptorIl
                 module.CorLibTypes.Int32),
             emitKeyByte: (body, iLocal) =>
             {
+                var k0Local = new Local(module.CorLibTypes.Int32);
+                var k1Local = new Local(module.CorLibTypes.Int32);
+                var sLocal = new Local(module.CorLibTypes.Int32);
+                body.Variables.Add(k0Local);
+                body.Variables.Add(k1Local);
+                body.Variables.Add(sLocal);
+
+                // k0 = key[(i + index) % key.Length]
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
@@ -54,15 +235,56 @@ internal static class DecryptorIl
                 body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
                 body.Instructions.Add(Instruction.Create(OpCodes.Rem_Un));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, k0Local));
 
+                // k1 = key[(i + index * 7 + 13) % key.Length]
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
-                body.Instructions.Add(Instruction.CreateLdcI4(31));
+                body.Instructions.Add(Instruction.CreateLdcI4(7));
                 body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.CreateLdcI4(13));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+                body.Instructions.Add(Instruction.Create(OpCodes.Rem_Un));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, k1Local));
+
+                // s = (saltSeed ^ (index * 0x9E3779B9) ^ (i * 0x85EBCA6B)) + (k0 ^ (k1 << 8))
+                body.Instructions.Add(Instruction.CreateLdcI4(saltSeed));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
-                body.Instructions.Add(Instruction.CreateLdcI4(8));
-                body.Instructions.Add(Instruction.Create(OpCodes.Shr));
+                body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)0x9E3779B9u)));
+                body.Instructions.Add(Instruction.Create(OpCodes.Mul));
                 body.Instructions.Add(Instruction.Create(OpCodes.Xor));
-                body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)0x85EBCA6Bu)));
+                body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+                body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, k0Local));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, k1Local));
+                body.Instructions.Add(Instruction.CreateLdcI4(8));
+                body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+                body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, sLocal));
+
+                EmitXorShiftRight(body, sLocal, 15);
+                EmitMulConst(body, sLocal, unchecked((int)0x85EBCA6Bu));
+                EmitXorShiftRight(body, sLocal, 13);
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)((uint)saltSeed >> 7))));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, sLocal));
+                EmitMulConst(body, sLocal, unchecked((int)0xC2B2AE35u));
+                EmitXorShiftRight(body, sLocal, 16);
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(8));
+                body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
                 body.Instructions.Add(Instruction.Create(OpCodes.Xor));
             });
 
@@ -83,7 +305,25 @@ internal static class DecryptorIl
         body.Variables.Add(resultLocal);
         body.Variables.Add(iLocal);
 
+        var argExCtor = CreateArgumentExceptionStringCtor(module);
+        var throwArg = Instruction.Create(OpCodes.Ldstr, "Invalid XOR payload or key.");
+        var validArgs = Instruction.Create(OpCodes.Ldarg_0);
+
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, validArgs));
+
+        body.Instructions.Add(throwArg);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+
+        body.Instructions.Add(validArgs);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
@@ -145,6 +385,7 @@ internal static class DecryptorIl
         var bufferType = FrameworkReferences.Type(module, "System", "Buffer");
         var disposableType = FrameworkReferences.Type(module, "System", "IDisposable");
         var transformType = FrameworkReferences.Type(module, "System.Security.Cryptography", "ICryptoTransform");
+        var argExCtor = CreateArgumentExceptionStringCtor(module);
 
         var aesCreate = new MemberRefUser(module, "Create",
             MethodSig.CreateStatic(new ClassSig(aesType)), aesType);
@@ -185,9 +426,24 @@ internal static class DecryptorIl
         body.Variables.Add(transformLocal);
         body.Variables.Add(resultLocal);
 
+        var tryStart = Instruction.Create(OpCodes.Call, aesCreate);
+        var throwArg = Instruction.Create(OpCodes.Ldstr, "AES payload is shorter than the 16-byte IV.");
+
+        // Guard: if (data == null || data.Length < 16) throw new ArgumentException(...);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(16));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, tryStart));
+
+        body.Instructions.Add(throwArg);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+
         // try { aes = Aes.Create(); aes.Key = key; ... result = transform.TransformFinalBlock(...); }
         // finally { transform?.Dispose(); aes?.Dispose(); }
-        var tryStart = Instruction.Create(OpCodes.Call, aesCreate);
         var finallyStart = Instruction.Create(OpCodes.Ldloc, transformLocal);
         var checkAes = Instruction.Create(OpCodes.Ldloc, aesLocal);
         var endFinally = Instruction.Create(OpCodes.Endfinally);
@@ -353,7 +609,8 @@ internal static class DecryptorIl
         FieldDef indexXorField,
         MethodDef bytesDecrypt,
         MethodDef utf16ToString,
-        string name = "Decrypt")
+        string name = "Decrypt",
+        int indexOffset = 0)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         var method = new MethodDefUser(
@@ -374,6 +631,11 @@ internal static class DecryptorIl
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, indexXorField));
         body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        if (indexOffset != 0)
+        {
+            body.Instructions.Add(Instruction.CreateLdcI4(indexOffset));
+            body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        }
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, indexLocal));
 
         var decryptLabel = Instruction.Create(OpCodes.Ldsfld, stringsField);
@@ -418,26 +680,42 @@ internal static class DecryptorIl
     }
 
     /// <summary>
-    /// Emits IL that stores <paramref name="key"/> into <paramref name="keyField"/> after XOR-decoding
-    /// each byte with <c>mask ^ index</c>, so the raw key bytes are not a contiguous literal dump.
+    /// Emits IL that stores <paramref name="key"/> into <paramref name="keyField"/> using
+    /// per-build CSPRNG parameters (<c>mask</c>, <c>addend</c>, <c>stride</c>) and a
+    /// Fisher-Yates shuffled write order so raw key bytes never follow a fixed pattern.
     /// </summary>
     public static void EmitEncodedKey(CilBody body, ModuleDef module, FieldDef keyField, byte[] key)
     {
-        var mask = (byte)((key.Length * 17 + 0x5A) & 0xFF);
+        ArgumentNullException.ThrowIfNull(key);
+
+        var paramsBytes = RandomNumberGenerator.GetBytes(3);
+        var mask = paramsBytes[0];
+        var addend = paramsBytes[1];
+        var stride = (byte)(paramsBytes[2] | 1);
+
+        var order = new int[key.Length];
+        for (var i = 0; i < order.Length; i++)
+            order[i] = i;
+        for (var i = order.Length - 1; i > 0; i--)
+        {
+            var j = RandomNumberGenerator.GetInt32(i + 1);
+            (order[i], order[j]) = (order[j], order[i]);
+        }
 
         body.Instructions.Add(Instruction.CreateLdcI4(key.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
 
-        for (var i = 0; i < key.Length; i++)
+        foreach (var idx in order)
         {
-            var encoded = (byte)(key[i] ^ mask ^ (byte)i);
+            var offset = (byte)unchecked(idx * stride + addend);
+            var encoded = (byte)(unchecked((byte)(key[idx] + offset)) ^ mask);
             body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-            body.Instructions.Add(Instruction.CreateLdcI4(i));
+            body.Instructions.Add(Instruction.CreateLdcI4(idx));
             body.Instructions.Add(Instruction.CreateLdcI4(encoded));
             body.Instructions.Add(Instruction.CreateLdcI4(mask));
             body.Instructions.Add(Instruction.Create(OpCodes.Xor));
-            body.Instructions.Add(Instruction.CreateLdcI4(i));
-            body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            body.Instructions.Add(Instruction.CreateLdcI4(offset));
+            body.Instructions.Add(Instruction.Create(OpCodes.Sub));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
             body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
         }
@@ -447,8 +725,8 @@ internal static class DecryptorIl
 
     /// <summary>
     /// Emits IL that builds a <c>byte[][]</c> from <paramref name="blobs"/> and stores it in
-    /// <paramref name="field"/>. The bytes live in one RVA field. A fixed loop copies them out,
-    /// so the static constructor does not grow by one store per byte.
+    /// <paramref name="field"/>. The bytes live in one RVA field with XOR-masked count and entry
+    /// length framing decoded at runtime.
     /// </summary>
     public static void EmitByteArrayArray(CilBody body, ModuleDef module, FieldDef field, IReadOnlyList<byte[]> blobs)
     {
@@ -461,18 +739,21 @@ internal static class DecryptorIl
             return;
         }
 
-        var packed = PackBlobs(blobs);
+        var frameMask = GenerateFrameMask();
+        var packed = PackBlobs(blobs, frameMask);
         var rvaField = CreateRvaField(module, field, packed);
         body.InitLocals = true;
 
         var packedLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
         var arraysLocal = new Local(new SZArraySig(new SZArraySig(module.CorLibTypes.Byte)));
+        var countLocal = new Local(module.CorLibTypes.Int32);
         var indexLocal = new Local(module.CorLibTypes.Int32);
         var offsetLocal = new Local(module.CorLibTypes.Int32);
         var lengthLocal = new Local(module.CorLibTypes.Int32);
         var itemLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
         body.Variables.Add(packedLocal);
         body.Variables.Add(arraysLocal);
+        body.Variables.Add(countLocal);
         body.Variables.Add(indexLocal);
         body.Variables.Add(offsetLocal);
         body.Variables.Add(lengthLocal);
@@ -506,7 +787,15 @@ internal static class DecryptorIl
         body.Instructions.Add(Instruction.Create(OpCodes.Call, initArray));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, packedLocal));
 
-        body.Instructions.Add(Instruction.CreateLdcI4(blobs.Count));
+        // Decode masked entry count from bytes [0..4).
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, offsetLocal));
+        EmitLittleEndianInt32(body, packedLocal, offsetLocal);
+        body.Instructions.Add(Instruction.CreateLdcI4(frameMask));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, countLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, countLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, byteArrayArray));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, arraysLocal));
 
@@ -515,10 +804,13 @@ internal static class DecryptorIl
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, indexLocal));
 
-        var loop = Instruction.Create(OpCodes.Ldloc, packedLocal);
-        body.Instructions.Add(loop);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
-        EmitLittleEndianInt32(body, packedLocal, offsetLocal);
+        var loop = EmitLittleEndianInt32(body, packedLocal, offsetLocal);
+        body.Instructions.Add(Instruction.CreateLdcI4(frameMask));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(0x45D9F3B));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lengthLocal));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
@@ -553,25 +845,38 @@ internal static class DecryptorIl
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, indexLocal));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(blobs.Count));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, countLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, loop));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, arraysLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, field));
     }
 
-    private static byte[] PackBlobs(IReadOnlyList<byte[]> blobs)
+    internal static int GenerateFrameMask()
+    {
+        int mask;
+        do
+        {
+            mask = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+        }
+        while (mask == 0);
+        return mask;
+    }
+
+    internal static byte[] PackBlobs(IReadOnlyList<byte[]> blobs, int frameMask)
     {
         var size = 4;
         foreach (var blob in blobs)
             size = checked(size + 4 + blob.Length);
 
         var packed = new byte[size];
-        BinaryPrimitives.WriteInt32LittleEndian(packed.AsSpan(0, 4), blobs.Count);
+        BinaryPrimitives.WriteInt32LittleEndian(packed.AsSpan(0, 4), blobs.Count ^ frameMask);
         var offset = 4;
-        foreach (var blob in blobs)
+        for (var i = 0; i < blobs.Count; i++)
         {
-            BinaryPrimitives.WriteInt32LittleEndian(packed.AsSpan(offset, 4), blob.Length);
+            var blob = blobs[i];
+            var maskedLength = blob.Length ^ unchecked(frameMask + i * 0x45D9F3B);
+            BinaryPrimitives.WriteInt32LittleEndian(packed.AsSpan(offset, 4), maskedLength);
             offset += 4;
             blob.CopyTo(packed.AsSpan(offset));
             offset += blob.Length;
@@ -636,12 +941,59 @@ internal static class DecryptorIl
         return rvaField;
     }
 
-    /// <summary>
-    /// Pushes a little-endian int32 read from <paramref name="packed"/> at <paramref name="offset"/>.
-    /// </summary>
-    private static void EmitLittleEndianInt32(CilBody body, Local packed, Local offset)
+    private static MemberRefUser CreateArgumentExceptionStringCtor(ModuleDef module)
     {
-        // The loop label already pushed packed and offset for the first byte.
+        var argExType = FrameworkReferences.Type(module, "System", "ArgumentException");
+        return new MemberRefUser(
+            module,
+            ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String),
+            argExType);
+    }
+
+    private static void EmitArg0LittleEndianInt32(CilBody body, int baseOffset)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.CreateLdcI4(baseOffset));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        for (var shift = 8; shift <= 24; shift += 8)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.CreateLdcI4(baseOffset + (shift / 8)));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+            body.Instructions.Add(Instruction.CreateLdcI4(shift));
+            body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+            body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        }
+    }
+
+    private static void EmitXorShiftRight(CilBody body, Local stateLocal, int shift)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(shift));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, stateLocal));
+    }
+
+    private static void EmitMulConst(CilBody body, Local stateLocal, int factor)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(factor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, stateLocal));
+    }
+
+    /// <summary>
+    /// Pushes a little-endian int32 read from <paramref name="packed"/> at <paramref name="offset"/>
+    /// and returns the first emitted instruction so loop branches can target it directly.
+    /// </summary>
+    private static Instruction EmitLittleEndianInt32(CilBody body, Local packed, Local offset)
+    {
+        var first = Instruction.Create(OpCodes.Ldloc, packed);
+        body.Instructions.Add(first);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offset));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
         for (var shift = 8; shift <= 24; shift += 8)
         {
@@ -654,5 +1006,7 @@ internal static class DecryptorIl
             body.Instructions.Add(Instruction.Create(OpCodes.Shl));
             body.Instructions.Add(Instruction.Create(OpCodes.Or));
         }
+
+        return first;
     }
 }

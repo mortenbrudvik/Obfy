@@ -9,6 +9,21 @@ namespace Obfy.Core.Utilities;
 /// </summary>
 internal static class ControlFlowFlattener
 {
+    internal enum BlockExitKind
+    {
+        Fallthrough,
+        ReturnOrThrow,
+        Branch,
+        CondBranch
+    }
+
+    internal readonly record struct BlockExit(
+        BlockExitKind Kind,
+        int TargetBlock = -1,
+        int FallthroughBlock = -1,
+        OpCode? CondBranchOpCode = null,
+        Instruction? TerminalInstruction = null);
+
     public static bool Flatten(MethodDef method, Random random)
     {
         var body = method.Body;
@@ -21,7 +36,7 @@ internal static class ControlFlowFlattener
 
         foreach (var instr in instructions)
         {
-            if (instr.OpCode.Code == Code.Jmp)
+            if (instr.OpCode.Code is Code.Jmp or Code.Leave or Code.Leave_S)
                 return false;
         }
 
@@ -72,116 +87,174 @@ internal static class ControlFlowFlattener
         }
 
         // Validate every block exit and branch target before mutating body.Variables or InitLocals.
+        var blockBodies = new List<List<Instruction>>(blocks.Count);
+        var exits = new List<BlockExit>(blocks.Count);
         for (var b = 0; b < blocks.Count; b++)
         {
-            var last = instructions[blocks[b].End - 1];
-            var flow = last.OpCode.FlowControl;
-            if (flow == FlowControl.Branch)
-            {
-                if (last.Operand is not Instruction target || !instrToBlock.ContainsKey(target))
-                    return false;
-            }
-            else if (flow == FlowControl.Cond_Branch)
-            {
-                if (last.Operand is not Instruction condTarget ||
-                    !instrToBlock.ContainsKey(condTarget) ||
-                    b + 1 >= blocks.Count)
-                {
-                    return false;
-                }
-            }
-        }
-
-        var states = new int[blocks.Count];
-        var used = new HashSet<int>();
-        for (var i = 0; i < blocks.Count; i++)
-        {
-            int state;
-            do
-            {
-                state = random.Next(1, 1_000_000);
-            } while (!used.Add(state));
-            states[i] = state;
-        }
-
-        var stateVar = new Local(method.Module.CorLibTypes.Int32);
-        var dispatcher = Instruction.Create(OpCodes.Nop);
-        var blockHeads = blocks.Select(_ => Instruction.Create(OpCodes.Nop)).ToList();
-
-        var rebuilt = new List<Instruction>
-        {
-            Instruction.CreateLdcI4(states[0]),
-            Instruction.Create(OpCodes.Stloc, stateVar),
-            dispatcher
-        };
-
-        for (var b = 0; b < blocks.Count; b++)
-        {
-            rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
-            rebuilt.Add(Instruction.CreateLdcI4(states[b]));
-            rebuilt.Add(Instruction.Create(OpCodes.Beq, blockHeads[b]));
-        }
-
-        // Unknown state is unreachable; branch to the first block so value-returning methods
-        // stay verifiable (a bare ret would be an empty-stack return of int/object/etc.).
-        rebuilt.Add(Instruction.Create(OpCodes.Br, blockHeads[0]));
-
-        for (var b = 0; b < blocks.Count; b++)
-        {
-            rebuilt.Add(blockHeads[b]);
             var (start, end) = blocks[b];
             var last = instructions[end - 1];
             var flow = last.OpCode.FlowControl;
             var copyEnd = flow is FlowControl.Branch or FlowControl.Cond_Branch ? end - 1 : end;
 
+            var blockBody = new List<Instruction>(copyEnd - start);
             for (var i = start; i < copyEnd; i++)
-                rebuilt.Add(instructions[i]);
+                blockBody.Add(instructions[i]);
+            blockBodies.Add(blockBody);
 
             if (flow is FlowControl.Return or FlowControl.Throw)
             {
-                if (copyEnd != end)
-                    rebuilt.Add(last);
+                exits.Add(new BlockExit(
+                    BlockExitKind.ReturnOrThrow,
+                    TerminalInstruction: copyEnd != end ? last : null));
             }
-            else if (flow == FlowControl.Branch && last.Operand is Instruction target)
+            else if (flow == FlowControl.Branch)
             {
-                var tb = instrToBlock[target];
-                rebuilt.Add(Instruction.CreateLdcI4(states[tb]));
-                rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
-                rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
+                if (last.Operand is not Instruction target || !instrToBlock.TryGetValue(target, out var tb))
+                    return false;
+                exits.Add(new BlockExit(BlockExitKind.Branch, TargetBlock: tb));
             }
-            else if (flow == FlowControl.Cond_Branch && last.Operand is Instruction condTarget)
+            else if (flow == FlowControl.Cond_Branch)
             {
-                var tb = instrToBlock[condTarget];
-                var fallthrough = b + 1;
+                if (last.Operand is not Instruction condTarget ||
+                    !instrToBlock.TryGetValue(condTarget, out var tb) ||
+                    b + 1 >= blocks.Count)
+                {
+                    return false;
+                }
 
-                var trueHead = Instruction.Create(OpCodes.Nop);
-                rebuilt.Add(Instruction.Create(last.OpCode, trueHead));
-                rebuilt.Add(Instruction.CreateLdcI4(states[fallthrough]));
-                rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
-                rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
-                rebuilt.Add(trueHead);
-                rebuilt.Add(Instruction.CreateLdcI4(states[tb]));
-                rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
-                rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
+                exits.Add(new BlockExit(
+                    BlockExitKind.CondBranch,
+                    TargetBlock: tb,
+                    FallthroughBlock: b + 1,
+                    CondBranchOpCode: last.OpCode));
+            }
+            else if (b + 1 < blocks.Count)
+            {
+                exits.Add(new BlockExit(BlockExitKind.Fallthrough, TargetBlock: b + 1));
+            }
+            else if (last.OpCode != OpCodes.Ret)
+            {
+                exits.Add(new BlockExit(
+                    BlockExitKind.ReturnOrThrow,
+                    TerminalInstruction: Instruction.Create(OpCodes.Ret)));
             }
             else
             {
-                if (b + 1 < blocks.Count)
+                exits.Add(new BlockExit(BlockExitKind.ReturnOrThrow));
+            }
+        }
+
+        return FlattenPreparedBlocks(method, blockBodies, exits, random);
+    }
+
+    /// <summary>
+    /// Rewrites a method's prepared blocks into a shuffled <see cref="OpCodes.Switch"/> dispatcher
+    /// with masked slot indices, XOR-delta state transitions, and bogus trap arms.
+    /// </summary>
+    internal static bool FlattenPreparedBlocks(
+        MethodDef method,
+        IReadOnlyList<List<Instruction>> blockBodies,
+        IReadOnlyList<BlockExit> exits,
+        Random random)
+    {
+        var body = method.Body;
+        if (body == null || blockBodies.Count < 2 || blockBodies.Count != exits.Count)
+            return false;
+
+        var blockCount = blockBodies.Count;
+        var bogusSlots = random.Next(2, 5);
+        var switchLen = blockCount + bogusSlots;
+
+        var allSlots = new int[switchLen];
+        for (var i = 0; i < switchLen; i++)
+            allSlots[i] = i;
+        Shuffle(allSlots, random);
+
+        var baseOffset = random.Next(0x1000, 0x10000000);
+        var dispatchXor = random.Next(0x1000, int.MaxValue);
+
+        var states = new int[blockCount];
+        for (var b = 0; b < blockCount; b++)
+            states[b] = unchecked((allSlots[b] + baseOffset) ^ dispatchXor);
+
+        var emitOrder = ShuffledBlockOrder(blockCount, random);
+        var stateVar = new Local(method.Module.CorLibTypes.Int32);
+        var dispatcher = Instruction.Create(OpCodes.Nop);
+        var blockHeads = new Instruction[blockCount];
+        for (var b = 0; b < blockCount; b++)
+            blockHeads[b] = Instruction.Create(OpCodes.Nop);
+
+        var invalidOpExType = FrameworkReferences.Type(method.Module, "System", "InvalidOperationException");
+        var invalidOpExCtor = new MemberRefUser(
+            method.Module, ".ctor", MethodSig.CreateInstance(method.Module.CorLibTypes.Void), invalidOpExType);
+
+        var defaultTrap = Instruction.Create(OpCodes.Newobj, invalidOpExCtor);
+        var bogusTraps = new Instruction[bogusSlots];
+        for (var k = 0; k < bogusSlots; k++)
+            bogusTraps[k] = Instruction.Create(OpCodes.Newobj, invalidOpExCtor);
+
+        var switchTargets = new Instruction[switchLen];
+        for (var b = 0; b < blockCount; b++)
+            switchTargets[allSlots[b]] = blockHeads[b];
+        for (var k = 0; k < bogusSlots; k++)
+            switchTargets[allSlots[blockCount + k]] = bogusTraps[k];
+
+        var rebuilt = new List<Instruction>
+        {
+            Instruction.CreateLdcI4(states[0]),
+            Instruction.Create(OpCodes.Stloc, stateVar),
+            dispatcher,
+            Instruction.Create(OpCodes.Ldloc, stateVar),
+            Instruction.CreateLdcI4(dispatchXor),
+            Instruction.Create(OpCodes.Xor),
+            Instruction.CreateLdcI4(baseOffset),
+            Instruction.Create(OpCodes.Sub),
+            Instruction.Create(OpCodes.Switch, switchTargets),
+            Instruction.Create(OpCodes.Br, defaultTrap)
+        };
+
+        foreach (var b in emitOrder)
+        {
+            rebuilt.Add(blockHeads[b]);
+            rebuilt.AddRange(blockBodies[b]);
+
+            var exit = exits[b];
+            switch (exit.Kind)
+            {
+                case BlockExitKind.ReturnOrThrow:
+                    if (exit.TerminalInstruction != null)
+                        rebuilt.Add(exit.TerminalInstruction);
+                    break;
+
+                case BlockExitKind.Branch:
+                case BlockExitKind.Fallthrough:
+                    EmitXorStateTransition(rebuilt, stateVar, states[b], states[exit.TargetBlock], dispatcher);
+                    break;
+
+                case BlockExitKind.CondBranch:
                 {
-                    rebuilt.Add(Instruction.CreateLdcI4(states[b + 1]));
-                    rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
-                    rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
-                }
-                else if (last.OpCode != OpCodes.Ret)
-                {
-                    rebuilt.Add(Instruction.Create(OpCodes.Ret));
+                    var trueHead = Instruction.Create(OpCodes.Nop);
+                    rebuilt.Add(Instruction.Create(ToLongBranchOpCode(exit.CondBranchOpCode!), trueHead));
+                    EmitXorStateTransition(rebuilt, stateVar, states[b], states[exit.FallthroughBlock], dispatcher);
+                    rebuilt.Add(trueHead);
+                    EmitXorStateTransition(rebuilt, stateVar, states[b], states[exit.TargetBlock], dispatcher);
+                    break;
                 }
             }
+        }
+
+        rebuilt.Add(defaultTrap);
+        rebuilt.Add(Instruction.Create(OpCodes.Throw));
+        foreach (var bogus in bogusTraps)
+        {
+            rebuilt.Add(bogus);
+            rebuilt.Add(Instruction.Create(OpCodes.Throw));
         }
 
         body.Variables.Add(stateVar);
         body.InitLocals = true;
 
+        var instructions = body.Instructions;
         instructions.Clear();
         foreach (var instr in rebuilt)
             instructions.Add(instr);
@@ -197,6 +270,74 @@ internal static class ControlFlowFlattener
         body.UpdateInstructionOffsets();
         return true;
     }
+
+    private static void EmitXorStateTransition(
+        List<Instruction> rebuilt,
+        Local stateVar,
+        int currentState,
+        int nextState,
+        Instruction dispatcher)
+    {
+        rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
+        rebuilt.Add(Instruction.CreateLdcI4(currentState ^ nextState));
+        rebuilt.Add(Instruction.Create(OpCodes.Xor));
+        rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
+        rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
+    }
+
+    private static int[] ShuffledBlockOrder(int blockCount, Random random)
+    {
+        var order = new int[blockCount];
+        for (var i = 0; i < blockCount; i++)
+            order[i] = i;
+
+        Shuffle(order, random);
+
+        // Ensure physical emission order is genuinely permuted whenever >= 2 blocks exist.
+        if (blockCount >= 2 && IsIdentityOrder(order))
+        {
+            var swapIndex = random.Next(1, blockCount);
+            (order[0], order[swapIndex]) = (order[swapIndex], order[0]);
+        }
+
+        return order;
+    }
+
+    private static bool IsIdentityOrder(int[] order)
+    {
+        for (var i = 0; i < order.Length; i++)
+        {
+            if (order[i] != i)
+                return false;
+        }
+        return true;
+    }
+
+    private static void Shuffle(int[] values, Random random)
+    {
+        for (var i = values.Length - 1; i > 0; i--)
+        {
+            var j = random.Next(i + 1);
+            (values[i], values[j]) = (values[j], values[i]);
+        }
+    }
+
+    private static OpCode ToLongBranchOpCode(OpCode opCode) => opCode.Code switch
+    {
+        Code.Brfalse_S => OpCodes.Brfalse,
+        Code.Brtrue_S => OpCodes.Brtrue,
+        Code.Beq_S => OpCodes.Beq,
+        Code.Bge_S => OpCodes.Bge,
+        Code.Bgt_S => OpCodes.Bgt,
+        Code.Ble_S => OpCodes.Ble,
+        Code.Blt_S => OpCodes.Blt,
+        Code.Bne_Un_S => OpCodes.Bne_Un,
+        Code.Bge_Un_S => OpCodes.Bge_Un,
+        Code.Bgt_Un_S => OpCodes.Bgt_Un,
+        Code.Ble_Un_S => OpCodes.Ble_Un,
+        Code.Blt_Un_S => OpCodes.Blt_Un,
+        _ => opCode
+    };
 
     internal static SortedSet<int> CollectLeaders(IList<Instruction> instructions)
     {

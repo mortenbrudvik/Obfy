@@ -27,7 +27,12 @@ public static class VmImporter
         IReadOnlyList<ITypeDefOrRef> types,
         IReadOnlyList<ITypeDefOrRef> returnTypes,
         IReadOnlyList<ITypeDefOrRef>? argumentTypes = null,
-        IReadOnlyList<int>? argumentCounts = null)
+        IReadOnlyList<int>? argumentCounts = null,
+        byte[]? localCounts = null,
+        byte[]? maxStacks = null,
+        byte opMapMask = 0,
+        byte xorKeyMask = 0,
+        int idMask = 0)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(code);
@@ -53,15 +58,37 @@ public static class VmImporter
         if (argumentTypes.Count != declared)
             throw new ArgumentException("argumentTypes length must equal the sum of argumentCounts.", nameof(argumentTypes));
 
+        if (localCounts is null)
+        {
+            localCounts = new byte[starts.Length];
+            Array.Fill(localCounts, (byte)255);
+        }
+        else if (localCounts.Length != starts.Length)
+        {
+            throw new ArgumentException("localCounts length must match starts.", nameof(localCounts));
+        }
+
+        if (maxStacks is null)
+        {
+            maxStacks = new byte[starts.Length];
+            Array.Fill(maxStacks, (byte)VmIsa.MaxEvalStack);
+        }
+        else if (maxStacks.Length != starts.Length)
+        {
+            throw new ArgumentException("maxStacks length must match starts.", nameof(maxStacks));
+        }
+
         var dest = context.RequireModule();
         var vmType = CopyVmType(dest);
         RetargetCorlib(vmType, dest);
-        ReplaceCctor(vmType, dest, code, starts, opMap, xorKey, methods, fields, types, returnTypes, argumentTypes, argumentCounts);
+        ReplaceCctor(
+            vmType, dest, code, starts, opMap, xorKey, methods, fields, types, returnTypes,
+            argumentTypes, argumentCounts, localCounts, maxStacks, opMapMask, xorKeyMask, idMask);
         RuntimeInjection.Register(context, vmType, RuntimeHelperOptions.Interpreter);
         return vmType;
     }
 
-    public static void WriteStub(MethodDef method, MethodDef run, int id)
+    public static void WriteStub(MethodDef method, MethodDef run, int id, int idMask = 0)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(run);
@@ -69,7 +96,7 @@ public static class VmImporter
             ?? throw new InvalidOperationException("Virtualization failed: stub method has no module.");
         var argc = method.Parameters.Count;
         var body = new CilBody { MaxStack = 8 };
-        body.Instructions.Add(Instruction.CreateLdcI4(id));
+        body.Instructions.Add(Instruction.CreateLdcI4(id ^ idMask));
         body.Instructions.Add(Instruction.CreateLdcI4(argc));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Object.ToTypeDefOrRef()));
         for (var i = 0; i < argc; i++)
@@ -496,7 +523,12 @@ public static class VmImporter
         IReadOnlyList<ITypeDefOrRef> types,
         IReadOnlyList<ITypeDefOrRef> returnTypes,
         IReadOnlyList<ITypeDefOrRef> argumentTypes,
-        IReadOnlyList<int> argumentCounts)
+        IReadOnlyList<int> argumentCounts,
+        byte[] localCounts,
+        byte[] maxStacks,
+        byte opMapMask,
+        byte xorKeyMask,
+        int idMask)
     {
         var existing = vmType.FindStaticConstructor();
         if (existing is not null)
@@ -517,6 +549,14 @@ public static class VmImporter
 
         BuildResolvers(vmType, dest, methods, fields, types, returnTypes, argumentTypes);
 
+        var maskedOpMap = new byte[opMap.Length];
+        for (var i = 0; i < opMap.Length; i++)
+            maskedOpMap[i] = (byte)(opMap[i] ^ (byte)(opMapMask ^ (i * 31)));
+
+        var maskedXorKey = new byte[xorKey.Length];
+        for (var i = 0; i < xorKey.Length; i++)
+            maskedXorKey[i] = (byte)(xorKey[i] ^ (byte)(xorKeyMask ^ (i * 17)));
+
         var cctor = new MethodDefUser(
             ".cctor",
             MethodSig.CreateStatic(dest.CorLibTypes.Void),
@@ -527,12 +567,17 @@ public static class VmImporter
 
         EmitByteArray(body, dest, vmType, code, initArray, "rva_code");
         EmitIntArray(body, dest, vmType, starts, initArray, "rva_starts");
-        EmitByteArray(body, dest, vmType, opMap, initArray, "rva_opMap");
-        EmitByteArray(body, dest, vmType, xorKey, initArray, "rva_xorKey");
+        EmitByteArray(body, dest, vmType, maskedOpMap, initArray, "rva_opMap");
+        EmitByteArray(body, dest, vmType, maskedXorKey, initArray, "rva_xorKey");
         body.Instructions.Add(Instruction.CreateLdcI4(methods.Count));
         body.Instructions.Add(Instruction.CreateLdcI4(fields.Count));
         body.Instructions.Add(Instruction.CreateLdcI4(types.Count));
         EmitIntArray(body, dest, vmType, argumentCounts as int[] ?? argumentCounts.ToArray(), initArray, "rva_argCounts");
+        EmitByteArray(body, dest, vmType, localCounts, initArray, "rva_localCounts");
+        EmitByteArray(body, dest, vmType, maxStacks, initArray, "rva_maxStacks");
+        body.Instructions.Add(Instruction.CreateLdcI4(opMapMask));
+        body.Instructions.Add(Instruction.CreateLdcI4(xorKeyMask));
+        body.Instructions.Add(Instruction.CreateLdcI4(idMask));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, init));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.UpdateInstructionOffsets();

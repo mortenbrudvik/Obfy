@@ -20,7 +20,7 @@ public class VmSeedTests : IDisposable
         var map = VmSeed.CreateOpMap(new byte[32]);
         map.Length.ShouldBe(256);
         var used = map.Where(b => b != 0xFF).OrderBy(b => b).ToArray();
-        used.ShouldBe(Enumerable.Range(1, 77).Select(i => (byte)i).ToArray());
+        used.ShouldBe(Enumerable.Range(1, 78).Select(i => (byte)i).ToArray());
     }
 
     [Fact]

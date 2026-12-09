@@ -6,6 +6,11 @@ using dnlib.DotNet.Emit;
 namespace Obfy.Core.Virtualization;
 
 /// <summary>
+/// A virtualized method's encoded bytecode and exact runtime frame dimensions.
+/// </summary>
+internal sealed record EncodedMethod(MethodDef Method, byte[] Code, int LocalCount, int MaxStack);
+
+/// <summary>
 /// Encodes eligible CIL into the Obfy VM ISA. Does not mutate method bodies.
 /// </summary>
 public static class VmEncoder
@@ -35,7 +40,8 @@ public static class VmEncoder
         var selected = new List<MethodDef>();
         foreach (var method in candidates
                      .Where(static m => m is not null)
-                     .OrderBy(static m => m.DeclaringType?.FullName ?? string.Empty, StringComparer.Ordinal)
+                     .OrderByDescending(static m => ComplexityScore(m))
+                     .ThenBy(static m => m.DeclaringType?.FullName ?? string.Empty, StringComparer.Ordinal)
                      .ThenBy(static m => m.FullName, StringComparer.Ordinal))
         {
             if (selected.Count >= maxMethods)
@@ -48,13 +54,31 @@ public static class VmEncoder
         return selected;
     }
 
+    private static int ComplexityScore(MethodDef method)
+    {
+        var body = method.Body;
+        if (body is null)
+            return 0;
+
+        var instructions = body.Instructions;
+        var branchCount = 0;
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            var flow = instructions[i].OpCode.FlowControl;
+            if (flow is FlowControl.Branch or FlowControl.Cond_Branch)
+                branchCount++;
+        }
+
+        return instructions.Count + 4 * branchCount;
+    }
+
     public static bool TryEncode(
         MethodDef method,
         IReadOnlyDictionary<MethodDef, int> virtualizedIds,
         VmMemberTables tables,
         out byte[] code,
         out string? skipReason) =>
-        TryEncode(method, virtualizedIds, tables, out code, out skipReason, branchOffsetReserve: 0, methodTableReserve: 0);
+        TryEncode(method, virtualizedIds, tables, out code, out _, out _, out skipReason, branchOffsetReserve: 0, methodTableReserve: 0);
 
     internal static bool TryEncode(
         MethodDef method,
@@ -63,13 +87,27 @@ public static class VmEncoder
         out byte[] code,
         out string? skipReason,
         int branchOffsetReserve,
-        int methodTableReserve)
+        int methodTableReserve) =>
+        TryEncode(method, virtualizedIds, tables, out code, out _, out _, out skipReason, branchOffsetReserve, methodTableReserve);
+
+    internal static bool TryEncode(
+        MethodDef method,
+        IReadOnlyDictionary<MethodDef, int> virtualizedIds,
+        VmMemberTables tables,
+        out byte[] code,
+        out int localCount,
+        out int maxStack,
+        out string? skipReason,
+        int branchOffsetReserve = 0,
+        int methodTableReserve = 0)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(virtualizedIds);
         ArgumentNullException.ThrowIfNull(tables);
 
         code = Array.Empty<byte>();
+        localCount = 0;
+        maxStack = 0;
         skipReason = null;
 
         if (method.Body is null || !method.HasBody || method.IsAbstract || method.IsPinvokeImpl
@@ -157,42 +195,33 @@ public static class VmEncoder
         var typeMark = tables.Types.Count;
         var buffer = new List<byte>();
         var offsets = new Dictionary<Instruction, int>();
-        var heightAt = new Dictionary<Instruction, int>();
         var fixups = new List<(int OperandIndex, Instruction Target)>();
-        int? height = 0;
+        var effects = new List<(int Pop, int Push, bool Terminal, Instruction? Target, IList<Instruction>? SwitchTargets)>(body.Instructions.Count);
+        var instrIndices = new Dictionary<Instruction, int>(body.Instructions.Count);
         VmOp? lastOp = null;
 
         // A VM frame starts with every local as int32 zero. Locals of any other type get a typed
         // zero first, so a read before the first store (VB, F#, hand-written IL) sees the CLR value.
-        if (!TryWriteLocalInit(body, buffer, out var initReason))
+        if (!TryWriteLocalInit(body, buffer, out var maxLocalIndex, out var initReason))
         {
             skipReason = initReason;
             return false;
         }
 
-        foreach (var instr in body.Instructions)
+        var peakStack = buffer.Count > 0 ? 1 : 0;
+
+        for (var idx = 0; idx < body.Instructions.Count; idx++)
         {
-            if (heightAt.TryGetValue(instr, out var recorded))
-            {
-                if (height is int fallthrough && fallthrough != recorded)
-                {
-                    skipReason = VmSkipReasons.StackHeightMismatch;
-                    tables.Rollback(methodMark, fieldMark, typeMark);
-                    return false;
-                }
-
-                height = recorded;
-            }
-            else if (height is int fallthrough)
-            {
-                heightAt[instr] = fallthrough;
-            }
-
+            var instr = body.Instructions[idx];
+            instrIndices[instr] = idx;
             offsets[instr] = buffer.Count;
 
             var codeName = instr.OpCode.Code;
             if (codeName is Code.Nop or Code.Unaligned)
+            {
+                effects.Add((0, 0, false, null, null));
                 continue;
+            }
 
             if (codeName is Code.Volatile)
             {
@@ -201,17 +230,11 @@ public static class VmEncoder
                 return false;
             }
 
-            if (codeName is Code.Switch)
-            {
-                skipReason = VmSkipReasons.Switch;
-                tables.Rollback(methodMark, fieldMark, typeMark);
-                return false;
-            }
-
             bool written;
             int pop, push;
             bool terminal;
             Instruction? target;
+            IList<Instruction>? switchTargets;
             string? writeReason;
             VmOp op;
             try
@@ -226,6 +249,7 @@ public static class VmEncoder
                     out push,
                     out terminal,
                     out target,
+                    out switchTargets,
                     out writeReason,
                     out op);
             }
@@ -245,31 +269,106 @@ public static class VmEncoder
             }
 
             lastOp = op;
+            if (op is VmOp.Ldloc or VmOp.Stloc)
+            {
+                var localIndex = buffer[^1];
+                if (localIndex > maxLocalIndex)
+                    maxLocalIndex = localIndex;
+            }
+
             if (target is not null)
                 fixups.Add((buffer.Count - 2, target));
 
-            if (height is int current)
+            if (switchTargets is not null)
             {
-                var next = current - pop + push;
-                if (target is not null)
+                var tableStart = buffer.Count - switchTargets.Count * 2;
+                for (var k = 0; k < switchTargets.Count; k++)
+                    fixups.Add((tableStart + k * 2, switchTargets[k]));
+            }
+
+            effects.Add((pop, push, terminal, target, switchTargets));
+        }
+
+        // Fixed-point BFS over all reachable instructions so backward-branched loop bodies
+        // (entered after an unconditional br to the loop tail check) are measured in peakStack.
+        var heightAt = new Dictionary<int, int>(body.Instructions.Count);
+        var queue = new Queue<int>();
+        if (effects.Count > 0)
+        {
+            heightAt[0] = 0;
+            queue.Enqueue(0);
+        }
+
+        while (queue.Count > 0)
+        {
+            var idx = queue.Dequeue();
+            var current = heightAt[idx];
+            var effect = effects[idx];
+            var next = current - effect.Pop + effect.Push;
+            if (current < effect.Pop || next < 0)
+            {
+                skipReason = VmSkipReasons.StackHeightMismatch;
+                tables.Rollback(methodMark, fieldMark, typeMark);
+                return false;
+            }
+            if (current > peakStack)
+                peakStack = current;
+            if (next > peakStack)
+                peakStack = next;
+
+            if (effect.Target is not null)
+            {
+                if (!instrIndices.TryGetValue(effect.Target, out var targetIdx))
                 {
-                    if (heightAt.TryGetValue(target, out var existing))
-                    {
-                        if (existing != next)
-                        {
-                            skipReason = VmSkipReasons.StackHeightMismatch;
-                            tables.Rollback(methodMark, fieldMark, typeMark);
-                            return false;
-                        }
-                    }
-                    else
-                    {
-                        heightAt[target] = next;
-                    }
+                    skipReason = VmSkipReasons.InvalidBytecode;
+                    tables.Rollback(methodMark, fieldMark, typeMark);
+                    return false;
                 }
 
-                height = terminal ? null : next;
+                if (!PropagateHeight(heightAt, queue, targetIdx, next))
+                {
+                    skipReason = VmSkipReasons.StackHeightMismatch;
+                    tables.Rollback(methodMark, fieldMark, typeMark);
+                    return false;
+                }
             }
+
+            if (effect.SwitchTargets is not null)
+            {
+                for (var k = 0; k < effect.SwitchTargets.Count; k++)
+                {
+                    if (!instrIndices.TryGetValue(effect.SwitchTargets[k], out var targetIdx))
+                    {
+                        skipReason = VmSkipReasons.InvalidBytecode;
+                        tables.Rollback(methodMark, fieldMark, typeMark);
+                        return false;
+                    }
+
+                    if (!PropagateHeight(heightAt, queue, targetIdx, next))
+                    {
+                        skipReason = VmSkipReasons.StackHeightMismatch;
+                        tables.Rollback(methodMark, fieldMark, typeMark);
+                        return false;
+                    }
+                }
+            }
+
+            if (!effect.Terminal && idx + 1 < effects.Count)
+            {
+                if (!PropagateHeight(heightAt, queue, idx + 1, next))
+                {
+                    skipReason = VmSkipReasons.StackHeightMismatch;
+                    tables.Rollback(methodMark, fieldMark, typeMark);
+                    return false;
+                }
+            }
+        }
+
+        if (peakStack > VmIsa.MaxEvalStack)
+        {
+            skipReason = VmSkipReasons.StackTooDeep;
+            tables.Rollback(methodMark, fieldMark, typeMark);
+            return false;
         }
 
         foreach (var (operandIndex, target) in fixups)
@@ -306,7 +405,18 @@ public static class VmEncoder
         }
 
         code = buffer.ToArray();
+        localCount = maxLocalIndex < 0 ? 0 : Math.Min(256, maxLocalIndex + 1);
+        maxStack = peakStack;
         skipReason = null;
+        return true;
+    }
+
+    private static bool PropagateHeight(Dictionary<int, int> heightAt, Queue<int> queue, int targetIdx, int next)
+    {
+        if (heightAt.TryGetValue(targetIdx, out var existing))
+            return existing == next;
+        heightAt[targetIdx] = next;
+        queue.Enqueue(targetIdx);
         return true;
     }
 
@@ -320,6 +430,7 @@ public static class VmEncoder
         out int push,
         out bool terminal,
         out Instruction? target,
+        out IList<Instruction>? switchTargets,
         out string? skipReason,
         out VmOp op)
     {
@@ -327,6 +438,7 @@ public static class VmEncoder
         push = 0;
         terminal = false;
         target = null;
+        switchTargets = null;
         skipReason = null;
         op = default;
         var codeName = instr.OpCode.Code;
@@ -428,6 +540,29 @@ public static class VmEncoder
             WriteU16(buffer, 0);
             target = dest;
             push = 0;
+            return true;
+        }
+
+        if (codeName is Code.Switch)
+        {
+            if (instr.Operand is not IList<Instruction> targets)
+                return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
+            if (targets.Count > ushort.MaxValue)
+                return Fail(VmSkipReasons.IndexOutOfRange, out skipReason);
+            for (var k = 0; k < targets.Count; k++)
+            {
+                if (targets[k] is null)
+                    return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
+            }
+
+            buffer.Add((byte)VmOp.Switch);
+            WriteU16(buffer, (ushort)targets.Count);
+            for (var k = 0; k < targets.Count; k++)
+                WriteU16(buffer, 0);
+            switchTargets = targets;
+            pop = 1;
+            push = 0;
+            op = VmOp.Switch;
             return true;
         }
 
@@ -1098,8 +1233,9 @@ public static class VmEncoder
         return !type.IsBeforeFieldInit && type.FindStaticConstructor() is not null;
     }
 
-    private static bool TryWriteLocalInit(CilBody body, List<byte> buffer, out string? skipReason)
+    private static bool TryWriteLocalInit(CilBody body, List<byte> buffer, out int maxLocalIndex, out string? skipReason)
     {
+        maxLocalIndex = -1;
         skipReason = null;
         foreach (var local in body.Variables)
         {
@@ -1134,6 +1270,8 @@ public static class VmEncoder
 
             buffer.Add((byte)VmOp.Stloc);
             buffer.Add((byte)local.Index);
+            if (local.Index > maxLocalIndex)
+                maxLocalIndex = local.Index;
         }
 
         return true;

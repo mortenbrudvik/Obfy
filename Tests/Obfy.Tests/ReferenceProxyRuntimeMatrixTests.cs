@@ -890,18 +890,65 @@ public class ReferenceProxyRuntimeMatrixTests
 
     private static bool ProxyTakesReceiverByRef(ModuleDef module, string methodName)
     {
-        foreach (var method in module.GetTypes().SelectMany(t => t.Methods))
+        foreach (var type in module.GetTypes())
         {
-            if (!method.HasBody)
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody || method.IsStaticConstructor)
+                    continue;
+                var directTarget = method.Body.Instructions.Any(i =>
+                    (i.OpCode == OpCodes.Ldftn || i.OpCode == OpCodes.Ldvirtftn) &&
+                    i.Operand is IMethod target && target.Name == methodName);
+                if (!directTarget)
+                    continue;
+                var first = method.MethodSig?.Params.FirstOrDefault();
+                if (first?.RemovePinnedAndModifiers().ElementType == ElementType.ByRef)
+                    return true;
+            }
+
+            var cctor = type.FindStaticConstructor();
+            if (cctor?.Body == null)
                 continue;
-            var targets = method.Body.Instructions.Any(i =>
-                (i.OpCode == OpCodes.Ldftn || i.OpCode == OpCodes.Ldvirtftn) &&
-                i.Operand is IMethod target && target.Name == methodName);
-            if (!targets)
+
+            var cctorIns = cctor.Body.Instructions;
+            int? mask = null;
+            var matchingSlots = new HashSet<int>();
+            for (var i = 0; i < cctorIns.Count; i++)
+            {
+                if (cctorIns[i].OpCode == OpCodes.Stsfld &&
+                    cctorIns[i].Operand is IField f && f.Name == "_fm" &&
+                    i > 0 && cctorIns[i - 1].IsLdcI4())
+                {
+                    mask = cctorIns[i - 1].GetLdcI4Value();
+                }
+
+                if (cctorIns[i].OpCode == OpCodes.Ldftn &&
+                    cctorIns[i].Operand is IMethod target && target.Name == methodName &&
+                    i > 0 && cctorIns[i - 1].IsLdcI4())
+                {
+                    matchingSlots.Add(cctorIns[i - 1].GetLdcI4Value());
+                }
+            }
+
+            if (mask is not { } mVal || matchingSlots.Count == 0)
                 continue;
-            var first = method.MethodSig?.Params.FirstOrDefault();
-            if (first?.RemovePinnedAndModifiers().ElementType == ElementType.ByRef)
-                return true;
+
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody || method.IsStaticConstructor)
+                    continue;
+                var mIns = method.Body.Instructions;
+                for (var i = 1; i < mIns.Count - 1; i++)
+                {
+                    if (mIns[i - 1].OpCode == OpCodes.Ldsfld && mIns[i - 1].Operand is IField f && f.Name == "_ftn" &&
+                        mIns[i].IsLdcI4() && matchingSlots.Contains(mIns[i].GetLdcI4Value() ^ mVal))
+                    {
+                        var first = method.MethodSig?.Params.FirstOrDefault();
+                        if (first?.RemovePinnedAndModifiers().ElementType == ElementType.ByRef)
+                            return true;
+                    }
+                }
+            }
         }
 
         return false;

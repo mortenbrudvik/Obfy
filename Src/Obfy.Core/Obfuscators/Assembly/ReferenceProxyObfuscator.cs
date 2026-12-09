@@ -36,14 +36,17 @@ public class ReferenceProxyObfuscator : IObfuscator
 
     public bool IsEnabled(ObfySettings settings) => settings.Protection.ReferenceProxy;
 
+    private const int ModuleProxyBucketCount = 4;
+
     public Task<ObfuscationResult> ObfuscateAsync(PipelineContext context, CancellationToken cancellationToken = default)
     {
         var module = context.RequireModule();
         var stats = new ObfuscationStatistics();
+        var random = Random.Shared;
 
         try
         {
-            TypeDef? moduleProxy = null;
+            var buckets = CreateModuleBuckets(random);
             var nestedProxies = new Dictionary<TypeDef, TypeDef>();
             var proxies = new Dictionary<string, MethodDef>(StringComparer.Ordinal);
             var receivers = ReceiverIndex.Build(module);
@@ -51,14 +54,12 @@ public class ReferenceProxyObfuscator : IObfuscator
 
             foreach (var type in module.GetTypes().ToList())
             {
-                if (moduleProxy != null && type == moduleProxy)
-                    continue;
                 // Do not rewrite calls inside helper types. CanProxy also rejects Vm.Run/Init
                 // so the interpreter entry stays a direct call; other helper entry points
                 // (decryptors) remain proxyable from user IL.
                 if (RuntimeInjection.IsInjectedHelper(context, type))
                     continue;
-                if (type.Name == "<RefProxy>")
+                if (IsRefProxyType(type))
                     continue;
                 if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings))
                     continue;
@@ -76,31 +77,72 @@ public class ReferenceProxyObfuscator : IObfuscator
                     for (var i = 0; i < instructions.Count; i++)
                     {
                         var instr = instructions[i];
-                        if (instr.OpCode != OpCodes.Call && instr.OpCode != OpCodes.Callvirt)
+                        var isNewobj = instr.OpCode == OpCodes.Newobj;
+                        var isVirt = instr.OpCode == OpCodes.Callvirt;
+                        if (!isNewobj && !isVirt && instr.OpCode != OpCodes.Call)
                             continue;
-                        // constrained./tail./unaligned. may only prefix instance call/callvirt/ldvirtftn.
+                        // constrained./tail./unaligned./readonly. may only prefix the following call/callvirt/newobj.
                         if (i > 0 && ObfuscatorHelpers.IsPrefix(instructions[i - 1]))
                             continue;
                         if (instr.Operand is not IMethod called)
                             continue;
-                        if (!CanProxy(called, module, context, receivers, instr.OpCode == OpCodes.Callvirt))
+
+                        var eligible = isNewobj
+                            ? CanProxyConstructor(called, module, context, receivers)
+                            : CanProxy(called, module, context, receivers, isVirt);
+                        if (!eligible)
                             continue;
 
                         var home = ClassifyProxy(called, module, context);
                         if (home == ProxyHome.Skip)
                             continue;
 
-                        var owner = home == ProxyHome.Nested
-                            ? GetNestedProxyType(called.ResolveMethodDef()!.DeclaringType, module, nestedProxies, context)
-                            : ModuleProxy();
-
                         var key = ProxyKey(called, instr.OpCode.Code);
                         if (!proxies.TryGetValue(key, out var proxy))
                         {
-                            proxy = CreateProxy(called, instr.OpCode == OpCodes.Callvirt, owner.Methods.Count, receivers, module);
-                            if (proxy == null)
-                                continue;
-                            owner.Methods.Add(proxy);
+                            if (home == ProxyHome.Nested)
+                            {
+                                var declaring = called.ResolveMethodDef()!.DeclaringType;
+                                var existingNested = FindNestedProxyType(declaring, nestedProxies);
+                                var nameIndex = existingNested?.Methods.Count ?? 0;
+
+                                proxy = isNewobj
+                                    ? CreateConstructorFactory(called, nameIndex, module)
+                                    : CreateProxy(
+                                        called, isVirt, nameIndex, receivers, module, bucket: null, usePointerTable: false);
+
+                                if (proxy == null)
+                                    continue;
+
+                                var owner = existingNested ?? CreateNestedProxyType(declaring, module, nestedProxies, context);
+                                owner.Methods.Add(proxy);
+                            }
+                            else
+                            {
+                                var bucket = PickModuleBucket(buckets, random);
+                                var nameIndex = bucket.Type?.Methods.Count ?? 0;
+
+                                if (isNewobj)
+                                {
+                                    proxy = CreateConstructorFactory(called, nameIndex, module);
+                                }
+                                else
+                                {
+                                    var resolved = called.ResolveMethodDef();
+                                    var inModule = resolved != null && resolved.Module == module;
+                                    var usePointerTable = inModule &&
+                                                          context.Settings.RuntimeProfile == RuntimeProfile.Default;
+                                    proxy = CreateProxy(
+                                        called, isVirt, nameIndex, receivers, module, bucket, usePointerTable);
+                                }
+
+                                if (proxy == null)
+                                    continue;
+
+                                var owner = EnsureBucketType(bucket, module, context);
+                                owner.Methods.Add(proxy);
+                            }
+
                             proxies[key] = proxy;
                             created++;
                         }
@@ -113,30 +155,16 @@ public class ReferenceProxyObfuscator : IObfuscator
 
                     if (modified)
                     {
-                        method.Body.KeepOldMaxStack = true;
+                        method.Body.KeepOldMaxStack = method.Body.MaxStack > 0;
                         method.Body.UpdateInstructionOffsets();
                     }
                 }
             }
 
+            FinalizeModuleBuckets(buckets, module, random);
+
             _logger.LogInformation("Created {Count} reference proxies", created);
             return Task.FromResult(ObfuscationResult.Successful(stats));
-
-            TypeDef ModuleProxy()
-            {
-                if (moduleProxy != null)
-                    return moduleProxy;
-
-                moduleProxy = new TypeDefUser(
-                    "Obfy.Runtime",
-                    "<RefProxy>",
-                    module.CorLibTypes.Object.TypeDefOrRef)
-                {
-                    Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract
-                };
-                RuntimeInjection.AddType(context, moduleProxy);
-                return moduleProxy;
-            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -144,6 +172,142 @@ public class ReferenceProxyObfuscator : IObfuscator
             return Task.FromResult(ObfuscationResult.Failed($"Reference proxy injection failed: {ex.Message}", ex));
         }
     }
+
+    private sealed class ModuleProxyBucket(string name, int mask)
+    {
+        public string Name { get; } = name;
+        public int Mask { get; } = mask;
+        public TypeDef? Type { get; set; }
+        public FieldDef? FtnField { get; set; }
+        public FieldDef? MaskField { get; set; }
+        public List<(IMethod Target, Instruction IndexInstr)> PointerEntries { get; } = new();
+    }
+
+    private static ModuleProxyBucket[] CreateModuleBuckets(Random random)
+    {
+        var buckets = new ModuleProxyBucket[ModuleProxyBucketCount];
+        for (var i = 0; i < ModuleProxyBucketCount; i++)
+        {
+            var name = i == 0 ? "<RefProxy>" : $"<RefProxy{i}>";
+            buckets[i] = new ModuleProxyBucket(name, random.Next(0x1000, int.MaxValue));
+        }
+        return buckets;
+    }
+
+    private static ModuleProxyBucket PickModuleBucket(ModuleProxyBucket[] buckets, Random random)
+    {
+        for (var i = 0; i < buckets.Length; i++)
+        {
+            if (buckets[i].Type == null)
+                return buckets[i];
+        }
+
+        return buckets[random.Next(buckets.Length)];
+    }
+
+    private static TypeDef EnsureBucketType(ModuleProxyBucket bucket, ModuleDef module, PipelineContext context)
+    {
+        if (bucket.Type != null)
+            return bucket.Type;
+
+        var proxyType = new TypeDefUser(
+            "Obfy.Runtime",
+            bucket.Name,
+            module.CorLibTypes.Object.TypeDefOrRef)
+        {
+            Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract
+        };
+        RuntimeInjection.AddType(context, proxyType);
+        bucket.Type = proxyType;
+        return proxyType;
+    }
+
+    private static void EnsurePointerTableFields(ModuleProxyBucket bucket, ModuleDef module)
+    {
+        if (bucket.FtnField != null && bucket.MaskField != null)
+            return;
+
+        bucket.FtnField = new FieldDefUser(
+            "_ftn",
+            new FieldSig(new SZArraySig(module.CorLibTypes.IntPtr)),
+            FieldAttributes.Private | FieldAttributes.Static);
+        bucket.MaskField = new FieldDefUser(
+            "_fm",
+            new FieldSig(module.CorLibTypes.Int32),
+            FieldAttributes.Private | FieldAttributes.Static);
+    }
+
+    private static void FinalizeModuleBuckets(ModuleProxyBucket[] buckets, ModuleDef module, Random random)
+    {
+        foreach (var bucket in buckets)
+        {
+            if (bucket.Type == null || bucket.PointerEntries.Count == 0)
+                continue;
+
+            var count = bucket.PointerEntries.Count;
+            var perm = new int[count];
+            for (var i = 0; i < count; i++)
+                perm[i] = i;
+            for (var i = count - 1; i > 0; i--)
+            {
+                var j = random.Next(i + 1);
+                (perm[i], perm[j]) = (perm[j], perm[i]);
+            }
+
+            var targetBySlot = new IMethod[count];
+            for (var i = 0; i < count; i++)
+            {
+                var slot = perm[i];
+                var (target, indexInstr) = bucket.PointerEntries[i];
+                targetBySlot[slot] = target;
+                ObfuscatorHelpers.SetLdcI4(indexInstr, slot ^ bucket.Mask);
+            }
+
+            bucket.Type.Fields.Add(bucket.FtnField!);
+            bucket.Type.Fields.Add(bucket.MaskField!);
+
+            var cctor = new MethodDefUser(
+                ".cctor",
+                MethodSig.CreateStatic(module.CorLibTypes.Void),
+                MethodImplAttributes.IL,
+                MethodAttributes.Private | MethodAttributes.Static |
+                MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
+            var body = new CilBody
+            {
+                InitLocals = true,
+                KeepOldMaxStack = true,
+                MaxStack = 8
+            };
+            cctor.Body = body;
+
+            body.Instructions.Add(Instruction.CreateLdcI4(bucket.Mask));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, bucket.MaskField!));
+
+            body.Instructions.Add(Instruction.CreateLdcI4(count));
+            body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.IntPtr.TypeDefOrRef));
+            for (var slot = 0; slot < count; slot++)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Dup));
+                body.Instructions.Add(Instruction.CreateLdcI4(slot));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldftn, targetBySlot[slot]));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I));
+            }
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, bucket.FtnField!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            body.UpdateInstructionOffsets();
+            bucket.Type.Methods.Add(cctor);
+        }
+    }
+
+    private static bool IsRefProxyType(TypeDef type) =>
+        type.Name == "<RefProxy>" ||
+        (type.Namespace == "Obfy.Runtime" &&
+         type.Name.String.StartsWith("<RefProxy", StringComparison.Ordinal));
+
+    private static bool IsRefProxyTypeName(ITypeDefOrRef type) =>
+        type.Name?.String == "<RefProxy>" ||
+        (type.Namespace == "Obfy.Runtime" &&
+         (type.Name?.String.StartsWith("<RefProxy", StringComparison.Ordinal) ?? false));
 
     private enum ProxyHome { Skip, Module, Nested }
 
@@ -266,8 +430,7 @@ public class ReferenceProxyObfuscator : IObfuscator
         return false;
     }
 
-    private static TypeDef GetNestedProxyType(
-        TypeDef declaring, ModuleDef module, Dictionary<TypeDef, TypeDef> cache, PipelineContext context)
+    private static TypeDef? FindNestedProxyType(TypeDef declaring, Dictionary<TypeDef, TypeDef> cache)
     {
         if (cache.TryGetValue(declaring, out var existing))
             return existing;
@@ -281,6 +444,12 @@ public class ReferenceProxyObfuscator : IObfuscator
             }
         }
 
+        return null;
+    }
+
+    private static TypeDef CreateNestedProxyType(
+        TypeDef declaring, ModuleDef module, Dictionary<TypeDef, TypeDef> cache, PipelineContext context)
+    {
         var created = new TypeDefUser(
             UTF8String.Empty,
             "<RefProxy>",
@@ -325,6 +494,83 @@ public class ReferenceProxyObfuscator : IObfuscator
     {
         if (called.Name == ".ctor" || called.Name == ".cctor")
             return false;
+        if (!CanProxyCommon(called, module, context, out var resolved, out _))
+            return false;
+
+        // The call site pushes an object reference for a class and a managed pointer for a value
+        // type. The trampoline can repeat that only when the kind is known. callvirt on a value
+        // type needs a constrained. prefix, which is not a legal ldvirtftn. Unresolved callvirt
+        // targets cannot be checked for IsVirtual (ECMA-335 III.4.18 forbids ldvirtftn on
+        // non-virtual methods such as string.Length), so skip them rather than emitting invalid IL.
+        if (called.MethodSig!.HasThis)
+        {
+            var kind = receivers.KindOf(called.DeclaringType);
+            if (kind != ReceiverKind.Reference && kind != ReceiverKind.ValueType)
+                return false;
+            if (virtualCall && kind == ReceiverKind.ValueType)
+                return false;
+            if (virtualCall && resolved == null)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool CanProxyConstructor(
+        IMethod called, ModuleDef module, PipelineContext context, ReceiverIndex receivers)
+    {
+        if (called.Name != ".ctor")
+            return false;
+        if (!CanProxyCommon(called, module, context, out _, out var declaringType))
+            return false;
+        var sig = called.MethodSig!;
+        if (!sig.HasThis)
+            return false;
+        // Delegate constructors take (object, IntPtr) and must stay paired with their preceding
+        // ldftn/ldvirtftn per ECMA-335 III.4.21, even when the delegate TypeRef is unresolved.
+        if (IsDelegateConstructorSignature(sig))
+            return false;
+
+        var kind = receivers.KindOf(called.DeclaringType);
+        if (kind != ReceiverKind.Reference)
+            return false;
+
+        if (declaringType != null)
+        {
+            if (declaringType.IsValueType || declaringType.IsAbstract)
+                return false;
+            if (IsExcludedConstructorHierarchy(declaringType))
+                return false;
+        }
+        else
+        {
+            var shortName = called.DeclaringType!.Name?.String ?? "";
+            if (shortName.EndsWith("Attribute", StringComparison.Ordinal) ||
+                shortName.EndsWith("Exception", StringComparison.Ordinal) ||
+                shortName.EndsWith("Delegate", StringComparison.Ordinal))
+            {
+                return false;
+            }
+        }
+
+        return !IsExcludedCtorTypeName(called.DeclaringType!.FullName);
+    }
+
+    private static bool IsDelegateConstructorSignature(MethodBaseSig sig) =>
+        sig.Params.Count == 2 &&
+        sig.Params[0]?.RemovePinnedAndModifiers()?.ElementType == ElementType.Object &&
+        sig.Params[1]?.RemovePinnedAndModifiers()?.ElementType == ElementType.I;
+
+    private static bool CanProxyCommon(
+        IMethod called,
+        ModuleDef module,
+        PipelineContext context,
+        out MethodDef? resolved,
+        out TypeDef? declaringType)
+    {
+        resolved = null;
+        declaringType = null;
+
         if (called.MethodSig == null)
             return false;
         if (called.MethodSig.Params.Count > 16)
@@ -337,11 +583,11 @@ public class ReferenceProxyObfuscator : IObfuscator
             return false;
         if (called.DeclaringType == null)
             return false;
-        if (called.DeclaringType.Name.String == "<RefProxy>")
+        if (IsRefProxyTypeName(called.DeclaringType))
             return false;
 
-        var resolved = called.ResolveMethodDef();
-        var declaringType = resolved?.DeclaringType ?? called.DeclaringType.ResolveTypeDef();
+        resolved = called.ResolveMethodDef();
+        declaringType = resolved?.DeclaringType ?? called.DeclaringType.ResolveTypeDef();
         if (declaringType is not null &&
             (RuntimeInjection.IsInterpreter(context, declaringType) ||
              (declaringType.Name == "Vm" &&
@@ -361,24 +607,36 @@ public class ReferenceProxyObfuscator : IObfuscator
             return false;
         }
 
-        // The call site pushes an object reference for a class and a managed pointer for a value
-        // type. The trampoline can repeat that only when the kind is known. callvirt on a value
-        // type needs a constrained. prefix, which is not a legal ldvirtftn. Unresolved callvirt
-        // targets cannot be checked for IsVirtual (ECMA-335 III.4.18 forbids ldvirtftn on
-        // non-virtual methods such as string.Length), so skip them rather than emitting invalid IL.
-        if (called.MethodSig.HasThis)
-        {
-            var kind = receivers.KindOf(called.DeclaringType);
-            if (kind != ReceiverKind.Reference && kind != ReceiverKind.ValueType)
-                return false;
-            if (virtualCall && kind == ReceiverKind.ValueType)
-                return false;
-            if (virtualCall && resolved == null)
-                return false;
-        }
-
         return true;
     }
+
+    private static bool IsExcludedConstructorHierarchy(TypeDef type)
+    {
+        TypeDef? current = type;
+        for (var depth = 0; current != null && depth < 16; depth++)
+        {
+            if (IsExcludedCtorTypeName(current.FullName))
+                return true;
+
+            var baseType = current.BaseType;
+            if (baseType == null)
+                break;
+            if (IsExcludedCtorTypeName(baseType.FullName))
+                return true;
+
+            current = baseType.ResolveTypeDef();
+        }
+
+        return false;
+    }
+
+    private static bool IsExcludedCtorTypeName(string? fullName) => fullName is
+        "System.ValueType" or
+        "System.Enum" or
+        "System.Attribute" or
+        "System.Exception" or
+        "System.Delegate" or
+        "System.MulticastDelegate";
 
     private static bool IsUnsafeExternal(IMethod called)
     {
@@ -484,7 +742,13 @@ public class ReferenceProxyObfuscator : IObfuscator
     }
 
     private static MethodDef? CreateProxy(
-        IMethod target, bool virt, int nameIndex, ReceiverIndex receivers, ModuleDef module)
+        IMethod target,
+        bool virt,
+        int nameIndex,
+        ReceiverIndex receivers,
+        ModuleDef module,
+        ModuleProxyBucket? bucket,
+        bool usePointerTable)
     {
         var sig = target.MethodSig;
         if (sig == null || target.DeclaringType == null)
@@ -508,7 +772,7 @@ public class ReferenceProxyObfuscator : IObfuscator
         if (useVirtualDispatch)
         {
             // ECMA-335 III.4.18 restricts ldvirtftn to virtual methods; for resolved non-virtual
-            // instance targets on callvirt sites, emit an explicit null check + ldftn instead.
+            // instance targets on callvirt sites, emit an explicit null check + non-virtual dispatch instead.
             // Never emit ldvirtftn when the target could not be resolved.
             var resolved = target.ResolveMethodDef();
             if (resolved == null)
@@ -546,11 +810,73 @@ public class ReferenceProxyObfuscator : IObfuscator
             body.Instructions.Add(ok);
         }
 
+        EmitLoadArguments(body, proxy, paramTypes.Count);
+
+        if (useVirtualDispatch)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldvirtftn, target));
+        }
+        else if (bucket != null && usePointerTable)
+        {
+            EnsurePointerTableFields(bucket, module);
+            var indexInstr = Instruction.CreateLdcI4(0);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bucket.FtnField!));
+            body.Instructions.Add(indexInstr);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bucket.MaskField!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I));
+            bucket.PointerEntries.Add((target, indexInstr));
+        }
+        else
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldftn, target));
+        }
+
+        var calliSig = sig.HasThis
+            ? MethodSig.CreateInstance(sig.RetType, sig.Params.ToArray())
+            : MethodSig.CreateStatic(sig.RetType, sig.Params.ToArray());
+        body.Instructions.Add(Instruction.Create(OpCodes.Calli, calliSig));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.KeepOldMaxStack = true;
+        body.MaxStack = (ushort)Math.Max(8, paramTypes.Count + 4);
+        body.UpdateInstructionOffsets();
+        return proxy;
+    }
+
+    private static MethodDef? CreateConstructorFactory(IMethod ctor, int nameIndex, ModuleDef module)
+    {
+        var sig = ctor.MethodSig;
+        if (sig == null || ctor.DeclaringType == null)
+            return null;
+
+        var retType = (TypeSig?)module.CorLibTypes.GetCorLibTypeSig(ctor.DeclaringType) ?? new ClassSig(ctor.DeclaringType);
+        var paramTypes = sig.Params.ToArray();
+        var factorySig = MethodSig.CreateStatic(retType, paramTypes);
+        var factory = new MethodDefUser(
+            "F" + nameIndex,
+            factorySig,
+            MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig);
+
+        var body = new CilBody();
+        factory.Body = body;
+
+        EmitLoadArguments(body, factory, paramTypes.Length);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, ctor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.KeepOldMaxStack = true;
+        body.MaxStack = (ushort)Math.Max(8, paramTypes.Length + 2);
+        body.UpdateInstructionOffsets();
+        return factory;
+    }
+
+    private static void EmitLoadArguments(CilBody body, MethodDef method, int count)
+    {
         // ldarg takes a parameter operand (a uint16 index), not an int32. Ldarg.ToInstruction(int)
         // throws once a trampoline has five or more arguments, which aborts the whole run.
-        for (var i = 0; i < paramTypes.Count; i++)
+        for (var i = 0; i < count; i++)
         {
-            var parameter = proxy.Parameters[i];
+            var parameter = method.Parameters[i];
             body.Instructions.Add(parameter.Index switch
             {
                 0 => Instruction.Create(OpCodes.Ldarg_0),
@@ -561,19 +887,6 @@ public class ReferenceProxyObfuscator : IObfuscator
                 _ => Instruction.Create(OpCodes.Ldarg, parameter)
             });
         }
-
-        if (useVirtualDispatch)
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
-        body.Instructions.Add(Instruction.Create(useVirtualDispatch ? OpCodes.Ldvirtftn : OpCodes.Ldftn, target));
-        var calliSig = sig.HasThis
-            ? MethodSig.CreateInstance(sig.RetType, sig.Params.ToArray())
-            : MethodSig.CreateStatic(sig.RetType, sig.Params.ToArray());
-        body.Instructions.Add(Instruction.Create(OpCodes.Calli, calliSig));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-        body.KeepOldMaxStack = true;
-        body.MaxStack = (ushort)Math.Max(8, paramTypes.Count + 2);
-        body.UpdateInstructionOffsets();
-        return proxy;
     }
 
     /// <summary>

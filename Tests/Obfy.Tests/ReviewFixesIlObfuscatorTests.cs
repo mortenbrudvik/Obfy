@@ -986,10 +986,13 @@ public class ReviewFixesIlObfuscatorTests : IDisposable
         // Two VirtualProtect calls in NeutralizeDumpers (apply RWX + restore oldProtect).
         ins.Count(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "VirtualProtect").ShouldBe(2);
 
-        // Patch bytes: x64 (31 C0 C3) and x86 (31 C0 C2 1C 00).
-        var ldcValues = ins.Where(i => i.IsLdcI4()).Select(i => i.GetLdcI4Value()).ToList();
-        foreach (var b in new[] { 0x31, 0xC0, 0xC3, 0xC2, 0x1C })
-            ldcValues.ShouldContain(b);
+        // Atomic prologue patch constants: x64 (0x00C3C031 via WriteInt32), x86 (0x001CC2C031L via WriteInt64),
+        // and ARM64 (0xD65F03C052800000 via WriteInt64).
+        ins.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 0x00C3C031).ShouldBeTrue();
+        ins.Any(i => i.OpCode == OpCodes.Ldc_I8 && (long)i.Operand! == 0x001CC2C031L).ShouldBeTrue();
+        ins.Any(i => i.OpCode == OpCodes.Ldc_I8 && (long)i.Operand! == unchecked((long)0xD65F03C052800000UL)).ShouldBeTrue();
+        ins.Any(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "WriteInt32").ShouldBeTrue();
+        ins.Any(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "WriteInt64").ShouldBeTrue();
 
         // Wipe also converts 0x1000 to UIntPtr via Conv_U and restores oldProtect via a second VirtualProtect call.
         var wipe = dump.FindMethod("Wipe")!;

@@ -134,12 +134,13 @@ public class VirtualizationObfuscatorTests
     [Fact]
     public async Task Virtualization_DoesNotEncodeUnsupportedOpcode()
     {
-        var (module, method) = CreateModuleWithMethod("Sw", body =>
+        var (module, method) = CreateModuleWithMethod("UnsafeAlloc", body =>
         {
-            var end = Instruction.Create(OpCodes.Ret);
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
-            body.Instructions.Add(Instruction.Create(OpCodes.Switch, new[] { end }));
-            body.Instructions.Add(end);
+            body.Instructions.Add(Instruction.Create(OpCodes.Localloc));
+            body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         }, paramCount: 1);
 
         var context = PipelineContext.ForAssembly(module, VmSettings());
@@ -149,7 +150,7 @@ public class VirtualizationObfuscatorTests
         result.Success.ShouldBeTrue();
         CallsRun(method).ShouldBeFalse();
         context.SkippedItems.ShouldContain(s =>
-            s.ItemName.Contains("Sw") && s.Details == VmSkipReasons.Switch);
+            s.ItemName.Contains("UnsafeAlloc") && s.Details == VmSkipReasons.UnsupportedOpcode);
     }
 
     [Fact]

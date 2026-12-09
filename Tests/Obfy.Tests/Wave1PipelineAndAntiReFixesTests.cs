@@ -492,16 +492,24 @@ public class Wave1PipelineAndAntiReFixesTests : IDisposable
             .ObfuscateAsync(context);
         proxyResult.Success.ShouldBeTrue(proxyResult.ErrorMessage);
 
-        var proxyType = module.Types.Single(t => t.Name == "<RefProxy>");
-        var nonVirtProxy = proxyType.Methods.Single(m => m.HasBody && m.Body.Instructions.Any(i =>
-            i.Operand is IMethod t && t.Name == "NonVirtualAdd"));
-        nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldftn);
-        nonVirtProxy.Body.Instructions.ShouldNotContain(i => i.OpCode == OpCodes.Ldvirtftn);
-        nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Throw);
+        var proxyCalls = compute.Body.Instructions
+            .Where(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m &&
+                        m.DeclaringType?.Name.String.StartsWith("<RefProxy", StringComparison.Ordinal) == true)
+            .Select(i => ((IMethod)i.Operand!).ResolveMethodDef()!)
+            .ToList();
+        proxyCalls.Count.ShouldBe(3);
+        proxyCalls.ShouldContain(m => m.Body.Instructions.Any(i => i.OpCode == OpCodes.Newobj));
 
-        var virtProxy = proxyType.Methods.Single(m => m.HasBody && m.Body.Instructions.Any(i =>
-            i.Operand is IMethod t && t.Name == "VirtualAdd"));
-        virtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldvirtftn);
+        var nonVirtProxy = proxyCalls.Single(m => m.Body.Instructions.Any(i => i.OpCode == OpCodes.Throw));
+        nonVirtProxy.Body.Instructions.ShouldNotContain(i => i.OpCode == OpCodes.Ldvirtftn);
+        nonVirtProxy.Body.Instructions.ShouldNotContain(i => i.OpCode == OpCodes.Ldelem_I);
+        nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Ldftn);
+        nonVirtProxy.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Calli);
+        nonVirtProxy.DeclaringType.FindStaticConstructor().ShouldBeNull();
+
+        var virtProxy = proxyCalls.Single(m => m.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldvirtftn));
+        virtProxy.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Ldvirtftn && i.Operand is IMethod t && t.Name == "VirtualAdd").ShouldBeTrue();
 
         var outputPath = Path.Combine(siblingDir, "AppConsumer.obf.dll");
         await processor.SaveAsync(context, outputPath);
@@ -1141,9 +1149,10 @@ public class Wave1PipelineAndAntiReFixesTests : IDisposable
             .Where(i => i.OpCode == OpCodes.Call && i.Operand is IMethod)
             .Select(i => ((IMethod)i.Operand!).Name.String)
             .ToList();
-        var lastWriteByte = neutralize.Body.Instructions
+        var lastWrite = neutralize.Body.Instructions
             .Select((instr, idx) => (instr, idx))
-            .Last(t => t.instr.OpCode == OpCodes.Call && t.instr.Operand is IMethod m && m.Name == "WriteByte")
+            .Last(t => t.instr.OpCode == OpCodes.Call && t.instr.Operand is IMethod m &&
+                       (m.Name == "WriteInt32" || m.Name == "WriteInt64"))
             .idx;
         var flushCallIdx = neutralize.Body.Instructions
             .Select((instr, idx) => (instr, idx))
@@ -1152,7 +1161,7 @@ public class Wave1PipelineAndAntiReFixesTests : IDisposable
 
         callNames.ShouldContain("GetCurrentProcess");
         callNames.ShouldContain("FlushInstructionCache");
-        flushCallIdx.ShouldBeGreaterThan(lastWriteByte);
+        flushCallIdx.ShouldBeGreaterThan(lastWrite);
     }
 
     #endregion

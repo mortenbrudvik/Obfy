@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Microsoft.Extensions.Logging;
@@ -42,8 +44,10 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
         try
         {
-            // Generate encryption key for this assembly
+            // Generate encryption key and per-build index/salt masks for this assembly
             var key = EncryptionHelper.GenerateKey(settings.Algorithm);
+            var indexXor = GenerateNonZeroInt32();
+            var saltSeed = GenerateNonZeroInt32();
 
             // Store encrypted constants
             var encryptedConstants = new List<byte[]>();
@@ -51,7 +55,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             // Build decryptor type with methods for each constant type; defer adding to module
             // until at least one constant is encrypted so 0-item runs leave no dead decryptor.
             var decryptorType = CreateDecryptorType(
-                module, key, settings.Algorithm, out var cctorPrefixCount, out var cctorPrefixLocalCount);
+                module, key, settings.Algorithm, indexXor, saltSeed, out var cctorPrefixCount, out var cctorPrefixLocalCount);
             var decryptInt32 = decryptorType.FindMethod("DecryptInt32")
                 ?? throw new InvalidOperationException("Constant decryptor DecryptInt32 missing.");
             var decryptInt64 = decryptorType.FindMethod("DecryptInt64")
@@ -91,6 +95,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
                         method,
                         key,
                         settings,
+                        indexXor,
+                        saltSeed,
                         encryptedConstants,
                         decryptInt32,
                         decryptInt64,
@@ -115,6 +121,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     decryptorType,
                     key,
                     settings,
+                    indexXor,
+                    saltSeed,
                     encryptedConstants,
                     decryptInt32,
                     decryptInt64,
@@ -136,10 +144,23 @@ public class ConstantEncryptionObfuscator : IObfuscator
         }
     }
 
+    private static int GenerateNonZeroInt32()
+    {
+        int value;
+        do
+        {
+            value = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+        }
+        while (value == 0);
+        return value;
+    }
+
     private static int EncryptMethodConstants(
         MethodDef method,
         byte[] key,
         ConstantEncryptionSettings settings,
+        int indexXor,
+        int saltSeed,
         List<byte[]> encryptedConstants,
         MethodDef decryptInt32,
         MethodDef decryptInt64,
@@ -168,7 +189,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 {
                     EmitEncryptedConstant(
                         instructions, ref i, BitConverter.GetBytes(intValue.Value), key, settings.Algorithm,
-                        encryptedConstants, decryptInt32, ref encryptedCount);
+                        indexXor, saltSeed, encryptedConstants, decryptInt32, ref encryptedCount);
                     continue;
                 }
             }
@@ -180,7 +201,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 {
                     EmitEncryptedConstant(
                         instructions, ref i, BitConverter.GetBytes(longValue.Value), key, settings.Algorithm,
-                        encryptedConstants, decryptInt64, ref encryptedCount);
+                        indexXor, saltSeed, encryptedConstants, decryptInt64, ref encryptedCount);
                     continue;
                 }
             }
@@ -192,7 +213,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 {
                     EmitEncryptedConstant(
                         instructions, ref i, BitConverter.GetBytes(floatValue.Value), key, settings.Algorithm,
-                        encryptedConstants, decryptSingle, ref encryptedCount);
+                        indexXor, saltSeed, encryptedConstants, decryptSingle, ref encryptedCount);
                     continue;
                 }
             }
@@ -204,7 +225,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 {
                     EmitEncryptedConstant(
                         instructions, ref i, BitConverter.GetBytes(doubleValue.Value), key, settings.Algorithm,
-                        encryptedConstants, decryptDouble, ref encryptedCount);
+                        indexXor, saltSeed, encryptedConstants, decryptDouble, ref encryptedCount);
                     continue;
                 }
             }
@@ -231,14 +252,16 @@ public class ConstantEncryptionObfuscator : IObfuscator
         byte[] rawBytes,
         byte[] key,
         EncryptionAlgorithm algorithm,
+        int indexXor,
+        int saltSeed,
         List<byte[]> encryptedConstants,
         MethodDef decryptMethod,
         ref int encryptedCount)
     {
         var index = encryptedConstants.Count;
-        encryptedConstants.Add(EncryptConstantBytes(rawBytes, key, algorithm, index));
+        encryptedConstants.Add(EncryptConstantBytes(rawBytes, key, algorithm, index, saltSeed));
 
-        ObfuscatorHelpers.SetLdcI4(instructions[instructionIndex], index);
+        ObfuscatorHelpers.SetLdcI4(instructions[instructionIndex], index ^ indexXor);
         instructions.Insert(instructionIndex + 1, Instruction.Create(OpCodes.Call, decryptMethod));
         instructionIndex++;
         encryptedCount++;
@@ -271,6 +294,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
         private readonly TypeDef _decryptorType;
         private readonly byte[] _key;
         private readonly ConstantEncryptionSettings _settings;
+        private readonly int _indexXor;
+        private readonly int _saltSeed;
         private readonly List<byte[]> _encryptedConstants;
         private readonly MethodDef _decryptInt32;
         private readonly MethodDef _decryptInt64;
@@ -286,6 +311,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
             TypeDef decryptorType,
             byte[] key,
             ConstantEncryptionSettings settings,
+            int indexXor,
+            int saltSeed,
             List<byte[]> encryptedConstants,
             MethodDef decryptInt32,
             MethodDef decryptInt64,
@@ -300,6 +327,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
             _decryptorType = decryptorType;
             _key = key;
             _settings = settings;
+            _indexXor = indexXor;
+            _saltSeed = saltSeed;
             _encryptedConstants = encryptedConstants;
             _decryptInt32 = decryptInt32;
             _decryptInt64 = decryptInt64;
@@ -322,6 +351,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     method,
                     _key,
                     _settings,
+                    _indexXor,
+                    _saltSeed,
                     _encryptedConstants,
                     _decryptInt32,
                     _decryptInt64,
@@ -475,22 +506,40 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
     #region Encryption
 
-    private static byte[] EncryptConstantBytes(byte[] bytes, byte[] key, EncryptionAlgorithm algorithm, int index) =>
+    private static byte[] EncryptConstantBytes(
+        byte[] bytes, byte[] key, EncryptionAlgorithm algorithm, int index, int saltSeed) =>
         algorithm switch
         {
-            EncryptionAlgorithm.Xor => EncryptBytesXor(bytes, key, index),
+            EncryptionAlgorithm.Xor => EncryptBytesXor(bytes, key, index, saltSeed),
             EncryptionAlgorithm.Aes256 => EncryptionHelper.EncryptBytes(bytes, key, algorithm),
             _ => throw new ArgumentException($"Unknown algorithm: {algorithm}")
         };
 
-    internal static byte[] EncryptBytesXor(byte[] data, byte[] key, int index)
+    internal static byte[] EncryptBytesXor(byte[] data, byte[] key, int index, int saltSeed = 0)
     {
+        ArgumentNullException.ThrowIfNull(data);
+        ArgumentNullException.ThrowIfNull(key);
+        if (key.Length == 0)
+            throw new ArgumentException("Encryption key must not be empty.", nameof(key));
+
         var result = new byte[data.Length];
-        var salt = (byte)unchecked((index * 31) ^ (index >> 8));
         for (var i = 0; i < data.Length; i++)
         {
-            var keyByte = key[(int)((uint)(i + index) % (uint)key.Length)];
-            result[i] = (byte)(data[i] ^ keyByte ^ salt);
+            unchecked
+            {
+                var k0 = (uint)key[(int)(((uint)i + (uint)index) % (uint)key.Length)];
+                var k1 = (uint)key[(int)(((uint)i + (uint)(index * 7) + 13u) % (uint)key.Length)];
+                var s = (uint)saltSeed ^ (uint)(index * 0x9E3779B9u) ^ (uint)(i * 0x85EBCA6Bu);
+                s += k0 ^ (k1 << 8);
+                s ^= s >> 15;
+                s *= 0x85EBCA6Bu;
+                s ^= s >> 13;
+                s += (uint)saltSeed >> 7;
+                s *= 0xC2B2AE35u;
+                s ^= s >> 16;
+                var ks = (byte)(s ^ (s >> 8));
+                result[i] = (byte)(data[i] ^ ks);
+            }
         }
 
         return result;
@@ -504,6 +553,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
         ModuleDef module,
         byte[] key,
         EncryptionAlgorithm algorithm,
+        int indexXor,
+        int saltSeed,
         out int cctorPrefixCount,
         out int cctorPrefixLocalCount)
     {
@@ -521,6 +572,12 @@ public class ConstantEncryptionObfuscator : IObfuscator
             new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(keyField);
+
+        var indexXorField = new FieldDefUser(
+            "_x",
+            new FieldSig(module.CorLibTypes.Int32),
+            FieldAttributes.Private | FieldAttributes.Static);
+        typeDef.Fields.Add(indexXorField);
 
         // Add encrypted data field (byte[][])
         var byteArrayType = new SZArraySig(module.CorLibTypes.Byte);
@@ -558,26 +615,26 @@ public class ConstantEncryptionObfuscator : IObfuscator
         typeDef.Fields.Add(doubleCacheField);
 
         // Algorithm-aware decryptor: AES uses per-entry random IV; XOR mixes the constant index
-        // into the keystream so identical/short constants never share a static many-time pad.
+        // and per-build saltSeed via a 32-bit ARX function so identical/short constants never share a static pad.
         var isAes = algorithm == EncryptionAlgorithm.Aes256;
         var bytesDecrypt = isAes
             ? DecryptorIl.CreateAesDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static)
-            : DecryptorIl.CreateIndexedXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static);
+            : DecryptorIl.CreateIndexedXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static, saltSeed);
         typeDef.Methods.Add(bytesDecrypt);
 
         // Add decrypt methods for each type
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptInt32", module.CorLibTypes.Int32, "ToInt32",
-            keyField, dataField, intCacheField, maskField, OpCodes.Ldelem_I4, OpCodes.Stelem_I4, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, intCacheField, maskField, OpCodes.Ldelem_I4, OpCodes.Stelem_I4, bytesDecrypt, passIndex: !isAes));
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptInt64", module.CorLibTypes.Int64, "ToInt64",
-            keyField, dataField, longCacheField, maskField, OpCodes.Ldelem_I8, OpCodes.Stelem_I8, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, longCacheField, maskField, OpCodes.Ldelem_I8, OpCodes.Stelem_I8, bytesDecrypt, passIndex: !isAes));
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptSingle", module.CorLibTypes.Single, "ToSingle",
-            keyField, dataField, floatCacheField, maskField, OpCodes.Ldelem_R4, OpCodes.Stelem_R4, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, floatCacheField, maskField, OpCodes.Ldelem_R4, OpCodes.Stelem_R4, bytesDecrypt, passIndex: !isAes));
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptDouble", module.CorLibTypes.Double, "ToDouble",
-            keyField, dataField, doubleCacheField, maskField, OpCodes.Ldelem_R8, OpCodes.Stelem_R8, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, doubleCacheField, maskField, OpCodes.Ldelem_R8, OpCodes.Stelem_R8, bytesDecrypt, passIndex: !isAes));
 
         var cctor = new MethodDefUser(
             ".cctor",
@@ -587,6 +644,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
         var cctorBody = new CilBody { InitLocals = true };
         cctor.Body = cctorBody;
         DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, key);
+        cctorBody.Instructions.Add(Instruction.CreateLdcI4(indexXor));
+        cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
         cctorPrefixCount = cctorBody.Instructions.Count;
         cctorPrefixLocalCount = cctorBody.Variables.Count;
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
@@ -598,6 +657,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
     /// <summary>
     /// Emits a cached decrypt method of the form:
+    /// index = arg0 ^ _x;
     /// if (_cm[index] != 0) return _cache[index];
     /// value = BitConverter.To&lt;T&gt;(D(_d[index], _k[, index]), 0);
     /// _cache[index] = value; VolatileWrite(_cm, index, 1); return value;
@@ -608,6 +668,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         CorLibTypeSig returnType,
         string bitConverterMethod,
         FieldDef keyField,
+        FieldDef indexXorField,
         FieldDef dataField,
         FieldDef cacheField,
         FieldDef maskField,
@@ -623,7 +684,9 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
         var body = new CilBody { InitLocals = true };
         method.Body = body;
+        var indexLocal = new Local(module.CorLibTypes.Int32);
         var valueLocal = new Local(returnType);
+        body.Variables.Add(indexLocal);
         body.Variables.Add(valueLocal);
 
         var bitConverterRef = FrameworkReferences.Type(module, "System", "BitConverter");
@@ -636,40 +699,45 @@ public class ConstantEncryptionObfuscator : IObfuscator
         var byteTypeRef = module.CorLibTypes.Byte.TypeDefOrRef;
         var missLabel = Instruction.Create(OpCodes.Ldsfld, dataField);
 
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, indexXorField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, indexLocal));
+
         // Volatile-acquire check on _cm[index]: ensures _cache[index] write is visible before reading.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, maskField));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, missLabel));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, maskField));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelema, byteTypeRef));
         body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldind_U1));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, missLabel));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(ldElemOp));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         // Cache miss: decrypt, store into typed cache first, then release-publish via volatile _cm[index] = 1.
         body.Instructions.Add(missLabel); // ldsfld _d
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
         if (passIndex)
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, bytesDecrypt));
         body.Instructions.Add(Instruction.CreateLdcI4(0));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, toValue));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, valueLocal));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, valueLocal));
         body.Instructions.Add(Instruction.Create(stElemOp));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, maskField));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelema, byteTypeRef));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Volatile));

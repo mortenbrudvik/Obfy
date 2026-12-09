@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Microsoft.Extensions.Logging;
@@ -44,22 +46,24 @@ public class StringEncryptionObfuscator : IObfuscator
         {
             // Generate encryption key for this assembly
             var key = EncryptionHelper.GenerateKey(settings.Algorithm);
-            var indexXor = Random.Shared.Next(0x100, int.MaxValue) | 1;
+            var variantParams = GenerateVariantParams(3);
 
             // Store key and encrypted strings for decryptor injection (deduplicated per literal)
             var encryptedStrings = new List<byte[]>();
             var stringIndexMap = new Dictionary<string, int>(StringComparer.Ordinal);
+            var cursor = new VariantCursor();
 
             // Build decryptor type with several entry points so a single Decrypt(int) is not a
             // decompiler signature for every string. Defer adding to module until count > 0.
             var decryptorType = CreateDecryptorType(
-                module, key, settings.Algorithm, indexXor, out var cctorPrefixCount, out var cctorPrefixLocalCount);
-            var decryptMethods = decryptorType.Methods
-                .Where(m => m.MethodSig?.RetType.ElementType == ElementType.String
-                    && m.MethodSig.Params.Count == 1
-                    && m.MethodSig.Params[0].ElementType == ElementType.I4)
-                .ToList();
-            if (decryptMethods.Count == 0)
+                module,
+                key,
+                settings.Algorithm,
+                variantParams,
+                out var decryptVariants,
+                out var cctorPrefixCount,
+                out var cctorPrefixLocalCount);
+            if (decryptVariants.Count == 0)
                 throw new InvalidOperationException("String decryptor was not injected.");
 
             var skipVirtualized = VirtualizationObfuscator.IsActive(context.Settings)
@@ -91,7 +95,14 @@ public class StringEncryptionObfuscator : IObfuscator
                     if (settings.EncryptConstantStrings)
                     {
                         stats.StringsEncrypted += EncryptMethodStrings(
-                            method, key, settings, indexXor, encryptedStrings, stringIndexMap, decryptMethods, cancellationToken);
+                            method,
+                            key,
+                            settings,
+                            encryptedStrings,
+                            stringIndexMap,
+                            decryptVariants,
+                            cursor,
+                            cancellationToken);
                     }
                 }
             }
@@ -108,8 +119,18 @@ public class StringEncryptionObfuscator : IObfuscator
             if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
             {
                 context.StringEncryptionFallback = new PendingFallback(
-                    module, context, decryptorType, key, settings, indexXor,
-                    encryptedStrings, stringIndexMap, decryptMethods, cctorPrefixCount, cctorPrefixLocalCount, skippedForVm);
+                    module,
+                    context,
+                    decryptorType,
+                    key,
+                    settings,
+                    encryptedStrings,
+                    stringIndexMap,
+                    decryptVariants,
+                    cursor,
+                    cctorPrefixCount,
+                    cctorPrefixLocalCount,
+                    skippedForVm);
             }
 
             _logger.LogInformation("Encrypted {Count} strings", stats.StringsEncrypted);
@@ -123,14 +144,47 @@ public class StringEncryptionObfuscator : IObfuscator
         }
     }
 
+    private static (int XorKey, int Offset)[] GenerateVariantParams(int count)
+    {
+        var result = new (int XorKey, int Offset)[count];
+        var usedXors = new HashSet<int>();
+        var usedOffsets = new HashSet<int>();
+
+        for (var i = 0; i < count; i++)
+        {
+            int xorKey;
+            do
+            {
+                xorKey = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4)) | 1;
+            }
+            while (xorKey == 0 || !usedXors.Add(xorKey));
+
+            int offset;
+            do
+            {
+                offset = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            }
+            while (offset == 0 || offset == xorKey || !usedOffsets.Add(offset));
+
+            result[i] = (xorKey, offset);
+        }
+
+        return result;
+    }
+
+    private static byte[] EncryptStringBytes(string plainText, byte[] key, EncryptionAlgorithm algorithm) =>
+        algorithm == EncryptionAlgorithm.Xor
+            ? EncryptionHelper.EncryptSaltedXor(plainText, key)
+            : EncryptionHelper.Encrypt(plainText, key, algorithm);
+
     private static int EncryptMethodStrings(
         MethodDef method,
         byte[] key,
         StringEncryptionSettings settings,
-        int indexXor,
         List<byte[]> encryptedStrings,
         Dictionary<string, int> stringIndexMap,
-        IReadOnlyList<MethodDef> decryptMethods,
+        IReadOnlyList<DecryptVariant> decryptVariants,
+        VariantCursor cursor,
         CancellationToken cancellationToken)
     {
         var body = method.Body;
@@ -153,16 +207,19 @@ public class StringEncryptionObfuscator : IObfuscator
 
             if (!stringIndexMap.TryGetValue(originalString, out var index))
             {
-                var encrypted = EncryptionHelper.Encrypt(originalString, key, settings.Algorithm);
+                var encrypted = EncryptStringBytes(originalString, key, settings.Algorithm);
                 index = encryptedStrings.Count;
                 encryptedStrings.Add(encrypted);
                 stringIndexMap[originalString] = index;
             }
 
+            var variantIndex = (int)(unchecked((uint)cursor.NextIndex++) % (uint)decryptVariants.Count);
+            var variant = decryptVariants[variantIndex];
+            var encodedIndex = unchecked((index + variant.Offset) ^ variant.XorKey);
+
             var originalInstr = instructions[i];
-            ObfuscatorHelpers.SetLdcI4(originalInstr, index ^ indexXor);
-            var decryptMethod = decryptMethods[index % decryptMethods.Count];
-            instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, decryptMethod));
+            ObfuscatorHelpers.SetLdcI4(originalInstr, encodedIndex);
+            instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, variant.Method));
             i++;
             encryptedCount++;
         }
@@ -181,6 +238,13 @@ public class StringEncryptionObfuscator : IObfuscator
         return encryptedCount;
     }
 
+    internal readonly record struct DecryptVariant(MethodDef Method, int XorKey, int Offset);
+
+    internal sealed class VariantCursor
+    {
+        public int NextIndex;
+    }
+
     internal sealed class PendingFallback
     {
         private readonly ModuleDef _module;
@@ -188,24 +252,24 @@ public class StringEncryptionObfuscator : IObfuscator
         private readonly TypeDef _decryptorType;
         private readonly byte[] _key;
         private readonly StringEncryptionSettings _settings;
-        private readonly int _indexXor;
         private readonly List<byte[]> _encryptedStrings;
         private readonly Dictionary<string, int> _stringIndexMap;
-        private readonly IReadOnlyList<MethodDef> _decryptMethods;
+        private readonly IReadOnlyList<DecryptVariant> _decryptVariants;
+        private readonly VariantCursor _cursor;
         private readonly int _cctorPrefixCount;
         private readonly int _cctorPrefixLocalCount;
         private readonly HashSet<MethodDef> _skippedMethods;
 
-        public PendingFallback(
+        internal PendingFallback(
             ModuleDef module,
             PipelineContext context,
             TypeDef decryptorType,
             byte[] key,
             StringEncryptionSettings settings,
-            int indexXor,
             List<byte[]> encryptedStrings,
             Dictionary<string, int> stringIndexMap,
-            IReadOnlyList<MethodDef> decryptMethods,
+            IReadOnlyList<DecryptVariant> decryptVariants,
+            VariantCursor cursor,
             int cctorPrefixCount,
             int cctorPrefixLocalCount,
             HashSet<MethodDef> skippedMethods)
@@ -215,10 +279,10 @@ public class StringEncryptionObfuscator : IObfuscator
             _decryptorType = decryptorType;
             _key = key;
             _settings = settings;
-            _indexXor = indexXor;
             _encryptedStrings = encryptedStrings;
             _stringIndexMap = stringIndexMap;
-            _decryptMethods = decryptMethods;
+            _decryptVariants = decryptVariants;
+            _cursor = cursor;
             _cctorPrefixCount = cctorPrefixCount;
             _cctorPrefixLocalCount = cctorPrefixLocalCount;
             _skippedMethods = skippedMethods;
@@ -233,7 +297,14 @@ public class StringEncryptionObfuscator : IObfuscator
                     continue;
 
                 added += EncryptMethodStrings(
-                    method, _key, _settings, _indexXor, _encryptedStrings, _stringIndexMap, _decryptMethods, cancellationToken);
+                    method,
+                    _key,
+                    _settings,
+                    _encryptedStrings,
+                    _stringIndexMap,
+                    _decryptVariants,
+                    _cursor,
+                    cancellationToken);
             }
 
             if (added > 0)
@@ -251,7 +322,8 @@ public class StringEncryptionObfuscator : IObfuscator
         ModuleDef module,
         byte[] key,
         EncryptionAlgorithm algorithm,
-        int indexXor,
+        (int XorKey, int Offset)[] variantParams,
+        out IReadOnlyList<DecryptVariant> decryptVariants,
         out int cctorPrefixCount,
         out int cctorPrefixLocalCount)
     {
@@ -283,26 +355,12 @@ public class StringEncryptionObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(cacheField);
 
-        var indexXorField = new FieldDefUser(
-            "_x",
-            new FieldSig(module.CorLibTypes.Int32),
-            FieldAttributes.Private | FieldAttributes.Static);
-        typeDef.Fields.Add(indexXorField);
-
         var bytesDecrypt = algorithm == EncryptionAlgorithm.Aes256
             ? DecryptorIl.CreateAesDecryptBytes(module, "AesDecrypt", MethodAttributes.Private | MethodAttributes.Static)
-            : DecryptorIl.CreateXorDecryptBytes(module, "XorDecrypt", MethodAttributes.Private | MethodAttributes.Static);
+            : DecryptorIl.CreateSaltedXorDecryptBytes(module, "XorDecrypt", MethodAttributes.Private | MethodAttributes.Static);
         typeDef.Methods.Add(bytesDecrypt);
         var utf16 = DecryptorIl.CreateUtf16ToString(module);
         typeDef.Methods.Add(utf16);
-
-        const int variantCount = 3;
-        for (var v = 0; v < variantCount; v++)
-        {
-            var name = v == 0 ? "Decrypt" : "Decrypt" + (v + 1);
-            typeDef.Methods.Add(DecryptorIl.CreateStringDecrypt(
-                module, keyField, stringsField, cacheField, indexXorField, bytesDecrypt, utf16, name));
-        }
 
         var cctor = new MethodDefUser(
             ".cctor",
@@ -312,8 +370,29 @@ public class StringEncryptionObfuscator : IObfuscator
         var body = new CilBody { InitLocals = true };
         cctor.Body = body;
         DecryptorIl.EmitEncodedKey(body, module, keyField, key);
-        body.Instructions.Add(Instruction.CreateLdcI4(indexXor));
-        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
+
+        var variants = new List<DecryptVariant>(variantParams.Length);
+        for (var v = 0; v < variantParams.Length; v++)
+        {
+            var xorFieldName = v == 0 ? "_x" : "_x" + (v + 1);
+            var indexXorField = new FieldDefUser(
+                xorFieldName,
+                new FieldSig(module.CorLibTypes.Int32),
+                FieldAttributes.Private | FieldAttributes.Static);
+            typeDef.Fields.Add(indexXorField);
+
+            var (xorKey, offset) = variantParams[v];
+            body.Instructions.Add(Instruction.CreateLdcI4(xorKey));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
+
+            var methodName = v == 0 ? "Decrypt" : "Decrypt" + (v + 1);
+            var decryptMethod = DecryptorIl.CreateStringDecrypt(
+                module, keyField, stringsField, cacheField, indexXorField, bytesDecrypt, utf16, methodName, offset);
+            typeDef.Methods.Add(decryptMethod);
+            variants.Add(new DecryptVariant(decryptMethod, xorKey, offset));
+        }
+
+        decryptVariants = variants;
         cctorPrefixCount = body.Instructions.Count;
         cctorPrefixLocalCount = body.Variables.Count;
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
@@ -351,6 +430,7 @@ public class StringEncryptionObfuscator : IObfuscator
     }
 
     internal const char ResourceCipherPrefix = '\u0001';
+    internal const string ResourceCipherTag = "\u0001\u0002\u000E";
 
     private bool EncryptResourceStrings(
         ModuleDef module,
@@ -448,8 +528,7 @@ public class StringEncryptionObfuscator : IObfuscator
             while (enumerator.MoveNext())
             {
                 var value = enumerator.Value;
-                if (value is string prefixed && prefixed.Length >= settings.MinStringLength &&
-                    prefixed[0] == ResourceCipherPrefix)
+                if (value is string prefixed && prefixed.StartsWith(ResourceCipherTag, StringComparison.Ordinal))
                 {
                     // Already Obfy ciphertext (a second pass over protected output): keep it as is.
                     alreadyProtected++;
@@ -457,9 +536,10 @@ public class StringEncryptionObfuscator : IObfuscator
                 }
                 else if (value is string s && s.Length >= settings.MinStringLength)
                 {
+                    var encryptedBytes = EncryptStringBytes(s, key, settings.Algorithm);
                     writer.AddResource(
                         enumerator.Key.ToString()!,
-                        ResourceCipherPrefix + EncryptionHelper.EncryptToBase64(s, key, settings.Algorithm));
+                        ResourceCipherTag + Convert.ToBase64String(encryptedBytes));
                     count++;
                 }
                 else
@@ -637,16 +717,19 @@ public class StringEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retPlain));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getLength));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.CreateLdcI4(ResourceCipherTag.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Ble, retPlain));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getChars));
-        body.Instructions.Add(Instruction.CreateLdcI4(ResourceCipherPrefix));
-        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retPlain));
+        for (var idx = 0; idx < ResourceCipherTag.Length; idx++)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+            body.Instructions.Add(Instruction.CreateLdcI4(idx));
+            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getChars));
+            body.Instructions.Add(Instruction.CreateLdcI4(ResourceCipherTag[idx]));
+            body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retPlain));
+        }
 
         body.Instructions.Add(tryStart);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.CreateLdcI4(ResourceCipherTag.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, substring));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, fromBase64));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));

@@ -24,7 +24,7 @@ public enum VmOp : byte
     Newarr = 64, Ldlen = 65,
     LdelemI4 = 66, LdelemI8 = 67, LdelemR4 = 68, LdelemR8 = 69, LdelemRef = 70,
     StelemI4 = 71, StelemI8 = 72, StelemR4 = 73, StelemR8 = 74, StelemRef = 75,
-    Throw = 76, Ret = 77
+    Throw = 76, Ret = 77, Switch = 78
 }
 
 #if !NETSTANDARD2_0
@@ -47,6 +47,7 @@ public static class VmIsa
             VmOp.LdcI4 or VmOp.LdcR4 => 5,
             VmOp.LdcI8 or VmOp.LdcR8 => 9,
             VmOp.Ldstr => LdstrSize(blob, offset),
+            VmOp.Switch => SwitchSize(blob, offset),
             VmOp.CallVm => 4,
             VmOp.Br or VmOp.Brtrue or VmOp.Brfalse or VmOp.Beq or VmOp.Bne
                 or VmOp.Blt or VmOp.Ble or VmOp.Bgt or VmOp.Bge
@@ -69,6 +70,14 @@ public static class VmIsa
             throw new ArgumentOutOfRangeException(nameof(offset));
         var utf8Length = BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(offset + 1));
         return checked(3 + utf8Length);
+    }
+
+    private static int SwitchSize(byte[] blob, int offset)
+    {
+        if (blob.Length - offset < 3)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        var count = BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(offset + 1));
+        return checked(3 + count * 2);
     }
 }
 #endif

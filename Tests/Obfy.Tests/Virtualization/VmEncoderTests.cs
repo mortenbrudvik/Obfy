@@ -85,7 +85,8 @@ public class VmEncoderTests
         var inner = CreateInt32Method(type, "Inner", 1);
         inner.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         inner.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-        var caller = CreateInt32Method(type, "Caller", 0);
+        var caller = CreateInt32Method(type, "Caller", 1);
+        caller.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         caller.Body.Instructions.Add(Instruction.Create(OpCodes.Call, inner));
         caller.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         var ids = new Dictionary<MethodDef, int> { [inner] = 7 };
@@ -93,10 +94,10 @@ public class VmEncoderTests
         VmEncoder.TryEncode(caller, ids, new VmMemberTables(), out var code, out var skipReason)
             .ShouldBeTrue();
         skipReason.ShouldBeNull();
-        code[0].ShouldBe((byte)VmOp.CallVm);
-        BitConverter.ToUInt16(code, 1).ShouldBe((ushort)7);
-        code[3].ShouldBe((byte)1);
-        VmIsa.EncodedSize(code, 0).ShouldBe(4);
+        code[2].ShouldBe((byte)VmOp.CallVm);
+        BitConverter.ToUInt16(code, 3).ShouldBe((ushort)7);
+        code[5].ShouldBe((byte)1);
+        VmIsa.EncodedSize(code, 2).ShouldBe(4);
     }
 
     [Fact]
@@ -155,15 +156,34 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_Switch_Skips()
+    public void TryEncode_Switch_WritesJumpTable()
     {
-        EncodeSkip(body =>
-        {
-            var ret = Instruction.Create(OpCodes.Ret);
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-            body.Instructions.Add(Instruction.Create(OpCodes.Switch, new[] { ret }));
-            body.Instructions.Add(ret);
-        }).ShouldBe(VmSkipReasons.Switch);
+        var encoded = Encode(
+            body =>
+            {
+                var case0 = Instruction.Create(OpCodes.Ldc_I4, 10);
+                var case1 = Instruction.Create(OpCodes.Ldc_I4, 20);
+                var ret = Instruction.Create(OpCodes.Ret);
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                body.Instructions.Add(Instruction.Create(OpCodes.Switch, new[] { case0, case1 }));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+                body.Instructions.Add(ret);
+                body.Instructions.Add(case0);
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                body.Instructions.Add(case1);
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            },
+            paramCount: 1);
+
+        encoded.Code[2].ShouldBe((byte)VmOp.Switch);
+        BitConverter.ToUInt16(encoded.Code, 3).ShouldBe((ushort)2);
+        VmIsa.EncodedSize(encoded.Code, 2).ShouldBe(7);
+        var target0 = BitConverter.ToUInt16(encoded.Code, 5);
+        var target1 = BitConverter.ToUInt16(encoded.Code, 7);
+        encoded.Code[target0].ShouldBe((byte)VmOp.LdcI4);
+        BitConverter.ToInt32(encoded.Code, target0 + 1).ShouldBe(10);
+        encoded.Code[target1].ShouldBe((byte)VmOp.LdcI4);
+        BitConverter.ToInt32(encoded.Code, target1 + 1).ShouldBe(20);
     }
 
     [Fact]
@@ -929,18 +949,28 @@ public class VmEncoderTests
     [Fact]
     public void TryEncode_Br_WritesLittleEndianOffsetFromMethodStart()
     {
-        var encoded = Encode(
-            body =>
-            {
-                var end = Instruction.Create(OpCodes.Ret);
-                body.Instructions.Add(Instruction.Create(OpCodes.Br, end));
-                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-                body.Instructions.Add(end);
-            },
-            paramCount: 0);
-        encoded.Code[0].ShouldBe((byte)VmOp.Br);
-        BitConverter.ToUInt16(encoded.Code, 1).ShouldBe((ushort)8);
-        encoded.Code[8].ShouldBe((byte)VmOp.Ret);
+        var module = CreateTestModule();
+        var type = CreateTestType(module);
+        var method = new MethodDefUser(
+            "M",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodImplAttributes.IL,
+            MethodAttributes.Public | MethodAttributes.Static)
+        {
+            Body = new CilBody()
+        };
+        type.Methods.Add(method);
+        var end = Instruction.Create(OpCodes.Ret);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Br, end));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        method.Body.Instructions.Add(end);
+
+        VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out var code, out var skipReason)
+            .ShouldBeTrue($"expected encode to succeed, skipReason={skipReason}");
+        skipReason.ShouldBeNull();
+        code[0].ShouldBe((byte)VmOp.Br);
+        BitConverter.ToUInt16(code, 1).ShouldBe((ushort)8);
+        code[8].ShouldBe((byte)VmOp.Ret);
     }
 
     private static EncodeResult Encode(Action<CilBody> fill, int paramCount = 2)

@@ -46,6 +46,7 @@ internal static class FrameworkReferences
     private static readonly Version NetCore3RuntimeInformation = new(4, 0, 4, 0);
     private static readonly Version NetCore3Algorithms = new(4, 3, 2, 0);
     private static readonly Version NetCore3Primitives = new(4, 1, 2, 0);
+    private static readonly Version NetCore3Concurrent = new(4, 0, 15, 0);
 
     private static readonly Home[] Extensions = { new(4, "System.Runtime.Extensions", NetCore3Extensions) };
     private static readonly Home[] RuntimeInformationHomes =
@@ -61,6 +62,9 @@ internal static class FrameworkReferences
     private static readonly Dictionary<string, Home[]> FacadeHomes = new(StringComparer.Ordinal)
     {
         ["System.Environment"] = Extensions,
+        ["System.OperatingSystem"] = Extensions,
+        ["System.PlatformID"] = Extensions,
+        ["System.Math"] = Extensions,
         ["System.BitConverter"] = Extensions,
         ["System.AppDomain"] = Extensions,
         ["System.Convert"] = Extensions,
@@ -91,10 +95,24 @@ internal static class FrameworkReferences
         }
     };
 
+    /// <summary>
+    /// Additional framework types that sit outside both <c>System.Runtime</c> and <c>System.Private.CoreLib</c>
+    /// across modern .NET releases.
+    /// </summary>
+    private static readonly Dictionary<string, Home[]> SharedHomes = new(StringComparer.Ordinal)
+    {
+        ["System.Collections.Concurrent.ConcurrentDictionary`2"] = new Home[]
+        {
+            new(4, "System.Collections.Concurrent", NetCore3Concurrent),
+            new(int.MaxValue, "System.Collections.Concurrent")
+        }
+    };
+
     private static readonly ConditionalWeakTable<ModuleDef, Dictionary<string, AssemblyRef>> Synthesized = new();
 
     /// <summary>The full names of the types the tables route, so tests can check every entry against a real framework.</summary>
-    internal static IEnumerable<string> RoutedTypes => FacadeHomes.Keys.Concat(CryptographyHomes.Keys);
+    internal static IEnumerable<string> RoutedTypes =>
+        FacadeHomes.Keys.Concat(CryptographyHomes.Keys).Concat(SharedHomes.Keys);
 
     private static Home[] AlgorithmsThenCryptography() => new Home[]
     {
@@ -130,10 +148,13 @@ internal static class FrameworkReferences
             case Mscorlib:
                 return fullName == AesFullName ? Get(module, "System.Core", null) : corlib;
             case SystemRuntime:
-                home = Find(FacadeHomes, fullName, major) ?? Find(CryptographyHomes, fullName, major);
+                home = Find(FacadeHomes, fullName, major)
+                    ?? Find(CryptographyHomes, fullName, major)
+                    ?? Find(SharedHomes, fullName, major);
                 break;
             case PrivateCoreLib:
-                home = Find(CryptographyHomes, fullName, major);
+                home = Find(CryptographyHomes, fullName, major)
+                    ?? Find(SharedHomes, fullName, major);
                 break;
         }
 

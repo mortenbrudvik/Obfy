@@ -132,7 +132,16 @@ public class VirtualizationObfuscator : IObfuscator
             var seed = VmSeed.Compute(context);
             var opMap = VmSeed.CreateOpMap(seed);
             var xorKey = VmSeed.CreateXorKey(seed);
-            VmSeed.Apply(blob, opMap, xorKey);
+            var (opMapMask, xorKeyMask, idMask) = VmSeed.CreateMasks(seed);
+            VmSeed.Apply(blob, starts, opMap, xorKey);
+
+            var localCounts = new byte[encoded.Count];
+            var maxStacks = new byte[encoded.Count];
+            for (var i = 0; i < encoded.Count; i++)
+            {
+                localCounts[i] = encoded[i].LocalCount >= 255 ? (byte)255 : (byte)encoded[i].LocalCount;
+                maxStacks[i] = (byte)encoded[i].MaxStack;
+            }
 
             MethodDef run;
             try
@@ -159,7 +168,8 @@ public class VirtualizationObfuscator : IObfuscator
                 var vmType = VmImporter.Import(
                     context, blob, starts, opMap, xorKey,
                     tables.Methods, tables.Fields, tables.Types, returnTypes,
-                    argumentTypes, argumentCounts);
+                    argumentTypes, argumentCounts, localCounts, maxStacks,
+                    opMapMask, xorKeyMask, idMask);
                 run = vmType.FindMethod("Run")
                     ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
             }
@@ -169,7 +179,7 @@ public class VirtualizationObfuscator : IObfuscator
             }
 
             for (var i = 0; i < encoded.Count; i++)
-                VmImporter.WriteStub(encoded[i].Method, run, i);
+                VmImporter.WriteStub(encoded[i].Method, run, i, idMask);
 
             stats.ProtectionsApplied = encoded.Count;
             _logger.LogInformation("Virtualized {Count} methods", encoded.Count);
@@ -288,7 +298,7 @@ public class VirtualizationObfuscator : IObfuscator
     /// near a u16 limit can be admitted and then fail. Such a method is dropped and the rest
     /// re-encoded, because their ids and the member tables depend on the final set.
     /// </summary>
-    private static (List<(MethodDef Method, byte[] Code)> Encoded, VmMemberTables Tables) EncodeFinal(
+    private static (List<EncodedMethod> Encoded, VmMemberTables Tables) EncodeFinal(
         IReadOnlyList<MethodDef> selected,
         Action<MethodDef, string?>? onDropped,
         CancellationToken cancellationToken,
@@ -300,20 +310,23 @@ public class VirtualizationObfuscator : IObfuscator
         {
             var ids = chosen.Select((m, i) => (m, i)).ToDictionary(x => x.m, x => x.i);
             var tables = new VmMemberTables();
-            var encoded = new List<(MethodDef Method, byte[] Code)>();
+            var encoded = new List<EncodedMethod>();
             MethodDef? failed = null;
             foreach (var method in chosen)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var reserve = branchOffsetReserve?.Invoke(method) ?? 0;
-                if (!VmEncoder.TryEncode(method, ids, tables, out var code, out var reason, reserve, methodTableReserve))
+                if (!VmEncoder.TryEncode(
+                        method, ids, tables,
+                        out var code, out var localCount, out var maxStack, out var reason,
+                        reserve, methodTableReserve))
                 {
                     onDropped?.Invoke(method, reason);
                     failed = method;
                     break;
                 }
 
-                encoded.Add((method, code));
+                encoded.Add(new EncodedMethod(method, code, localCount, maxStack));
             }
 
             if (failed is null)
@@ -322,7 +335,7 @@ public class VirtualizationObfuscator : IObfuscator
         }
     }
 
-    private static byte[] Concat(List<(MethodDef Method, byte[] Code)> encoded)
+    private static byte[] Concat(List<EncodedMethod> encoded)
     {
         var size = 0;
         foreach (var item in encoded)
@@ -338,7 +351,7 @@ public class VirtualizationObfuscator : IObfuscator
         return blob;
     }
 
-    private static int[] PrefixSums(List<(MethodDef Method, byte[] Code)> encoded)
+    private static int[] PrefixSums(List<EncodedMethod> encoded)
     {
         var starts = new int[encoded.Count];
         var offset = 0;

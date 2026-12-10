@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection.PortableExecutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using dnlib.DotNet;
@@ -12,10 +13,10 @@ namespace Obfy.Core.Utilities;
 
 /// <summary>
 /// Replaces a managed entry-point assembly with the embedded win-x64 native host plus an
-/// AES-256-GCM authenticated overlay of the obfuscated managed PE (116-byte header + ciphertext;
-/// masked key shares, nonce, and GCM tag live in the header with the header prefix authenticated
-/// as AAD). Writes a sibling <c>.runtimeconfig.json</c>. Not a sibling launcher:
-/// the managed PE is gone on success. Runtimeconfig TFM prefers
+/// AES-256-GCM authenticated overlay of the obfuscated managed PE (148-byte v3 header + ciphertext;
+/// host-bound key shares, nonce, runtimeconfig SHA-256, flags, and GCM tag live in the header with
+/// the header prefix authenticated as AAD). Writes a sibling <c>.runtimeconfig.json</c>. Not a
+/// sibling launcher: the managed PE is gone on success. Runtimeconfig TFM prefers
 /// <c>TargetFrameworkAttribute</c> / the input sibling JSON, then the framework references of the
 /// payload. The payload must target .NET 8 or newer; anything else is refused before any file
 /// changes (use <c>packing.rid: portable</c>).
@@ -36,11 +37,16 @@ public static class NativePacker
     /// <summary>Overlay header layout matching <c>ObfyOverlayHeader</c> in host.c.</summary>
     internal static class OverlayHeader
     {
-        public const int Size = 116;
-        public const uint Version = 2;
-        public const uint FlagAesGcm = 2;
+        public const int Size = 148;
+        public const uint Version = 3;
+        public const uint FlagAesGcm = 1u << 0;
+        public const uint FlagVerifyRuntimeConfig = 1u << 1;
+        public const uint FlagAntiDebug = 1u << 2;
+        public const uint FlagRequired = FlagAesGcm | FlagVerifyRuntimeConfig;
+        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug;
         public const int NonceSize = 12;
         public const int KeySize = 32;
+        public const int HashSize = 32;
         public const int TagSize = 16;
         public const int MagicOffset = 0;
         public const int VersionOffset = 4;
@@ -51,7 +57,8 @@ public static class NativePacker
         public const int NonceOffset = 24;
         public const int KeyShareAOffset = 36;
         public const int KeyShareBOffset = 68;
-        public const int TagOffset = 100;
+        public const int RuntimeConfigSha256Offset = 100;
+        public const int TagOffset = 132;
         public const int AadSize = TagOffset;
     }
 
@@ -151,7 +158,8 @@ public static class NativePacker
 
         if (version != OverlayHeader.Version ||
             headerSize != OverlayHeader.Size ||
-            flags != OverlayHeader.FlagAesGcm ||
+            (flags & OverlayHeader.FlagRequired) != OverlayHeader.FlagRequired ||
+            (flags & ~OverlayHeader.FlagAllValid) != 0 ||
             tfmMajor < MinPayloadMajor ||
             payloadLength == 0 ||
             payloadLength > int.MaxValue)
@@ -203,10 +211,25 @@ public static class NativePacker
                 subsystem = (ushort)peHeader.Subsystem;
             }
 
-            EncryptOverlay(managed, tfmMajor, out var header, out var ciphertext);
-
             var stub = LoadEmbeddedStub();
             StampStub(stub, subsystem);
+
+            var runtimeConfigBytes = Encoding.UTF8.GetBytes(BuildRuntimeConfig(tfmMajor, runtimeConfigSourcePath));
+            var runtimeConfigSha256 = SHA256.HashData(runtimeConfigBytes);
+            var flags = OverlayHeader.FlagRequired |
+                        (settings?.Protection?.AntiDebug == true ? OverlayHeader.FlagAntiDebug : 0u);
+
+            byte[] header;
+            byte[] ciphertext;
+            var bindingHash = ComputeHostBindingHash(stub);
+            try
+            {
+                EncryptOverlay(managed, tfmMajor, bindingHash, runtimeConfigSha256, flags, out header, out ciphertext);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(bindingHash);
+            }
 
             using (var output = File.Create(tempPath))
             {
@@ -215,7 +238,7 @@ public static class NativePacker
                 output.Write(ciphertext);
             }
 
-            File.WriteAllText(runtimeConfigTemp, BuildRuntimeConfig(tfmMajor, runtimeConfigSourcePath));
+            File.WriteAllBytes(runtimeConfigTemp, runtimeConfigBytes);
 
             Publish(tempPath, assemblyPath, runtimeConfigTemp, runtimeConfigPath);
             return assemblyPath;
@@ -322,12 +345,82 @@ public static class NativePacker
         BinaryPrimitives.WriteUInt16LittleEndian(stub.AsSpan(subsystemOffset), subsystem);
     }
 
+    internal static byte[] ComputeHostBindingHash(ReadOnlySpan<byte> pe)
+    {
+        if (pe.Length < 0x40 || pe[0] != (byte)'M' || pe[1] != (byte)'Z')
+            throw new InvalidOperationException("The native host has an invalid DOS header.");
+
+        var eLfanew = BinaryPrimitives.ReadUInt32LittleEndian(pe[0x3C..]);
+        if (eLfanew < 0x40 || eLfanew > (uint)pe.Length - 24u)
+            throw new InvalidOperationException("The native host has an invalid PE header offset.");
+
+        var peOff = (int)eLfanew;
+        if (pe[peOff] != (byte)'P' || pe[peOff + 1] != (byte)'E' || pe[peOff + 2] != 0 || pe[peOff + 3] != 0)
+            throw new InvalidOperationException("The native host is missing the PE signature.");
+
+        var numberOfSections = BinaryPrimitives.ReadUInt16LittleEndian(pe[(peOff + 6)..]);
+        var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe[(peOff + 20)..]);
+        var sectionTableOffset = (long)peOff + 24 + sizeOfOptional;
+        const int sectionSize = 40;
+        if (numberOfSections == 0 ||
+            numberOfSections > 96 ||
+            sectionTableOffset < 0 ||
+            sectionTableOffset + (long)numberOfSections * sectionSize > pe.Length)
+        {
+            throw new InvalidOperationException("The native host section table is out of bounds.");
+        }
+
+        var textOffset = -1;
+        var textSize = 0;
+        var rsrcOffset = -1;
+        var rsrcSize = 0;
+
+        for (var i = 0; i < numberOfSections; i++)
+        {
+            var s = (int)(sectionTableOffset + (long)i * sectionSize);
+            var name = pe.Slice(s, 8);
+            var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(pe[(s + 16)..]);
+            var rawPtr = BinaryPrimitives.ReadUInt32LittleEndian(pe[(s + 20)..]);
+
+            if (name.SequenceEqual(".text\0\0\0"u8) && textOffset < 0)
+            {
+                if (rawSize == 0 || (ulong)rawPtr + rawSize > (ulong)pe.Length || rawPtr > int.MaxValue || rawSize > int.MaxValue)
+                    throw new InvalidOperationException("The native host .text section is invalid.");
+                textOffset = (int)rawPtr;
+                textSize = (int)rawSize;
+            }
+            else if (name.SequenceEqual(".rsrc\0\0\0"u8) && rsrcOffset < 0)
+            {
+                if (rawSize == 0 || (ulong)rawPtr + rawSize > (ulong)pe.Length || rawPtr > int.MaxValue || rawSize > int.MaxValue)
+                    throw new InvalidOperationException("The native host .rsrc section is invalid.");
+                rsrcOffset = (int)rawPtr;
+                rsrcSize = (int)rawSize;
+            }
+        }
+
+        if (textOffset < 0 || rsrcOffset < 0)
+            throw new InvalidOperationException("The native host is missing required .text or .rsrc sections.");
+
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        sha.AppendData(pe.Slice(textOffset, textSize));
+        sha.AppendData(pe.Slice(rsrcOffset, rsrcSize));
+        return sha.GetHashAndReset();
+    }
+
     private static void EncryptOverlay(
         byte[] plaintext,
         uint tfmMajor,
+        ReadOnlySpan<byte> bindingHash,
+        ReadOnlySpan<byte> runtimeConfigSha256,
+        uint flags,
         out byte[] header,
         out byte[] ciphertext)
     {
+        if (bindingHash.Length != OverlayHeader.HashSize)
+            throw new ArgumentException($"Binding hash must be {OverlayHeader.HashSize} bytes.", nameof(bindingHash));
+        if (runtimeConfigSha256.Length != OverlayHeader.HashSize)
+            throw new ArgumentException($"Runtimeconfig hash must be {OverlayHeader.HashSize} bytes.", nameof(runtimeConfigSha256));
+
         var key = RandomNumberGenerator.GetBytes(OverlayHeader.KeySize);
         var nonce = RandomNumberGenerator.GetBytes(OverlayHeader.NonceSize);
         var shareA = RandomNumberGenerator.GetBytes(OverlayHeader.KeySize);
@@ -335,10 +428,10 @@ public static class NativePacker
         try
         {
             for (var i = 0; i < OverlayHeader.KeySize; i++)
-                shareB[i] = (byte)(key[i] ^ shareA[i] ^ nonce[i % OverlayHeader.NonceSize]);
+                shareB[i] = (byte)(key[i] ^ shareA[i] ^ nonce[i % OverlayHeader.NonceSize] ^ bindingHash[i]);
 
             ciphertext = new byte[plaintext.Length];
-            header = BuildHeader((uint)ciphertext.Length, nonce, shareA, shareB, tfmMajor);
+            header = BuildHeader((uint)ciphertext.Length, nonce, shareA, shareB, tfmMajor, runtimeConfigSha256, flags);
 
             using var aes = new AesGcm(key, OverlayHeader.TagSize);
             aes.Encrypt(
@@ -361,29 +454,42 @@ public static class NativePacker
         ReadOnlySpan<byte> nonce,
         ReadOnlySpan<byte> shareA,
         ReadOnlySpan<byte> shareB,
-        uint tfmMajor)
+        uint tfmMajor,
+        ReadOnlySpan<byte> runtimeConfigSha256 = default,
+        uint flags = OverlayHeader.FlagRequired)
     {
         var header = new byte[OverlayHeader.Size];
         Magic.CopyTo(header.AsSpan(OverlayHeader.MagicOffset));
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.VersionOffset), OverlayHeader.Version);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.HeaderSizeOffset), (uint)OverlayHeader.Size);
-        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.FlagsOffset), OverlayHeader.FlagAesGcm);
+        BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.FlagsOffset), flags);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.TfmMajorOffset), tfmMajor);
         BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(OverlayHeader.PayloadLengthOffset), payloadLength);
         nonce.CopyTo(header.AsSpan(OverlayHeader.NonceOffset, OverlayHeader.NonceSize));
         shareA.CopyTo(header.AsSpan(OverlayHeader.KeyShareAOffset, OverlayHeader.KeySize));
         shareB.CopyTo(header.AsSpan(OverlayHeader.KeyShareBOffset, OverlayHeader.KeySize));
+        if (!runtimeConfigSha256.IsEmpty)
+            runtimeConfigSha256.CopyTo(header.AsSpan(OverlayHeader.RuntimeConfigSha256Offset, OverlayHeader.HashSize));
         return header;
     }
 
-    internal static byte[] ReconstructKey(ReadOnlySpan<byte> header)
+    internal static byte[] ReconstructKey(ReadOnlySpan<byte> header, ReadOnlySpan<byte> bindingHash = default)
     {
+        if (!bindingHash.IsEmpty && bindingHash.Length != OverlayHeader.HashSize)
+            throw new ArgumentException($"Binding hash must be {OverlayHeader.HashSize} bytes.", nameof(bindingHash));
+
         var nonce = header.Slice(OverlayHeader.NonceOffset, OverlayHeader.NonceSize);
         var shareA = header.Slice(OverlayHeader.KeyShareAOffset, OverlayHeader.KeySize);
         var shareB = header.Slice(OverlayHeader.KeyShareBOffset, OverlayHeader.KeySize);
         var key = new byte[OverlayHeader.KeySize];
+        var hasBinding = !bindingHash.IsEmpty;
         for (var i = 0; i < OverlayHeader.KeySize; i++)
-            key[i] = (byte)(shareA[i] ^ shareB[i] ^ nonce[i % OverlayHeader.NonceSize]);
+        {
+            var b = (byte)(shareA[i] ^ shareB[i] ^ nonce[i % OverlayHeader.NonceSize]);
+            if (hasBinding)
+                b ^= bindingHash[i];
+            key[i] = b;
+        }
         return key;
     }
 

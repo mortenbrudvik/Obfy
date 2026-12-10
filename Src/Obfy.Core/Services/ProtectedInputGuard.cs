@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using dnlib.DotNet;
 using Obfy.Core.Models;
 using Obfy.Core.Obfuscators.Assembly;
@@ -250,11 +251,27 @@ internal static class ProtectedInputGuard
         (init.Length == AssemblyHashComputer.BridgeBlobSize &&
          init.AsSpan(0, AssemblyHashComputer.BridgeMagic.Length).SequenceEqual(AssemblyHashComputer.BridgeMagic));
 
-    private static bool IsMethodEncryptionBlob(byte[] init) =>
-        init.Length >= MethodEncryptionMetadata.BlobSize(1) &&
-        (init.Length - MethodEncryptionMetadata.MagicLength - MethodEncryptionMetadata.HeaderBytes) %
-        MethodEncryptionMetadata.EntryBytes == 0 &&
-        init.AsSpan(0, MethodEncryptionMetadata.MagicLength).SequenceEqual(MethodEncryptionMetadata.Magic);
+    private static bool IsMethodEncryptionBlob(byte[] init)
+    {
+        if (init.Length < MethodEncryptionMetadata.MagicLength + MethodEncryptionMetadata.HeaderBytes ||
+            !init.AsSpan(0, MethodEncryptionMetadata.MagicLength).SequenceEqual(MethodEncryptionMetadata.Magic))
+        {
+            return false;
+        }
+
+        var formatVersion = BinaryPrimitives.ReadInt32LittleEndian(
+            init.AsSpan(MethodEncryptionMetadata.FormatVersionOffset));
+        if (formatVersion == MethodEncryptionMetadata.FormatVersion)
+        {
+            return init.Length >= MethodEncryptionMetadata.V2BlobSize(1) &&
+                   (init.Length - MethodEncryptionMetadata.V2HeaderSize) % MethodEncryptionMetadata.V2EntrySize == 0;
+        }
+
+        return formatVersion == 0 &&
+               init.Length >= MethodEncryptionMetadata.BlobSize(1) &&
+               (init.Length - MethodEncryptionMetadata.MagicLength - MethodEncryptionMetadata.HeaderBytes) %
+               MethodEncryptionMetadata.EntryBytes == 0;
+    }
 
     private static bool IsBlockingRuntimeHelper(TypeDef type) =>
         RuntimeInjection.IsRuntimeHelperFamily(type) && !IsBenignWatermarkAttribute(type);

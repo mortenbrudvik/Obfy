@@ -190,37 +190,54 @@ public class EndToEndObfuscationTests
         try { Directory.Delete(dir, true); } catch { /* ignore */ }
     }
 
-    private static List<int> ReadMethodEncryptionBlobKeys(string pePath)
+    private static List<ulong> ReadMethodEncryptionBlobKeys(string pePath)
     {
         var pe = File.ReadAllBytes(pePath);
         var magic = MethodEncryptionMetadata.Magic;
         var max = pe.Length - (magic.Length + MethodEncryptionMetadata.HeaderBytes);
         for (var i = 0; i <= max; i++)
         {
-            var match = true;
-            for (var j = 0; j < magic.Length; j++)
-            {
-                if (pe[i + j] != magic[j])
-                {
-                    match = false;
-                    break;
-                }
-            }
-
-            if (!match)
+            if (!pe.AsSpan(i, magic.Length).SequenceEqual(magic))
                 continue;
 
-            var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(i + MethodEncryptionMetadata.MagicLength));
-            var keys = new List<int>(count);
+            var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(i + MethodEncryptionMetadata.CountOffset));
+            var formatVersion = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(i + MethodEncryptionMetadata.FormatVersionOffset));
+            var noncesOrKeys = new List<ulong>(count);
+
+            if (formatVersion == MethodEncryptionMetadata.FormatVersion)
+            {
+                var masterKey = new byte[MethodEncryptionMetadata.MasterKeySize];
+                for (var k = 0; k < masterKey.Length; k++)
+                    masterKey[k] = (byte)(pe[i + MethodEncryptionMetadata.MasterKeyOffset + k] ^ MethodEncryptionMetadata.ComputeKeyMaskByte(k));
+
+                var tableStart = i + MethodEncryptionMetadata.V2HeaderSize;
+                var table = new byte[count * MethodEncryptionMetadata.V2EntrySize];
+                for (var k = 0; k < table.Length; k++)
+                {
+                    table[k] = (byte)(pe[tableStart + k] ^ Obfy.Core.Utilities.MethodBodyPeEncryptor.KeyStreamByte(
+                        masterKey, k, MethodEncryptionMetadata.TableNonceLo, MethodEncryptionMetadata.TableNonceHi));
+                }
+
+                for (var n = 0; n < count; n++)
+                {
+                    var off = n * MethodEncryptionMetadata.V2EntrySize;
+                    var lo = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(off + 12));
+                    var hi = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(off + 16));
+                    noncesOrKeys.Add(((ulong)hi << 32) | lo);
+                }
+
+                return noncesOrKeys;
+            }
+
             var offset = i + MethodEncryptionMetadata.MagicLength + MethodEncryptionMetadata.HeaderBytes;
             for (var n = 0; n < count; n++)
             {
-                keys.Add(BinaryPrimitives.ReadInt32LittleEndian(
+                noncesOrKeys.Add((uint)BinaryPrimitives.ReadInt32LittleEndian(
                     pe.AsSpan(offset + MethodEncryptionMetadata.KeyOffset)));
                 offset += MethodEncryptionMetadata.EntryBytes;
             }
 
-            return keys;
+            return noncesOrKeys;
         }
 
         throw new InvalidOperationException("Method-encryption blob was not found.");

@@ -400,6 +400,7 @@ public class ObfuscationService : IObfuscationService
 
     private static void DisposeModule(PipelineContext context)
     {
+        context.MethodEncryptionMetadata?.ClearMasterKey();
         if (context.Module is IDisposable module)
         {
             module.Dispose();

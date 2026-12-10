@@ -15,14 +15,24 @@
 #include <coreclr_delegates.h>
 #include <hostfxr.h>
 
-#define OBFY_HEADER_SIZE 116u
-#define OBFY_OVERLAY_VERSION 2u
-#define OBFY_FLAG_AES_GCM 2u
+#ifndef NT_SUCCESS
+#define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
+#endif
+
+#define OBFY_HEADER_SIZE 148u
+#define OBFY_OVERLAY_VERSION 3u
+#define OBFY_FLAG_AES_GCM (1u << 0)
+#define OBFY_FLAG_VERIFY_RUNTIMECONFIG (1u << 1)
+#define OBFY_FLAG_ANTI_DEBUG (1u << 2)
+#define OBFY_FLAG_REQUIRED (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG)
+#define OBFY_FLAG_ALL_VALID (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG | OBFY_FLAG_ANTI_DEBUG)
 #define OBFY_NONCE_SIZE 12u
 #define OBFY_KEY_SIZE 32u
+#define OBFY_HASH_SIZE 32u
 #define OBFY_TAG_SIZE 16u
-#define OBFY_AAD_SIZE 100u
+#define OBFY_AAD_SIZE 132u
 #define OBFY_PATH_CCH 32768
+#define OBFY_HASH_CHUNK_SIZE 16384u
 
 #pragma pack(push, 1)
 typedef struct ObfyOverlayHeader
@@ -36,17 +46,29 @@ typedef struct ObfyOverlayHeader
     uint8_t nonce[OBFY_NONCE_SIZE];
     uint8_t key_share_a[OBFY_KEY_SIZE];
     uint8_t key_share_b[OBFY_KEY_SIZE];
+    uint8_t runtimeconfig_sha256[OBFY_HASH_SIZE];
     uint8_t tag[OBFY_TAG_SIZE];
 } ObfyOverlayHeader;
 #pragma pack(pop)
 
-static_assert(sizeof(ObfyOverlayHeader) == OBFY_HEADER_SIZE, "overlay header must be 116 bytes");
+static_assert(sizeof(ObfyOverlayHeader) == OBFY_HEADER_SIZE, "overlay header must be 148 bytes");
 static_assert(offsetof(ObfyOverlayHeader, tag) == OBFY_AAD_SIZE, "AAD must cover header prefix before tag");
 
 /* ASCII "OBPYOVL1" as little-endian uint64. Must appear once in the image. */
 volatile uint64_t ObfyOverlayOffset = 0x314C564F5950424FULL;
 
 typedef int32_t (__stdcall *obfy_packed_run_fn)(uint8_t *payload, int32_t length);
+typedef NTSTATUS (NTAPI *obfy_nt_query_info_process_fn)(
+    HANDLE ProcessHandle,
+    ULONG ProcessInformationClass,
+    PVOID ProcessInformation,
+    ULONG ProcessInformationLength,
+    PULONG ReturnLength);
+typedef NTSTATUS (NTAPI *obfy_nt_set_info_thread_fn)(
+    HANDLE ThreadHandle,
+    ULONG ThreadInformationClass,
+    PVOID ThreadInformation,
+    ULONG ThreadInformationLength);
 
 static int stderr_is_captured(void)
 {
@@ -103,6 +125,15 @@ static int overlay_is_unpatched(uint64_t offset)
     return offset == sentinel;
 }
 
+static void decode_wstr(wchar_t *dst, const uint16_t *enc, size_t count, uint16_t mask, uint16_t step)
+{
+    volatile uint16_t k = mask;
+    size_t i;
+    for (i = 0; i < count; i++)
+        dst[i] = (wchar_t)(enc[i] ^ (uint16_t)(k + (uint16_t)(i * step)));
+    dst[count] = L'\0';
+}
+
 static int read_exact(HANDLE file, void *buf, uint32_t len)
 {
     uint8_t *p = (uint8_t *)buf;
@@ -114,6 +145,323 @@ static int read_exact(HANDLE file, void *buf, uint32_t len)
             return 0;
         total += (uint32_t)chunk;
     }
+    return 1;
+}
+
+static int sha256_hash_file_range(
+    BCRYPT_HASH_HANDLE hhash,
+    HANDLE file,
+    uint64_t offset,
+    uint64_t len,
+    uint8_t *scratch,
+    uint32_t scratch_size)
+{
+    LARGE_INTEGER seek_pos;
+    uint64_t remaining = len;
+
+    if (offset > (uint64_t)INT64_MAX)
+        return 0;
+    seek_pos.QuadPart = (LONGLONG)offset;
+    if (!SetFilePointerEx(file, seek_pos, NULL, FILE_BEGIN))
+        return 0;
+
+    while (remaining > 0)
+    {
+        uint32_t chunk = remaining > (uint64_t)scratch_size ? scratch_size : (uint32_t)remaining;
+        if (!read_exact(file, scratch, chunk))
+            return 0;
+        if (!BCRYPT_SUCCESS(BCryptHashData(hhash, (PUCHAR)scratch, (ULONG)chunk, 0)))
+            return 0;
+        remaining -= (uint64_t)chunk;
+    }
+    return 1;
+}
+
+static int sha256_open_hash(
+    BCRYPT_ALG_HANDLE *out_alg,
+    BCRYPT_HASH_HANDLE *out_hash,
+    PUCHAR *out_obj,
+    DWORD *out_obj_len)
+{
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE hhash = NULL;
+    PUCHAR hash_obj = NULL;
+    DWORD obj_len = 0;
+    DWORD cb = 0;
+    NTSTATUS st;
+
+    *out_alg = NULL;
+    *out_hash = NULL;
+    *out_obj = NULL;
+    *out_obj_len = 0;
+
+    st = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0);
+    if (!BCRYPT_SUCCESS(st))
+        return 0;
+
+    st = BCryptGetProperty(alg, BCRYPT_OBJECT_LENGTH, (PUCHAR)&obj_len, sizeof(obj_len), &cb, 0);
+    if (!BCRYPT_SUCCESS(st) || obj_len == 0)
+        goto fail;
+
+    hash_obj = (PUCHAR)HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, obj_len);
+    if (!hash_obj)
+        goto fail;
+
+    st = BCryptCreateHash(alg, &hhash, hash_obj, obj_len, NULL, 0, 0);
+    if (!BCRYPT_SUCCESS(st))
+        goto fail;
+
+    *out_alg = alg;
+    *out_hash = hhash;
+    *out_obj = hash_obj;
+    *out_obj_len = obj_len;
+    return 1;
+
+fail:
+    if (hhash)
+        BCryptDestroyHash(hhash);
+    if (hash_obj)
+    {
+        SecureZeroMemory(hash_obj, obj_len);
+        HeapFree(GetProcessHeap(), 0, hash_obj);
+    }
+    if (alg)
+        BCryptCloseAlgorithmProvider(alg, 0);
+    return 0;
+}
+
+static void sha256_close_hash(BCRYPT_ALG_HANDLE alg, BCRYPT_HASH_HANDLE hhash, PUCHAR hash_obj, DWORD obj_len)
+{
+    if (hhash)
+        BCryptDestroyHash(hhash);
+    if (hash_obj)
+    {
+        SecureZeroMemory(hash_obj, obj_len);
+        HeapFree(GetProcessHeap(), 0, hash_obj);
+    }
+    if (alg)
+        BCryptCloseAlgorithmProvider(alg, 0);
+}
+
+static int compute_host_binding_hash(HANDLE file, uint64_t file_size, uint8_t out_hash[OBFY_HASH_SIZE])
+{
+    IMAGE_DOS_HEADER dos;
+    uint32_t nt_sig = 0;
+    IMAGE_FILE_HEADER file_hdr;
+    LARGE_INTEGER pos;
+    uint64_t sec_table_off;
+    uint16_t i;
+    int found_text = 0;
+    int found_rsrc = 0;
+    uint64_t text_ptr = 0;
+    uint64_t text_size = 0;
+    uint64_t rsrc_ptr = 0;
+    uint64_t rsrc_size = 0;
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE hhash = NULL;
+    PUCHAR hash_obj = NULL;
+    DWORD obj_len = 0;
+    uint8_t *scratch = NULL;
+    int ok = 0;
+
+    if (file_size < sizeof(dos))
+        return 0;
+
+    pos.QuadPart = 0;
+    if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN) || !read_exact(file, &dos, (uint32_t)sizeof(dos)))
+        return 0;
+
+    if (dos.e_magic != IMAGE_DOS_SIGNATURE ||
+        dos.e_lfanew < (LONG)sizeof(dos) ||
+        (uint64_t)dos.e_lfanew > file_size - 24ULL)
+    {
+        return 0;
+    }
+
+    pos.QuadPart = (LONGLONG)dos.e_lfanew;
+    if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN) ||
+        !read_exact(file, &nt_sig, (uint32_t)sizeof(nt_sig)) ||
+        !read_exact(file, &file_hdr, (uint32_t)sizeof(file_hdr)))
+    {
+        return 0;
+    }
+
+    if (nt_sig != IMAGE_NT_SIGNATURE ||
+        file_hdr.NumberOfSections == 0 ||
+        file_hdr.NumberOfSections > 96u)
+    {
+        return 0;
+    }
+
+    sec_table_off = (uint64_t)dos.e_lfanew + 24ULL + (uint64_t)file_hdr.SizeOfOptionalHeader;
+    if (sec_table_off > file_size ||
+        (uint64_t)file_hdr.NumberOfSections * sizeof(IMAGE_SECTION_HEADER) > file_size - sec_table_off)
+    {
+        return 0;
+    }
+
+    pos.QuadPart = (LONGLONG)sec_table_off;
+    if (!SetFilePointerEx(file, pos, NULL, FILE_BEGIN))
+        return 0;
+
+    for (i = 0; i < file_hdr.NumberOfSections; i++)
+    {
+        IMAGE_SECTION_HEADER sec;
+        if (!read_exact(file, &sec, (uint32_t)sizeof(sec)))
+            return 0;
+
+        if (!found_text && memcmp(sec.Name, ".text\0\0\0", 8) == 0)
+        {
+            found_text = 1;
+            text_ptr = (uint64_t)sec.PointerToRawData;
+            text_size = (uint64_t)sec.SizeOfRawData;
+        }
+        else if (!found_rsrc && memcmp(sec.Name, ".rsrc\0\0\0", 8) == 0)
+        {
+            found_rsrc = 1;
+            rsrc_ptr = (uint64_t)sec.PointerToRawData;
+            rsrc_size = (uint64_t)sec.SizeOfRawData;
+        }
+    }
+
+    if (!found_text || !found_rsrc ||
+        text_size == 0ULL || rsrc_size == 0ULL ||
+        text_ptr > file_size || text_size > file_size - text_ptr ||
+        rsrc_ptr > file_size || rsrc_size > file_size - rsrc_ptr)
+    {
+        return 0;
+    }
+
+    scratch = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, OBFY_HASH_CHUNK_SIZE);
+    if (!scratch)
+        return 0;
+
+    if (!sha256_open_hash(&alg, &hhash, &hash_obj, &obj_len))
+        goto cleanup;
+
+    if (!sha256_hash_file_range(hhash, file, text_ptr, text_size, scratch, OBFY_HASH_CHUNK_SIZE))
+        goto cleanup;
+    if (!sha256_hash_file_range(hhash, file, rsrc_ptr, rsrc_size, scratch, OBFY_HASH_CHUNK_SIZE))
+        goto cleanup;
+
+    if (!BCRYPT_SUCCESS(BCryptFinishHash(hhash, out_hash, OBFY_HASH_SIZE, 0)))
+        goto cleanup;
+
+    ok = 1;
+
+cleanup:
+    sha256_close_hash(alg, hhash, hash_obj, obj_len);
+    SecureZeroMemory(scratch, OBFY_HASH_CHUNK_SIZE);
+    HeapFree(GetProcessHeap(), 0, scratch);
+    return ok;
+}
+
+static int compute_file_sha256(
+    const wchar_t *path,
+    uint8_t out_hash[OBFY_HASH_SIZE],
+    HANDLE *keep_handle_out)
+{
+    HANDLE file;
+    LARGE_INTEGER li;
+    uint64_t file_size;
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE hhash = NULL;
+    PUCHAR hash_obj = NULL;
+    DWORD obj_len = 0;
+    uint8_t *scratch = NULL;
+    int ok = 0;
+
+    if (keep_handle_out)
+        *keep_handle_out = INVALID_HANDLE_VALUE;
+
+    file = CreateFileW(
+        path,
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+    if (file == INVALID_HANDLE_VALUE)
+        return 0;
+
+    if (GetFileType(file) != FILE_TYPE_DISK ||
+        !GetFileSizeEx(file, &li) ||
+        li.QuadPart <= 0 ||
+        (uint64_t)li.QuadPart > 1024ULL * 1024ULL)
+    {
+        CloseHandle(file);
+        return 0;
+    }
+    file_size = (uint64_t)li.QuadPart;
+
+    scratch = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, OBFY_HASH_CHUNK_SIZE);
+    if (!scratch)
+    {
+        CloseHandle(file);
+        return 0;
+    }
+
+    if (!sha256_open_hash(&alg, &hhash, &hash_obj, &obj_len))
+        goto cleanup;
+
+    if (!sha256_hash_file_range(hhash, file, 0ULL, file_size, scratch, OBFY_HASH_CHUNK_SIZE))
+        goto cleanup;
+
+    if (!BCRYPT_SUCCESS(BCryptFinishHash(hhash, out_hash, OBFY_HASH_SIZE, 0)))
+        goto cleanup;
+
+    ok = 1;
+
+cleanup:
+    sha256_close_hash(alg, hhash, hash_obj, obj_len);
+    SecureZeroMemory(scratch, OBFY_HASH_CHUNK_SIZE);
+    HeapFree(GetProcessHeap(), 0, scratch);
+    if (ok && keep_handle_out)
+        *keep_handle_out = file;
+    else
+        CloseHandle(file);
+    return ok;
+}
+
+static int run_native_anti_debug(void)
+{
+    BOOL remote_debugged = FALSE;
+    HMODULE ntdll;
+
+    if (IsDebuggerPresent())
+        return 0;
+
+    if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote_debugged) && remote_debugged)
+        return 0;
+
+    ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll != NULL)
+    {
+        obfy_nt_query_info_process_fn nt_query =
+            (obfy_nt_query_info_process_fn)GetProcAddress(ntdll, "NtQueryInformationProcess");
+        obfy_nt_set_info_thread_fn nt_set_thread =
+            (obfy_nt_set_info_thread_fn)GetProcAddress(ntdll, "NtSetInformationThread");
+
+        if (nt_query != NULL)
+        {
+            ULONG_PTR debug_port = 0;
+            ULONG ret_len = 0;
+            /* ProcessDebugPort = 7 */
+            if (NT_SUCCESS(nt_query(GetCurrentProcess(), 7u, &debug_port, (ULONG)sizeof(debug_port), &ret_len)) &&
+                debug_port != 0)
+            {
+                return 0;
+            }
+        }
+
+        if (nt_set_thread != NULL)
+        {
+            /* ThreadHideFromDebugger = 0x11 */
+            (void)nt_set_thread(GetCurrentThread(), 0x11u, NULL, 0u);
+        }
+    }
+
     return 1;
 }
 
@@ -277,11 +625,39 @@ static void free_path_buffers(
     *cfg = NULL;
 }
 
-static int load_and_run(uint8_t *plain, int32_t plain_len)
+static void sanitize_environment(uint32_t flags)
+{
+    SetEnvironmentVariableW(L"DOTNET_STARTUP_HOOKS", NULL);
+    SetEnvironmentVariableW(L"DOTNET_ADDITIONAL_DEPS", NULL);
+    if ((flags & OBFY_FLAG_ANTI_DEBUG) != 0u)
+    {
+        static const wchar_t * const clear_vars[] = {
+            L"CORECLR_ENABLE_PROFILING",
+            L"COR_ENABLE_PROFILING",
+            L"CORECLR_PROFILER",
+            L"CORECLR_PROFILER_PATH",
+            L"COR_PROFILER",
+            L"COR_PROFILER_PATH",
+            L"DOTNET_DiagnosticPorts",
+            L"COMPlus_DiagnosticPorts"
+        };
+        size_t i;
+        for (i = 0; i < sizeof(clear_vars) / sizeof(clear_vars[0]); i++)
+            SetEnvironmentVariableW(clear_vars[i], NULL);
+        SetEnvironmentVariableW(L"DOTNET_EnableDiagnostics", L"0");
+        SetEnvironmentVariableW(L"COMPlus_EnableDiagnostics", L"0");
+    }
+}
+
+static int load_and_run(
+    uint8_t *plain,
+    int32_t plain_len,
+    const uint8_t expected_cfg_sha256[OBFY_HASH_SIZE],
+    uint32_t flags)
 {
     char_t *hostfxr_path = NULL;
     size_t path_size = OBFY_PATH_CCH;
-    HMODULE hostfxr;
+    HMODULE hostfxr = NULL;
     hostfxr_initialize_for_runtime_config_fn init_fn;
     hostfxr_get_runtime_delegate_fn get_delegate_fn;
     hostfxr_close_fn close_fn = NULL;
@@ -290,6 +666,10 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
     wchar_t *host_path = NULL;
     wchar_t *app_base = NULL;
     wchar_t *cfg = NULL;
+    HANDLE cfg_lock_handle = INVALID_HANDLE_VALUE;
+    uint8_t actual_cfg_sha256[OBFY_HASH_SIZE];
+    volatile uint8_t diff = 0;
+    size_t k;
     DWORD n;
     hostfxr_handle ctx = NULL;
     load_assembly_bytes_fn load_bytes = NULL;
@@ -304,6 +684,26 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
     int32_t result;
     int exit_code = 1;
 
+    static const uint16_t enc_bootstrap[9] = {
+        0x5A7Eu, 0x5B16u, 0x5C39u, 0x5DC7u, 0x5EE3u, 0x5F99u, 0x60B8u, 0x6246u, 0x6374u
+    };
+    static const uint16_t enc_type_name[50] = {
+        0x7C0Eu, 0x7E1Au, 0x80C9u, 0x829Fu, 0x8533u, 0x8706u, 0x89FEu, 0x8BACu, 0x8D8Du, 0x9059u,
+        0x920Au, 0x94FBu, 0x96FBu, 0x995Cu, 0x9B22u, 0x9D19u, 0x9FDAu, 0xA18Du, 0xA47Bu, 0xA614u,
+        0xA8E2u, 0xAAABu, 0xAC8Fu, 0xAF41u, 0xB11Du, 0xB3D2u, 0xB5B6u, 0xB87Eu, 0xBA69u, 0xBC5Cu,
+        0xBEFCu, 0xC088u, 0xC347u, 0xC521u, 0xC7A1u, 0xC996u, 0xCB9Cu, 0xCE57u, 0xD000u, 0xD2C7u,
+        0xD4BDu, 0xD752u, 0xD928u, 0xDB11u, 0xDDC1u, 0xDF9Fu, 0xE257u, 0xE428u, 0xE6F0u, 0xE8B8u
+    };
+    static const uint16_t enc_method_name[13] = {
+        0x4EDCu, 0x506Eu, 0x51E3u, 0x5287u, 0x5427u, 0x5591u, 0x570Au, 0x5889u, 0x5A3Eu, 0x5BB0u,
+        0x5D1Fu, 0x5EB3u, 0x6051u
+    };
+    wchar_t bootstrap_name[10];
+    wchar_t type_name[51];
+    wchar_t method_name[14];
+
+    sanitize_environment(flags);
+
     hostfxr_path = (char_t *)calloc(OBFY_PATH_CCH, sizeof(char_t));
     host_path = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
     app_base = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
@@ -312,6 +712,34 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
     {
         host_failed("Packed host failed: out of memory.");
         goto cleanup;
+    }
+
+    if (!runtimeconfig_path(cfg, OBFY_PATH_CCH))
+    {
+        host_failed("Packed host failed: could not resolve sibling .runtimeconfig.json.");
+        goto cleanup;
+    }
+    if (GetFileAttributesW(cfg) == INVALID_FILE_ATTRIBUTES)
+    {
+        host_failed("Packed host failed: sibling .runtimeconfig.json is missing. Copy it next to the EXE.");
+        goto cleanup;
+    }
+    if ((flags & OBFY_FLAG_VERIFY_RUNTIMECONFIG) != 0u)
+    {
+        if (!compute_file_sha256(cfg, actual_cfg_sha256, &cfg_lock_handle))
+        {
+            host_failed("Packed host failed: could not verify sibling .runtimeconfig.json.");
+            goto cleanup;
+        }
+        diff = 0;
+        for (k = 0; k < OBFY_HASH_SIZE; k++)
+            diff = (uint8_t)(diff | (uint8_t)(actual_cfg_sha256[k] ^ expected_cfg_sha256[k]));
+        SecureZeroMemory(actual_cfg_sha256, sizeof(actual_cfg_sha256));
+        if (diff != 0u)
+        {
+            host_failed("Packed host failed: sibling .runtimeconfig.json integrity check failed.");
+            goto cleanup;
+        }
     }
 
     if (get_hostfxr_path(hostfxr_path, &path_size, NULL) != 0)
@@ -340,16 +768,6 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
         goto cleanup;
     }
 
-    if (!runtimeconfig_path(cfg, OBFY_PATH_CCH))
-    {
-        host_failed("Packed host failed: could not resolve sibling .runtimeconfig.json.");
-        goto cleanup;
-    }
-    if (GetFileAttributesW(cfg) == INVALID_FILE_ATTRIBUTES)
-    {
-        host_failed("Packed host failed: sibling .runtimeconfig.json is missing. Copy it next to the EXE.");
-        goto cleanup;
-    }
     n = GetModuleFileNameW(NULL, host_path, OBFY_PATH_CCH);
     if (n == 0 || n >= OBFY_PATH_CCH)
     {
@@ -367,6 +785,11 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
     params.dotnet_root = NULL;
 
     rc = init_fn(cfg, &params, &ctx);
+    if (cfg_lock_handle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(cfg_lock_handle);
+        cfg_lock_handle = INVALID_HANDLE_VALUE;
+    }
     if (rc < 0 || ctx == NULL)
     {
         host_failed_rc(
@@ -394,7 +817,9 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
     }
 
     self = GetModuleHandleW(NULL);
-    res = FindResourceW(self, L"BOOTSTRAP", RT_RCDATA);
+    decode_wstr(bootstrap_name, enc_bootstrap, 9u, 0x5A3Cu, 0x011Du);
+    res = FindResourceW(self, bootstrap_name, RT_RCDATA);
+    SecureZeroMemory(bootstrap_name, sizeof(bootstrap_name));
     if (!res)
     {
         host_failed("Packed host failed: bootstrap missing.");
@@ -416,14 +841,18 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
         goto cleanup;
     }
 
-    if (get_fn(
-            L"Obfy.Runtime.PackedBootstrap, Obfy.PackedBootstrap",
-            L"ObfyPackedRun",
-            UNMANAGEDCALLERSONLY_METHOD,
-            NULL,
-            NULL,
-            (void **)&run) != 0 ||
-        !run)
+    decode_wstr(type_name, enc_type_name, 50u, 0x7C41u, 0x0237u);
+    decode_wstr(method_name, enc_method_name, 13u, 0x4E93u, 0x0179u);
+    rc = get_fn(
+        type_name,
+        method_name,
+        UNMANAGEDCALLERSONLY_METHOD,
+        NULL,
+        NULL,
+        (void **)&run);
+    SecureZeroMemory(type_name, sizeof(type_name));
+    SecureZeroMemory(method_name, sizeof(method_name));
+    if (rc != 0 || !run)
     {
         host_failed("Packed host failed: bootstrap missing.");
         goto cleanup;
@@ -434,9 +863,16 @@ static int load_and_run(uint8_t *plain, int32_t plain_len)
     exit_code = (int)result;
 
 cleanup:
+    if (cfg_lock_handle != INVALID_HANDLE_VALUE)
+    {
+        CloseHandle(cfg_lock_handle);
+        cfg_lock_handle = INVALID_HANDLE_VALUE;
+    }
     free_path_buffers(&hostfxr_path, &host_path, &app_base, &cfg);
     if (ctx != NULL && close_fn != NULL)
         close_fn(ctx);
+    if (ctx == NULL && hostfxr != NULL)
+        FreeLibrary(hostfxr);
     return exit_code;
 }
 
@@ -451,10 +887,13 @@ int wmain(int argc, wchar_t **argv)
     LARGE_INTEGER off;
     ObfyOverlayHeader hdr;
     uint32_t payload_len = 0;
+    uint32_t saved_flags = 0;
     uint8_t key[OBFY_KEY_SIZE];
     uint8_t nonce[OBFY_NONCE_SIZE];
     uint8_t tag[OBFY_TAG_SIZE];
     uint8_t aad[OBFY_AAD_SIZE];
+    uint8_t binding_hash[OBFY_HASH_SIZE];
+    uint8_t expected_cfg_sha256[OBFY_HASH_SIZE];
     size_t i;
     uint8_t *cipher = NULL;
     uint8_t *plain = NULL;
@@ -480,7 +919,7 @@ int wmain(int argc, wchar_t **argv)
     file = CreateFileW(
         exe_path,
         GENERIC_READ,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        FILE_SHARE_READ,
         NULL,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
@@ -527,7 +966,8 @@ int wmain(int argc, wchar_t **argv)
         hdr.magic[3] != (uint8_t)'1' ||
         hdr.version != OBFY_OVERLAY_VERSION ||
         hdr.header_size != OBFY_HEADER_SIZE ||
-        hdr.flags != OBFY_FLAG_AES_GCM ||
+        (hdr.flags & OBFY_FLAG_REQUIRED) != OBFY_FLAG_REQUIRED ||
+        (hdr.flags & ~OBFY_FLAG_ALL_VALID) != 0u ||
         hdr.payload_length == 0u ||
         hdr.payload_length > (uint32_t)INT32_MAX ||
         size - overlay_offset - OBFY_HEADER_SIZE < hdr.payload_length)
@@ -537,21 +977,19 @@ int wmain(int argc, wchar_t **argv)
         return invalid_payload();
     }
 
-    payload_len = hdr.payload_length;
-    memcpy(aad, &hdr, OBFY_AAD_SIZE);
-    memcpy(nonce, hdr.nonce, OBFY_NONCE_SIZE);
-    memcpy(tag, hdr.tag, OBFY_TAG_SIZE);
-    for (i = 0; i < OBFY_KEY_SIZE; i++)
-        key[i] = (uint8_t)(hdr.key_share_a[i] ^ hdr.key_share_b[i] ^ nonce[i % OBFY_NONCE_SIZE]);
-    SecureZeroMemory(&hdr, sizeof(hdr));
+    saved_flags = hdr.flags;
+    if ((saved_flags & OBFY_FLAG_ANTI_DEBUG) != 0u && !run_native_anti_debug())
+    {
+        SecureZeroMemory(&hdr, sizeof(hdr));
+        CloseHandle(file);
+        return invalid_payload();
+    }
 
+    payload_len = hdr.payload_length;
     cipher = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, payload_len);
     if (!cipher)
     {
-        SecureZeroMemory(key, sizeof(key));
-        SecureZeroMemory(nonce, sizeof(nonce));
-        SecureZeroMemory(tag, sizeof(tag));
-        SecureZeroMemory(aad, sizeof(aad));
+        SecureZeroMemory(&hdr, sizeof(hdr));
         CloseHandle(file);
         return invalid_payload();
     }
@@ -560,14 +998,35 @@ int wmain(int argc, wchar_t **argv)
     {
         SecureZeroMemory(cipher, payload_len);
         HeapFree(GetProcessHeap(), 0, cipher);
-        SecureZeroMemory(key, sizeof(key));
-        SecureZeroMemory(nonce, sizeof(nonce));
-        SecureZeroMemory(tag, sizeof(tag));
-        SecureZeroMemory(aad, sizeof(aad));
+        SecureZeroMemory(&hdr, sizeof(hdr));
+        CloseHandle(file);
+        return invalid_payload();
+    }
+
+    if (!compute_host_binding_hash(file, overlay_offset, binding_hash))
+    {
+        SecureZeroMemory(binding_hash, sizeof(binding_hash));
+        SecureZeroMemory(cipher, payload_len);
+        HeapFree(GetProcessHeap(), 0, cipher);
+        SecureZeroMemory(&hdr, sizeof(hdr));
         CloseHandle(file);
         return invalid_payload();
     }
     CloseHandle(file);
+
+    memcpy(aad, &hdr, OBFY_AAD_SIZE);
+    memcpy(nonce, hdr.nonce, OBFY_NONCE_SIZE);
+    memcpy(tag, hdr.tag, OBFY_TAG_SIZE);
+    memcpy(expected_cfg_sha256, hdr.runtimeconfig_sha256, OBFY_HASH_SIZE);
+    for (i = 0; i < OBFY_KEY_SIZE; i++)
+    {
+        key[i] = (uint8_t)(hdr.key_share_a[i] ^
+                           hdr.key_share_b[i] ^
+                           nonce[i % OBFY_NONCE_SIZE] ^
+                           binding_hash[i]);
+    }
+    SecureZeroMemory(binding_hash, sizeof(binding_hash));
+    SecureZeroMemory(&hdr, sizeof(hdr));
 
     decrypted = decrypt_aes256_gcm(key, nonce, aad, OBFY_AAD_SIZE, tag, cipher, payload_len, &plain, &plain_len);
     SecureZeroMemory(key, sizeof(key));
@@ -588,10 +1047,12 @@ int wmain(int argc, wchar_t **argv)
             SecureZeroMemory(plain, plain_len);
             HeapFree(GetProcessHeap(), 0, plain);
         }
+        SecureZeroMemory(expected_cfg_sha256, sizeof(expected_cfg_sha256));
         return invalid_payload();
     }
 
-    rc = load_and_run(plain, (int32_t)plain_len);
+    rc = load_and_run(plain, (int32_t)plain_len, expected_cfg_sha256, saved_flags);
+    SecureZeroMemory(expected_cfg_sha256, sizeof(expected_cfg_sha256));
     SecureZeroMemory(plain, plain_len);
     HeapFree(GetProcessHeap(), 0, plain);
     return rc;

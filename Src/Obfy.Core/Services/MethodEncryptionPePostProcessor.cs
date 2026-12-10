@@ -9,7 +9,16 @@ public sealed class MethodEncryptionPePostProcessor : IPePostProcessor
 
     public void Process(string pePath, PipelineContext context)
     {
-        if (context.MethodEncryptionMetadata is not null)
+        if (context.MethodEncryptionMetadata is null)
+            return;
+
+        try
+        {
             MethodBodyPeEncryptor.Encrypt(pePath, context.MethodEncryptionMetadata);
+        }
+        finally
+        {
+            context.MethodEncryptionMetadata.ClearMasterKey();
+        }
     }
 }

@@ -44,7 +44,11 @@ public class AntiTamperObfuscator : IObfuscator
 
         try
         {
-            var bridgeSecret = context.IntegrityBoundKeyFields.Count > 0
+            var wantsMethodEncryptionBridge =
+                context.Settings.Protection.MethodEncryption &&
+                RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile) &&
+                !context.Settings.Packing.Enabled;
+            var bridgeSecret = (context.IntegrityBoundKeyFields.Count > 0 || wantsMethodEncryptionBridge)
                 ? context.IntegrityBridgeSecret
                 : null;
             var hasBridge = bridgeSecret is { Length: 32 };

@@ -1,15 +1,16 @@
 using System;
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 
 namespace Obfy.Runtime;
 
 /// <summary>
-/// XOR-decrypts method bodies in a PE image before <c>AssemblyLoadContext.LoadFromStream</c>.
+/// Decrypts method bodies in a PE image before <c>AssemblyLoadContext.LoadFromStream</c>.
 /// A stream load has no mapped module (<c>Marshal.GetHINSTANCE</c> is -1), so the in-assembly
 /// decryptor returns without touching the ciphertext and the entry point never runs.
-/// This walks the same blob <c>MethodBodyPeEncryptor</c> writes. After a successful pass the
-/// method count is set to 0, so a later pass — including one that does see a real module
-/// base — does not XOR the plaintext again.
+/// Supports both v2 stream-cipher blobs (encrypted table + per-method nonces) and legacy v1 blobs.
+/// After a successful pass the blob header, key, and entries are scrubbed in-memory (count = 0),
+/// so a later pass leaves plaintext untouched.
 /// </summary>
 internal static class MethodImageDecryptor
 {
@@ -18,13 +19,41 @@ internal static class MethodImageDecryptor
     internal const int EntryBytes = 16;
     internal const int KeyOffset = 12;
 
-    private static readonly byte[] MagicBytes = new byte[]
+    internal const int FormatVersion = 2;
+    internal const int V2HeaderSize = 56;
+    internal const int V2EntrySize = 20;
+    internal const int MasterKeySize = 32;
+    internal const int CountOffset = 16;
+    internal const int FormatVersionOffset = 20;
+    internal const int MasterKeyOffset = 24;
+    internal const uint TableNonceLo = 0xA5C3F19Du;
+    internal const uint TableNonceHi = 0x3D6E7B21u;
+
+    private static readonly byte[] MagicBytes = BuildMagic();
+
+    private static byte[] BuildMagic()
     {
-        0xB1, 0x6E, 0x4A, 0xC8, 0x03, 0xF5, 0x9D, 0x2A,
-        0x77, 0xE0, 0x14, 0x8C, 0x5B, 0xD3, 0xA6, 0x19
-    };
+        var encoded = new byte[]
+        {
+            0x86, 0x24, 0x17, 0xB8, 0x80, 0x63, 0x34, 0x96,
+            0xB8, 0x02, 0xE1, 0x84, 0x40, 0xFD, 0xE7, 0x4D
+        };
+        var magic = new byte[encoded.Length];
+        for (var i = 0; i < encoded.Length; i++)
+            magic[i] = (byte)(encoded[i] ^ (byte)(0x37 + i * 19));
+        return magic;
+    }
 
     internal static ReadOnlySpan<byte> Magic => MagicBytes;
+
+    internal static byte KeyStreamByte(ReadOnlySpan<byte> masterKey, int j, uint nonceLo, uint nonceHi)
+    {
+        uint s = nonceLo ^ unchecked((uint)(j * 0x9E3779B9u)) ^ unchecked(nonceHi * 0x85EBCA6Bu);
+        s ^= s >> 16;
+        s = unchecked(s * 0x7FEB352Du);
+        s ^= s >> 15;
+        return (byte)(masterKey[(j + (int)(nonceLo & 31u)) & 31] ^ (s & 0xFFu) ^ ((s >> 8) & 0xFFu));
+    }
 
     internal static void Decrypt(byte[] pe)
     {
@@ -43,6 +72,84 @@ internal static class MethodImageDecryptor
         if (count < 0)
             throw new InvalidOperationException("Method-encryption blob has a negative method count.");
 
+        var formatVersion = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(header + 4));
+        if (formatVersion == FormatVersion)
+        {
+            DecryptV2(pe, magicAt, count);
+            return;
+        }
+
+        if (formatVersion == 0)
+        {
+            DecryptV1(pe, header, count);
+            return;
+        }
+
+        throw new InvalidOperationException($"Unsupported method-encryption blob format version {formatVersion}.");
+    }
+
+    private static void DecryptV2(byte[] pe, int magicAt, int count)
+    {
+        if (magicAt + V2HeaderSize > pe.Length)
+            throw new InvalidOperationException("Method-encryption blob header is truncated.");
+
+        long tableBytesLong = (long)count * V2EntrySize;
+        if (magicAt + V2HeaderSize + tableBytesLong > pe.Length || tableBytesLong > int.MaxValue)
+            throw new InvalidOperationException("Method-encryption blob is shorter than its method count.");
+
+        var magic = Magic;
+        var masterKey = new byte[MasterKeySize];
+        var table = new byte[(int)tableBytesLong];
+        try
+        {
+            for (var k = 0; k < MasterKeySize; k++)
+            {
+                var mask = (byte)(magic[k & 15] ^ ((k * 37 + 0xA5) & 0xFF));
+                masterKey[k] = (byte)(pe[magicAt + MasterKeyOffset + k] ^ mask);
+            }
+
+            var tableStart = magicAt + V2HeaderSize;
+            for (var k = 0; k < table.Length; k++)
+                table[k] = (byte)(pe[tableStart + k] ^ KeyStreamByte(masterKey, k, TableNonceLo, TableNonceHi));
+
+            for (var i = 0; i < count; i++)
+            {
+                var off = i * V2EntrySize;
+                var rva = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(off));
+                var headerSize = BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(off + 4));
+                var ilSize = BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(off + 8));
+                var nonceLo = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(off + 12));
+                var nonceHi = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(off + 16));
+
+                if (rva == 0 || ilSize <= 0 || headerSize <= 0 || (nonceLo == 0 && nonceHi == 0))
+                    continue;
+
+                var bodySize = (ulong)headerSize + (ulong)ilSize;
+                var fileOffset = RvaToOffset(pe, rva, bodySize);
+                if (fileOffset < 0)
+                    throw new InvalidOperationException($"Could not map method RVA 0x{rva:X}.");
+
+                var ilOffset = (long)fileOffset + headerSize;
+                if (ilOffset < 0 || ilOffset + ilSize > pe.Length)
+                    throw new InvalidOperationException($"Method body at RVA 0x{rva:X} exceeds the PE image.");
+
+                var baseOffset = (int)ilOffset;
+                for (var b = 0; b < ilSize; b++)
+                    pe[baseOffset + b] ^= KeyStreamByte(masterKey, b, nonceLo, nonceHi);
+            }
+
+            CryptographicOperations.ZeroMemory(
+                pe.AsSpan(magicAt + MagicLength, (V2HeaderSize - MagicLength) + table.Length));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(masterKey);
+            CryptographicOperations.ZeroMemory(table);
+        }
+    }
+
+    private static void DecryptV1(byte[] pe, int header, int count)
+    {
         var entry = header + HeaderBytes;
         for (var i = 0; i < count; i++)
         {
@@ -73,7 +180,7 @@ internal static class MethodImageDecryptor
                 pe[baseOffset + b] ^= keyByte;
         }
 
-        BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(header), 0);
+        CryptographicOperations.ZeroMemory(pe.AsSpan(header, HeaderBytes + count * EntryBytes));
     }
 
     private static int FindMagic(byte[] pe)

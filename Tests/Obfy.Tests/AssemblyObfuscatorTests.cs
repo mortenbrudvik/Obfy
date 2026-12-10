@@ -4661,6 +4661,11 @@ public class AssemblyObfuscatorTests
         var meta = context.MethodEncryptionMetadata;
         meta.ShouldNotBeNull();
         meta!.Entries.Count.ShouldBe(2);
+        meta.MasterKey.ShouldNotBeNull();
+        meta.MasterKey!.Length.ShouldBe(MethodEncryptionMetadata.MasterKeySize);
+        (((ulong)meta.Entries[0].NonceHi << 32) | meta.Entries[0].NonceLo)
+            .ShouldNotBe(((ulong)meta.Entries[1].NonceHi << 32) | meta.Entries[1].NonceLo);
+        meta.Entries.ShouldAllBe(e => e.NonceLo != 0 || e.NonceHi != 0);
         meta.Entries[0].Key.ShouldNotBe(meta.Entries[1].Key);
         meta.Entries.ShouldAllBe(e => e.Key != 0);
         result.Statistics.MethodsEncrypted.ShouldBe(2);
@@ -4767,6 +4772,7 @@ public class AssemblyObfuscatorTests
         var method = CreateMethodWithMultipleInstructions(type, "Go", 12);
 
         Should.Throw<ArgumentOutOfRangeException>(() => new EncryptedMethodBody(method, 0));
+        Should.Throw<ArgumentOutOfRangeException>(() => new EncryptedMethodBody(method, 0u, 0u));
         Should.Throw<ArgumentException>(() =>
             new MethodEncryptionMetadata(Array.Empty<EncryptedMethodBody>()));
     }

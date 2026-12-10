@@ -1035,7 +1035,8 @@ public class ReviewFixesIlObfuscatorTests : IDisposable
 
         var decrypt = crypt.FindMethod("DecryptBodies")!;
         var ins = decrypt.Body.Instructions;
-        ins.Count(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "VirtualProtect").ShouldBe(2);
+        // 2 calls (unprotect + restore) for method bodies + 2 calls (unprotect + restore) for _blob memory scrubbing.
+        ins.Count(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "VirtualProtect").ShouldBe(4);
         ins.Any(i =>
             i.OpCode == OpCodes.Newobj &&
             i.Operand is IMethod m &&

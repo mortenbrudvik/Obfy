@@ -1,9 +1,11 @@
+using System.Security.Cryptography;
 using dnlib.DotNet;
 
 namespace Obfy.Core.Models;
 
 /// <summary>
-/// One method body to XOR in the PE, with its own non-zero key.
+/// One method body to encrypt in the PE, carrying both its v2 CSPRNG 8-byte stream-cipher nonce
+/// and a non-zero legacy v1 byte key for compatibility.
 /// </summary>
 public readonly struct EncryptedMethodBody
 {
@@ -14,15 +16,30 @@ public readonly struct EncryptedMethodBody
             throw new ArgumentOutOfRangeException(nameof(key), "XOR key must be non-zero.");
         Method = method;
         Key = key;
+        NonceLo = key;
+        NonceHi = 0;
+    }
+
+    public EncryptedMethodBody(MethodDef method, uint nonceLo, uint nonceHi, byte legacyKey = 1)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        if (nonceLo == 0 && nonceHi == 0)
+            throw new ArgumentOutOfRangeException(nameof(nonceLo), "Stream cipher nonce must be non-zero.");
+        Method = method;
+        NonceLo = nonceLo;
+        NonceHi = nonceHi;
+        Key = legacyKey == 0 ? (byte)1 : legacyKey;
     }
 
     public MethodDef Method { get; }
     public byte Key { get; }
+    public uint NonceLo { get; }
+    public uint NonceHi { get; }
 }
 
 /// <summary>
-/// Method-body encryption state: methods to XOR in the PE after RVAs are assigned,
-/// plus the magic blob the runtime decryptor reads.
+/// Method-body encryption state: methods to encrypt in the PE after RVAs are assigned,
+/// plus the magic blob (v2 stream cipher or legacy v1) the runtime decryptor reads.
 /// </summary>
 public sealed class MethodEncryptionMetadata
 {
@@ -31,33 +48,80 @@ public sealed class MethodEncryptionMetadata
     public const int EntryBytes = 16;
     public const int KeyOffset = 12;
 
-    private static readonly byte[] MagicBytes =
-    [
-        0xB1, 0x6E, 0x4A, 0xC8, 0x03, 0xF5, 0x9D, 0x2A,
-        0x77, 0xE0, 0x14, 0x8C, 0x5B, 0xD3, 0xA6, 0x19
-    ];
+    public const int FormatVersion = 2;
+    public const int V2HeaderSize = 56;
+    public const int V2EntrySize = 20;
+    public const int MasterKeySize = 32;
+    public const int CountOffset = 16;
+    public const int FormatVersionOffset = 20;
+    public const int MasterKeyOffset = 24;
+    public const uint TableNonceLo = 0xA5C3F19Du;
+    public const uint TableNonceHi = 0x3D6E7B21u;
+
+    private static readonly byte[] MagicBytes = BuildMagic();
+
+    private static byte[] BuildMagic()
+    {
+        // Encoded with mask=0x6B, step=23 so Obfy.Core.dll does not embed the literal 16-byte marker.
+        ReadOnlySpan<byte> encoded =
+        [
+            0xDA, 0xEC, 0xD3, 0x78, 0xC4, 0x2B, 0x68, 0x26,
+            0x54, 0xDA, 0x45, 0xE4, 0x24, 0x45, 0x0B, 0xDD
+        ];
+        var magic = new byte[encoded.Length];
+        for (var i = 0; i < encoded.Length; i++)
+            magic[i] = (byte)(encoded[i] ^ (byte)(0x6B + i * 23));
+        return magic;
+    }
 
     /// <summary>
     /// Sentinel prefix of the RVA/key blob. Length is <see cref="MagicLength"/>.
     /// </summary>
     public static ReadOnlySpan<byte> Magic => MagicBytes;
 
+    public static byte ComputeKeyMaskByte(int index) =>
+        (byte)(MagicBytes[index & 15] ^ ((index * 37 + 0xA5) & 0xFF));
+
     public IReadOnlyList<EncryptedMethodBody> Entries { get; }
 
+    internal byte[]? MasterKey { get; }
+
     public MethodEncryptionMetadata(IReadOnlyList<EncryptedMethodBody> entries)
+        : this(entries, masterKey: null)
+    {
+    }
+
+    public MethodEncryptionMetadata(IReadOnlyList<EncryptedMethodBody> entries, byte[]? masterKey)
     {
         ArgumentNullException.ThrowIfNull(entries);
         if (entries.Count == 0)
             throw new ArgumentException("At least one method is required.", nameof(entries));
         for (var i = 0; i < entries.Count; i++)
         {
-            if (entries[i].Method is null || entries[i].Key == 0)
-                throw new ArgumentException("Each entry must have a method and a non-zero key.", nameof(entries));
+            if (entries[i].Method is null || (entries[i].Key == 0 && entries[i].NonceLo == 0 && entries[i].NonceHi == 0))
+                throw new ArgumentException("Each entry must have a method and a non-zero key or nonce.", nameof(entries));
+        }
+
+        if (masterKey is not null)
+        {
+            if (masterKey.Length != MasterKeySize)
+                throw new ArgumentException($"Master key must be {MasterKeySize} bytes.", nameof(masterKey));
+            MasterKey = new byte[MasterKeySize];
+            Buffer.BlockCopy(masterKey, 0, MasterKey, 0, MasterKeySize);
         }
 
         Entries = entries.ToArray();
     }
 
+    public void ClearMasterKey()
+    {
+        if (MasterKey is not null)
+            CryptographicOperations.ZeroMemory(MasterKey);
+    }
+
     public static int BlobSize(int methodCount) =>
         MagicLength + HeaderBytes + methodCount * EntryBytes;
+
+    public static int V2BlobSize(int methodCount) =>
+        V2HeaderSize + methodCount * V2EntrySize;
 }

@@ -27,7 +27,7 @@ public static class PackedBootstrap
                 return 1;
             }
 
-            var bytes = new byte[length];
+            var bytes = GC.AllocateArray<byte>(length, pinned: true);
             Assembly assembly;
             try
             {
@@ -226,14 +226,18 @@ public static class PackedBootstrap
         if (destination == IntPtr.Zero || length <= 0)
             return;
 
-        const int chunkSize = 64 * 1024;
-        var zeroChunk = new byte[Math.Min(length, chunkSize)];
         var offset = 0;
+        var qwordEnd = length & ~7;
+        while (offset < qwordEnd)
+        {
+            Marshal.WriteInt64(destination, offset, 0L);
+            offset += 8;
+        }
+
         while (offset < length)
         {
-            var count = Math.Min(zeroChunk.Length, length - offset);
-            Marshal.Copy(zeroChunk, 0, IntPtr.Add(destination, offset), count);
-            offset += count;
+            Marshal.WriteByte(destination, offset, 0);
+            offset++;
         }
     }
 }

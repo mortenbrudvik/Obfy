@@ -208,12 +208,18 @@ public class NativePackerTests
             BinaryPrimitives.ReadUInt32LittleEndian(header[NativePacker.OverlayHeader.HeaderSizeOffset..])
                 .ShouldBe((uint)NativePacker.OverlayHeader.Size);
             BinaryPrimitives.ReadUInt32LittleEndian(header[NativePacker.OverlayHeader.FlagsOffset..])
-                .ShouldBe(NativePacker.OverlayHeader.FlagAesGcm);
+                .ShouldBe(NativePacker.OverlayHeader.FlagAesGcm | NativePacker.OverlayHeader.FlagVerifyRuntimeConfig);
             var payloadLength = BinaryPrimitives.ReadUInt32LittleEndian(
                 header[NativePacker.OverlayHeader.PayloadLengthOffset..]);
             payloadLength.ShouldBe((uint)managed.Length);
 
-            var key = NativePacker.ReconstructKey(header);
+            var expectedCfgSha = SHA256.HashData(File.ReadAllBytes(NativePacker.RuntimeConfigPathFor(output)));
+            header.Slice(NativePacker.OverlayHeader.RuntimeConfigSha256Offset, NativePacker.OverlayHeader.HashSize)
+                .SequenceEqual(expectedCfgSha)
+                .ShouldBeTrue();
+
+            var bindingHash = NativePacker.ComputeHostBindingHash(packed);
+            var key = NativePacker.ReconstructKey(header, bindingHash);
             var cacheHex = IncrementalCache.ComputeKey(input, settings);
             Convert.ToHexString(key).ShouldNotBe(cacheHex);
             packed.AsSpan().IndexOf(key).ShouldBe(-1, "raw AES key must not appear verbatim in packed output");
@@ -387,7 +393,7 @@ public class NativePackerTests
                 NativePacker.LooksLikePackedHost(badPath).ShouldBeFalse($"offset {offset} = {badValue} must be rejected");
             }
 
-            // Minimal valid packed file (2-byte MZ + 116-byte header + 1-byte payload) must be accepted.
+            // Minimal valid packed file (2-byte MZ + 148-byte header + 1-byte payload) must be accepted.
             var minimalHeader = NativePacker.BuildHeader(
                 payloadLength: 1,
                 nonce: new byte[NativePacker.OverlayHeader.NonceSize],
@@ -445,13 +451,14 @@ public class NativePackerTests
             tamperedCipher[overlayOffset + NativePacker.OverlayHeader.Size + 8] ^= 0x01;
             Should.Throw<AuthenticationTagMismatchException>(() => DecryptOverlay(tamperedCipher));
 
-            // 2. Flip one bit in AAD header fields (tfm_major, nonce, shareA, shareB) or tag -> all fail auth.
+            // 2. Flip one bit in AAD header fields (tfm_major, nonce, shareA, shareB, runtimeconfig_sha256) or tag -> all fail auth.
             var offsetsToTamper = new[]
             {
                 NativePacker.OverlayHeader.TfmMajorOffset,
                 NativePacker.OverlayHeader.NonceOffset,
                 NativePacker.OverlayHeader.KeyShareAOffset,
                 NativePacker.OverlayHeader.KeyShareBOffset,
+                NativePacker.OverlayHeader.RuntimeConfigSha256Offset,
                 NativePacker.OverlayHeader.TagOffset,
                 NativePacker.OverlayHeader.Size + 8 // ciphertext
             };
@@ -546,14 +553,16 @@ public class NativePackerTests
     private static byte[] ReadOverlayKey(byte[] packed)
     {
         var index = OverlayMagicIndex(packed);
-        return NativePacker.ReconstructKey(packed.AsSpan(index, NativePacker.OverlayHeader.Size));
+        var bindingHash = NativePacker.ComputeHostBindingHash(packed);
+        return NativePacker.ReconstructKey(packed.AsSpan(index, NativePacker.OverlayHeader.Size), bindingHash);
     }
 
     private static byte[] DecryptOverlay(byte[] packed)
     {
         var index = OverlayMagicIndex(packed);
         var header = packed.AsSpan(index, NativePacker.OverlayHeader.Size);
-        var key = NativePacker.ReconstructKey(header);
+        var bindingHash = NativePacker.ComputeHostBindingHash(packed);
+        var key = NativePacker.ReconstructKey(header, bindingHash);
         var nonce = header.Slice(NativePacker.OverlayHeader.NonceOffset, NativePacker.OverlayHeader.NonceSize);
         var tag = header.Slice(NativePacker.OverlayHeader.TagOffset, NativePacker.OverlayHeader.TagSize);
         var aad = header[..NativePacker.OverlayHeader.AadSize];

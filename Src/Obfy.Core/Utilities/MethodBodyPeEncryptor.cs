@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Obfy.Core.Models;
@@ -6,7 +7,8 @@ using Obfy.Core.Models;
 namespace Obfy.Core.Utilities;
 
 /// <summary>
-/// XOR-encrypts method IL in a written PE and patches the runtime decryptor blob with RVAs.
+/// Encrypts method IL in a written PE using a v2 ARX stream cipher (or legacy v1 single-byte XOR)
+/// and patches the runtime decryptor blob with encrypted RVAs/sizes/nonces.
 /// </summary>
 internal static class MethodBodyPeEncryptor
 {
@@ -16,8 +18,17 @@ internal static class MethodBodyPeEncryptor
         var bytes = File.ReadAllBytes(assemblyPath);
         using var loaded = ModuleDefMD.Load(bytes);
 
+        var masterKey = metadata.MasterKey;
+        var isV2 = masterKey is { Length: MethodEncryptionMetadata.MasterKeySize };
+
         Dictionary<string, MethodDef>? methodsByFullName = null;
-        var entries = new List<(uint Rva, int HeaderSize, int IlSize, byte Key)>(metadata.Entries.Count);
+        var v2Entries = isV2
+            ? new List<(uint Rva, int HeaderSize, int IlSize, uint NonceLo, uint NonceHi)>(metadata.Entries.Count)
+            : null;
+        var v1Entries = isV2
+            ? null
+            : new List<(uint Rva, int HeaderSize, int IlSize, byte Key)>(metadata.Entries.Count);
+
         foreach (var item in metadata.Entries)
         {
             var match = ResolveWrittenMethod(loaded, item.Method, ref methodsByFullName);
@@ -36,17 +47,42 @@ internal static class MethodBodyPeEncryptor
             if (ilOffset + ilSize > bytes.Length)
                 throw new InvalidOperationException($"Method body for {item.Method.FullName} exceeds the PE image.");
 
-            for (var i = 0; i < ilSize; i++)
-                bytes[(int)ilOffset + i] ^= item.Key;
+            if (isV2)
+            {
+                var baseOffset = (int)ilOffset;
+                for (var j = 0; j < ilSize; j++)
+                    bytes[baseOffset + j] ^= KeyStreamByte(masterKey!, j, item.NonceLo, item.NonceHi);
 
-            entries.Add((rva, headerSize, ilSize, item.Key));
+                v2Entries!.Add((rva, headerSize, ilSize, item.NonceLo, item.NonceHi));
+            }
+            else
+            {
+                for (var i = 0; i < ilSize; i++)
+                    bytes[(int)ilOffset + i] ^= item.Key;
+
+                v1Entries!.Add((rva, headerSize, ilSize, item.Key));
+            }
         }
 
-        if (entries.Count != metadata.Entries.Count)
+        var count = isV2 ? v2Entries!.Count : v1Entries!.Count;
+        if (count != metadata.Entries.Count)
             throw new InvalidOperationException("Method-encryption PE rewrite dropped one or more methods.");
 
-        PatchBlob(bytes, entries);
+        if (isV2)
+            PatchBlobV2(bytes, v2Entries!, masterKey!);
+        else
+            PatchBlobV1(bytes, v1Entries!);
+
         File.WriteAllBytes(assemblyPath, bytes);
+    }
+
+    internal static byte KeyStreamByte(ReadOnlySpan<byte> masterKey, int j, uint nonceLo, uint nonceHi)
+    {
+        uint s = nonceLo ^ unchecked((uint)(j * 0x9E3779B9u)) ^ unchecked(nonceHi * 0x85EBCA6Bu);
+        s ^= s >> 16;
+        s = unchecked(s * 0x7FEB352Du);
+        s ^= s >> 15;
+        return (byte)(masterKey[(j + (int)(nonceLo & 31u)) & 31] ^ (s & 0xFFu) ^ ((s >> 8) & 0xFFu));
     }
 
     private static MethodDef? ResolveWrittenMethod(
@@ -149,7 +185,7 @@ internal static class MethodBodyPeEncryptor
         return -1;
     }
 
-    private static void PatchBlob(byte[] pe, List<(uint Rva, int HeaderSize, int IlSize, byte Key)> entries)
+    private static int FindUniqueBlobMarker(byte[] pe)
     {
         var magic = MethodEncryptionMetadata.Magic;
         var foundAt = -1;
@@ -167,7 +203,13 @@ internal static class MethodBodyPeEncryptor
         if (foundAt < 0)
             throw new InvalidOperationException("Method-encryption blob was not found; cannot patch RVAs.");
 
-        var headerOffset = (long)foundAt + magic.Length;
+        return foundAt;
+    }
+
+    private static void PatchBlobV1(byte[] pe, List<(uint Rva, int HeaderSize, int IlSize, byte Key)> entries)
+    {
+        var foundAt = FindUniqueBlobMarker(pe);
+        var headerOffset = (long)foundAt + MethodEncryptionMetadata.MagicLength;
         var requiredBytes = MethodEncryptionMetadata.HeaderBytes + (long)entries.Count * MethodEncryptionMetadata.EntryBytes;
         if (headerOffset + requiredBytes > pe.Length)
             throw new InvalidOperationException("Method-encryption blob is too small to store every entry.");
@@ -182,6 +224,50 @@ internal static class MethodBodyPeEncryptor
             BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(offset + 8), size);
             BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(offset + MethodEncryptionMetadata.KeyOffset), key);
             offset += MethodEncryptionMetadata.EntryBytes;
+        }
+    }
+
+    private static void PatchBlobV2(
+        byte[] pe,
+        List<(uint Rva, int HeaderSize, int IlSize, uint NonceLo, uint NonceHi)> entries,
+        byte[] masterKey)
+    {
+        var foundAt = FindUniqueBlobMarker(pe);
+        var requiredBytes = MethodEncryptionMetadata.V2HeaderSize + (long)entries.Count * MethodEncryptionMetadata.V2EntrySize;
+        if (foundAt + requiredBytes > pe.Length)
+            throw new InvalidOperationException("Method-encryption blob is too small to store every entry.");
+
+        BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(foundAt + MethodEncryptionMetadata.CountOffset), entries.Count);
+        BinaryPrimitives.WriteInt32LittleEndian(pe.AsSpan(foundAt + MethodEncryptionMetadata.FormatVersionOffset), MethodEncryptionMetadata.FormatVersion);
+
+        var table = new byte[entries.Count * MethodEncryptionMetadata.V2EntrySize];
+        try
+        {
+            var offset = 0;
+            foreach (var (rva, header, size, nonceLo, nonceHi) in entries)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(table.AsSpan(offset), rva);
+                BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(offset + 4), header);
+                BinaryPrimitives.WriteInt32LittleEndian(table.AsSpan(offset + 8), size);
+                BinaryPrimitives.WriteUInt32LittleEndian(table.AsSpan(offset + 12), nonceLo);
+                BinaryPrimitives.WriteUInt32LittleEndian(table.AsSpan(offset + 16), nonceHi);
+                offset += MethodEncryptionMetadata.V2EntrySize;
+            }
+
+            for (var j = 0; j < table.Length; j++)
+            {
+                table[j] ^= KeyStreamByte(
+                    masterKey,
+                    j,
+                    MethodEncryptionMetadata.TableNonceLo,
+                    MethodEncryptionMetadata.TableNonceHi);
+            }
+
+            table.AsSpan().CopyTo(pe.AsSpan(foundAt + MethodEncryptionMetadata.V2HeaderSize));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(table);
         }
     }
 }

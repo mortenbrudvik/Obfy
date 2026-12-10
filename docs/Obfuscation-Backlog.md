@@ -63,9 +63,9 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-024](#obf-024--expanded-pe-header-wipe-dbgcoredll-coverage--arm64-stub) | Wave 2 | P1 | Hardening | `AntiDump` | Done | Expanded PE header wipe, `dbgcore.dll` coverage & ARM64 stub |
 | [OBF-025](#obf-025--in-memory-il-integrity-hashing-multi-point-verification--authenticode-compatibility) | Wave 2 | P1 | Hardening | `AntiTamper` | In Progress | In-memory IL integrity hashing, multi-point verification & Authenticode compatibility |
 | [OBF-026](#obf-026--live-method-decompiler-breaking-il-constructs) | Wave 2 | P2 | Hardening | `AntiDecompiler` | Open | Live-method decompiler-breaking IL constructs |
-| [OBF-027](#obf-027--csprng-stream-cipher-encrypted-rva-table-memory-scrubbing--lazy-per-type-decryption) | Wave 2 | P0 | Hardening | `MethodEncryption` | Open | CSPRNG stream cipher, encrypted RVA table, memory scrubbing & lazy per-type decryption |
+| [OBF-027](#obf-027--csprng-stream-cipher-encrypted-rva-table-memory-scrubbing--lazy-per-type-decryption) | Wave 2 | P0 | Hardening | `MethodEncryption` | In Progress | CSPRNG stream cipher, encrypted RVA table, memory scrubbing & lazy per-type decryption |
 | [OBF-028](#obf-028--rolling-keystream-encrypted-vm-pools-superoperators--obfuscated-member-resolvers) | Wave 2 | P0 | Hardening | `Virtualization` | In Progress | Rolling keystream, encrypted VM pools, superoperators & obfuscated member resolvers |
-| [OBF-029](#obf-029--native-packer-bootstrap-encryption-white-box-key-derivation--host-integrity-forwarding) | Wave 2 | P0 | Hardening | `NativePacker` / `host.c` / `PackedBootstrap` | Open | Bootstrap encryption, white-box key derivation, native anti-debug & host integrity forwarding |
+| [OBF-029](#obf-029--native-packer-bootstrap-encryption-white-box-key-derivation--host-integrity-forwarding) | Wave 2 | P0 | Hardening | `NativePacker` / `host.c` / `PackedBootstrap` | In Progress | Bootstrap encryption, white-box key derivation, native anti-debug & host integrity forwarding |
 | [OBF-030](#obf-030--managed-launcher-payload-encryption-self-obfuscation--secure-memory-zeroing) | Wave 2 | P0 | Hardening | `ManagedLauncherPacker` | In Progress | Managed launcher payload encryption, launcher self-obfuscation & secure memory zeroing |
 | [OBF-031](#obf-031--genericparam--entrypoint-renaming-internal-virtual-renaming--metadata-granularity) | Wave 2 | P1 | Hardening | `SymbolRenaming` / `MetadataRemoval` | In Progress | `GenericParam`/entry-point/internal-virtual renaming & split metadata settings |
 | [OBF-032](#obf-032--mixed-boolean-arithmetic-mba--arithmetic-expression-obfuscation) | Wave 3 | P1 | New Technique | IL / AOT | Open | Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation |
@@ -634,7 +634,8 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 ### OBF-016 — Integrity-bound encryption keys ("Integrity Encryption")
 
 - **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** Cross-Pass (`AntiTamper` / `AntiDebug` / `String` / `Constant` / `Resource` / `Method` / `VM`) · **Status:** In Progress
-- **Progress (Wave 2D):** Wired integrity-bound encryption keys for `StringEncryption`, `ConstantEncryption`, and `ResourceEncryption` via a 32-byte `IntegrityBridgeSecret` reconstructed from the live PE SHA-256 in `<AntiTamper>.Verify()` (`OpCodes.Volatile` release/acquire publication on `_bridge`/`_v`), with `UnmaskKey()` calling `Verify()` when `_bridge` is null and failing closed on a `Verify()` `ret` patch or tampered PE. Remaining: `MethodEncryption` & `VmSeed` key entanglement in Wave 2E.
+- **Progress (Wave 2D):** Wired integrity-bound encryption keys for `StringEncryption`, `ConstantEncryption`, and `ResourceEncryption` via a 32-byte `IntegrityBridgeSecret` reconstructed from the live PE SHA-256 in `<AntiTamper>.Verify()` (`OpCodes.Volatile` release/acquire publication on `_bridge`/`_v`), with `UnmaskKey()` calling `Verify()` when `_bridge` is null and failing closed on a `Verify()` `ret` patch or tampered PE.
+- **Progress (Wave 2E):** `MethodEncryption` is now also integrity-bound alongside `StringEncryption`, `ConstantEncryption`, and `ResourceEncryption` via `IntegrityBridgeSecret` / `<AntiTamper>.UnmaskKey()` for unpacked assemblies. Remaining: `VmSeed` key entanglement.
 - **Where:**
   - [AntiTamperObfuscator.cs](../Src/Obfy.Core/Obfuscators/Assembly/AntiTamperObfuscator.cs)
   - [AntiDebugObfuscator.cs](../Src/Obfy.Core/Obfuscators/Assembly/AntiDebugObfuscator.cs)
@@ -931,7 +932,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-027 — CSPRNG stream cipher, encrypted RVA table, memory scrubbing & lazy per-type decryption
 
-- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `MethodEncryption` · **Status:** Open
+- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `MethodEncryption` · **Status:** In Progress
+- **Progress (Wave 2E):** Completed v2 CSPRNG 32-byte master key + per-method 64-bit nonce ARX stream cipher (`KeyStreamByte` / `<MethodCrypt>.KeyByte`), encrypted 20-byte RVA/header/size/nonce table, `<AntiTamper>.UnmaskKey()` integrity binding (for unpacked assemblies), `_blob` + local buffer (`table`, `keyBuf`) memory scrubbing (including exception catch handlers) + PE post-processor `MasterKey` clearing, and `MethodImageDecryptor` v2 support (with legacy v1 fallback). Remaining: lazy per-type / JIT-level decryption & `FieldRVA`-direct lookup (eliminating static `Magic` scan).
 - **Where:**
   - [MethodEncryptionObfuscator.cs:134-477](../Src/Obfy.Core/Obfuscators/Assembly/MethodEncryptionObfuscator.cs#L134-L477)
   - [MethodBodyPeEncryptor.cs:39-43, 152-187](../Src/Obfy.Core/Utilities/MethodBodyPeEncryptor.cs#L39-L43)
@@ -991,7 +993,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-029 — Native packer bootstrap encryption, white-box key derivation & host integrity forwarding
 
-- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `NativePacker` / `host.c` / `PackedBootstrap` · **Status:** Open
+- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `NativePacker` / `host.c` / `PackedBootstrap` · **Status:** In Progress
+- **Progress (Wave 2E):** Completed v3 `OBP1` 148-byte header, `.text` + `.rsrc` SHA-256 host-binding key derivation authenticating both `host.c` and `BOOTSTRAP`, `.runtimeconfig.json` SHA-256 verification with `FILE_SHARE_READ` TOCTOU lock held across `hostfxr` initialization, `DOTNET_STARTUP_HOOKS` / `DOTNET_ADDITIONAL_DEPS` / profiler / diagnostic-port env stripping and `EnableDiagnostics=0`, `OBFY_FLAG_ANTI_DEBUG` native anti-debug checks (`IsDebuggerPresent`, `CheckRemoteDebuggerPresent`, `NtQueryInformationProcess`, `ThreadHideFromDebugger`), `FILE_SHARE_READ` on self executable, stack-decoded strings (`ObfyPackedRun`, `PackedBootstrap`, `BOOTSTRAP`), and pinned zeroed `PackedBootstrap` payload buffer. Remaining: encrypting/obfuscating `Obfy.PackedBootstrap.dll` itself and forwarding host integrity digest to `AntiTamper`.
 - **Where:**
   - [NativePacker.cs:36-56, 176-231](../Src/Obfy.Core/Utilities/NativePacker.cs#L36-L56)
   - [host.c:28-44, 343-435, 480-573](../Src/Obfy.NativeHost/host.c#L480-L573)

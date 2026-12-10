@@ -29,6 +29,11 @@ public class MethodImageDecryptorTests
         MethodImageDecryptor.HeaderBytes.ShouldBe(MethodEncryptionMetadata.HeaderBytes);
         MethodImageDecryptor.EntryBytes.ShouldBe(MethodEncryptionMetadata.EntryBytes);
         MethodImageDecryptor.KeyOffset.ShouldBe(MethodEncryptionMetadata.KeyOffset);
+        MethodImageDecryptor.FormatVersion.ShouldBe(MethodEncryptionMetadata.FormatVersion);
+        MethodImageDecryptor.V2HeaderSize.ShouldBe(MethodEncryptionMetadata.V2HeaderSize);
+        MethodImageDecryptor.V2EntrySize.ShouldBe(MethodEncryptionMetadata.V2EntrySize);
+        MethodImageDecryptor.TableNonceLo.ShouldBe(MethodEncryptionMetadata.TableNonceLo);
+        MethodImageDecryptor.TableNonceHi.ShouldBe(MethodEncryptionMetadata.TableNonceHi);
     }
 
     [Fact]
@@ -171,8 +176,7 @@ public class MethodImageDecryptorTests
 
             var magicAt = pe.AsSpan().IndexOf(MethodImageDecryptor.Magic);
             magicAt.ShouldBeGreaterThanOrEqualTo(0);
-            var firstEntryRvaOffset = magicAt + MethodImageDecryptor.MagicLength + MethodImageDecryptor.HeaderBytes;
-            BinaryPrimitives.WriteUInt32LittleEndian(pe.AsSpan(firstEntryRvaOffset), virtAddr + rawSize + 4u);
+            PatchV2FirstEntryRva(pe, magicAt, (_, _, _) => virtAddr + rawSize + 4u);
 
             var ex = Should.Throw<InvalidOperationException>(() => MethodImageDecryptor.Decrypt(pe));
             ex.Message.ShouldContain("Could not map method RVA");
@@ -224,15 +228,14 @@ public class MethodImageDecryptorTests
 
             var magicAt = pe.AsSpan().IndexOf(MethodImageDecryptor.Magic);
             magicAt.ShouldBeGreaterThanOrEqualTo(0);
-            var firstEntry = magicAt + MethodImageDecryptor.MagicLength + MethodImageDecryptor.HeaderBytes;
-            var headerSize = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(firstEntry + 4));
-            var ilSize = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(firstEntry + 8));
-            (headerSize + ilSize).ShouldBeGreaterThan(2);
-            // Keep the full body within pe.Length so only the section RawSize bound triggers.
-            ((long)rawPtr + rawSize - 2 + headerSize + ilSize <= pe.Length).ShouldBeTrue();
-
-            // Place the RVA 2 bytes before the section's RawSize ends so header + IL span past RawSize.
-            BinaryPrimitives.WriteUInt32LittleEndian(pe.AsSpan(firstEntry), virtAddr + rawSize - 2u);
+            PatchV2FirstEntryRva(pe, magicAt, (_, headerSize, ilSize) =>
+            {
+                (headerSize + ilSize).ShouldBeGreaterThan(2);
+                // Keep the full body within pe.Length so only the section RawSize bound triggers.
+                ((long)rawPtr + rawSize - 2 + headerSize + ilSize <= pe.Length).ShouldBeTrue();
+                // Place the RVA 2 bytes before the section's RawSize ends so header + IL span past RawSize.
+                return virtAddr + rawSize - 2u;
+            });
 
             var ex = Should.Throw<InvalidOperationException>(() => MethodImageDecryptor.Decrypt(pe));
             ex.Message.ShouldContain("Could not map method RVA");
@@ -240,6 +243,41 @@ public class MethodImageDecryptorTests
         finally
         {
             try { Directory.Delete(dir, true); } catch { /* temp */ }
+        }
+    }
+
+    private static void PatchV2FirstEntryRva(byte[] pe, int magicAt, Func<uint, int, int, uint> nextRva)
+    {
+        var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(magicAt + MethodImageDecryptor.CountOffset));
+        var formatVersion = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(magicAt + MethodImageDecryptor.FormatVersionOffset));
+        formatVersion.ShouldBe(MethodImageDecryptor.FormatVersion);
+        count.ShouldBeGreaterThan(0);
+
+        var magic = MethodImageDecryptor.Magic;
+        var masterKey = new byte[MethodImageDecryptor.MasterKeySize];
+        for (var k = 0; k < masterKey.Length; k++)
+        {
+            var mask = (byte)(magic[k & 15] ^ ((k * 37 + 0xA5) & 0xFF));
+            masterKey[k] = (byte)(pe[magicAt + MethodImageDecryptor.MasterKeyOffset + k] ^ mask);
+        }
+
+        var tableStart = magicAt + MethodImageDecryptor.V2HeaderSize;
+        var table = new byte[count * MethodImageDecryptor.V2EntrySize];
+        for (var k = 0; k < table.Length; k++)
+        {
+            table[k] = (byte)(pe[tableStart + k] ^ MethodImageDecryptor.KeyStreamByte(
+                masterKey, k, MethodImageDecryptor.TableNonceLo, MethodImageDecryptor.TableNonceHi));
+        }
+
+        var rva = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(0));
+        var headerSize = BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(4));
+        var ilSize = BinaryPrimitives.ReadInt32LittleEndian(table.AsSpan(8));
+        BinaryPrimitives.WriteUInt32LittleEndian(table.AsSpan(0), nextRva(rva, headerSize, ilSize));
+
+        for (var k = 0; k < table.Length; k++)
+        {
+            pe[tableStart + k] = (byte)(table[k] ^ MethodImageDecryptor.KeyStreamByte(
+                masterKey, k, MethodImageDecryptor.TableNonceLo, MethodImageDecryptor.TableNonceHi));
         }
     }
 

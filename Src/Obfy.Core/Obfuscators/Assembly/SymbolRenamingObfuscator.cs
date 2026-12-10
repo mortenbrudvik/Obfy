@@ -80,6 +80,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             var namespaceRenames = new Dictionary<string, string>(StringComparer.Ordinal);
             var namespaceTargets = new Dictionary<string, List<TypeDef>>(StringComparer.Ordinal);
             var parameterRenameMethods = new List<MethodDef>();
+            List<(TypeDef Type, List<MethodDef> Methods)>? overloadMethodCandidates = null;
 
             var preservedNamespaces = CollectPreservedNamespaces(module, settings);
             var xamlReferencedTypes = settings.PreserveXaml
@@ -138,6 +139,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 // Collect methods for method and/or parameter renaming while original names still apply
                 if (settings.RenameMethods || settings.RenameParameters)
                 {
+                    List<MethodDef>? typeOverloadCandidates = null;
                     foreach (var method in type.Methods)
                     {
                         if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation))
@@ -145,13 +147,27 @@ public class SymbolRenamingObfuscator : IObfuscator
 
                         if (settings.RenameMethods)
                         {
-                            var newName = _nameGenerator.Generate(method.Name, settings.Mode);
-                            methodRenames[method] = newName;
-                            context.SymbolMap[MethodSymbolKey(type, method)] = newName;
+                            if (settings.OverloadInduction)
+                            {
+                                typeOverloadCandidates ??= new List<MethodDef>();
+                                typeOverloadCandidates.Add(method);
+                            }
+                            else
+                            {
+                                var newName = _nameGenerator.Generate(method.Name, settings.Mode);
+                                methodRenames[method] = newName;
+                                context.SymbolMap[MethodSymbolKey(type, method)] = newName;
+                            }
                         }
 
                         if (settings.RenameParameters)
                             parameterRenameMethods.Add(method);
+                    }
+
+                    if (typeOverloadCandidates is { Count: > 0 })
+                    {
+                        overloadMethodCandidates ??= new List<(TypeDef, List<MethodDef>)>();
+                        overloadMethodCandidates.Add((type, typeOverloadCandidates));
                     }
                 }
 
@@ -215,6 +231,23 @@ public class SymbolRenamingObfuscator : IObfuscator
                             namespaceRenames[originalNs] = _nameGenerator.Generate(originalNs, settings.Mode);
                     }
                 }
+            }
+
+            if (overloadMethodCandidates is { Count: > 0 })
+            {
+                AssignOverloadInductionMethodNames(
+                    [
+                        new ModuleRenameScope(
+                            module,
+                            settings.Mode,
+                            context,
+                            typeRenames,
+                            methodRenames,
+                            fieldRenames,
+                            propertyRenames,
+                            eventRenames,
+                            overloadMethodCandidates)
+                    ]);
             }
 
             var runtimeNames = SnapshotRuntimeNames(module);
@@ -386,6 +419,21 @@ public class SymbolRenamingObfuscator : IObfuscator
         // Resolve while original names still match; apply mutates defs that the resolver keys on.
         // Match in-set refs by assembly name + TFM path so two TFMs of the same identity
         // do not steal each other's TypeRefs via the shared AssemblyResolver cache.
+        if (plans.Any(static p => p.Plan.OverloadMethodCandidates.Count > 0))
+        {
+            var scopes = plans.ConvertAll(static p => new ModuleRenameScope(
+                p.Module,
+                p.Settings.SymbolRenaming.Mode,
+                p.Context,
+                p.Plan.TypeRenames,
+                p.Plan.MethodRenames,
+                p.Plan.FieldRenames,
+                p.Plan.PropertyRenames,
+                p.Plan.EventRenames,
+                p.Plan.OverloadMethodCandidates));
+            AssignOverloadInductionMethodNames(scopes);
+        }
+
         var set = plans.ConvertAll(static p => p.Module);
         foreach (var (module, _, moduleContext, plan) in plans)
         {
@@ -534,6 +582,7 @@ public class SymbolRenamingObfuscator : IObfuscator
 
             if (settings.RenameMethods || settings.RenameParameters)
             {
+                List<MethodDef>? typeOverloadCandidates = null;
                 foreach (var method in type.Methods)
                 {
                     if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation))
@@ -541,14 +590,25 @@ public class SymbolRenamingObfuscator : IObfuscator
 
                     if (settings.RenameMethods)
                     {
-                        var newName = _nameGenerator.Generate(method.Name, settings.Mode);
-                        plan.MethodRenames[method] = newName;
-                        moduleContext.SymbolMap[MethodSymbolKey(type, method)] = newName;
+                        if (settings.OverloadInduction)
+                        {
+                            typeOverloadCandidates ??= new List<MethodDef>();
+                            typeOverloadCandidates.Add(method);
+                        }
+                        else
+                        {
+                            var newName = _nameGenerator.Generate(method.Name, settings.Mode);
+                            plan.MethodRenames[method] = newName;
+                            moduleContext.SymbolMap[MethodSymbolKey(type, method)] = newName;
+                        }
                     }
 
                     if (settings.RenameParameters)
                         plan.ParameterRenameMethods.Add(method);
                 }
+
+                if (typeOverloadCandidates is { Count: > 0 })
+                    plan.OverloadMethodCandidates.Add((type, typeOverloadCandidates));
             }
 
             CollectGenericParameterRenames(
@@ -1783,7 +1843,332 @@ public class SymbolRenamingObfuscator : IObfuscator
         public Dictionary<GenericParam, string> GenericParamRenames { get; } = new();
         public Dictionary<string, List<TypeDef>> NamespaceTargets { get; } = new(StringComparer.Ordinal);
         public List<MethodDef> ParameterRenameMethods { get; } = new();
+        public List<(TypeDef Type, List<MethodDef> Methods)> OverloadMethodCandidates { get; } = new();
         public int XamlBindableSeen { get; set; }
+    }
+
+    private sealed record ModuleRenameScope(
+        ModuleDef Module,
+        NamingMode Mode,
+        PipelineContext Context,
+        Dictionary<TypeDef, string> TypeRenames,
+        Dictionary<MethodDef, string> MethodRenames,
+        Dictionary<FieldDef, string> FieldRenames,
+        Dictionary<PropertyDef, string> PropertyRenames,
+        Dictionary<EventDef, string> EventRenames,
+        List<(TypeDef Type, List<MethodDef> Methods)> OverloadMethodCandidates);
+
+    private void AssignOverloadInductionMethodNames(IReadOnlyList<ModuleRenameScope> scopes)
+    {
+        var allCandidateMethods = new HashSet<MethodDef>();
+        var allModules = new List<ModuleDef>(scopes.Count);
+        var allTypeRenames = new Dictionary<TypeDef, string>();
+        var allMethodRenames = new Dictionary<MethodDef, string>();
+        var allFieldRenames = new Dictionary<FieldDef, string>();
+        var allPropertyRenames = new Dictionary<PropertyDef, string>();
+        var allEventRenames = new Dictionary<EventDef, string>();
+
+        foreach (var scope in scopes)
+        {
+            allModules.Add(scope.Module);
+            foreach (var (type, newName) in scope.TypeRenames)
+                allTypeRenames[type] = newName;
+            foreach (var (method, newName) in scope.MethodRenames)
+                allMethodRenames[method] = newName;
+            foreach (var (field, newName) in scope.FieldRenames)
+                allFieldRenames[field] = newName;
+            foreach (var (prop, newName) in scope.PropertyRenames)
+                allPropertyRenames[prop] = newName;
+            foreach (var (evt, newName) in scope.EventRenames)
+                allEventRenames[evt] = newName;
+
+            foreach (var (_, methods) in scope.OverloadMethodCandidates)
+            {
+                foreach (var method in methods)
+                    allCandidateMethods.Add(method);
+            }
+        }
+
+        if (allCandidateMethods.Count == 0)
+            return;
+
+        var derivedMap = new Dictionary<TypeDef, List<TypeDef>>();
+        foreach (var module in allModules)
+        {
+            foreach (var type in module.GetTypes())
+            {
+                var baseDef = ResolveTypeInSet(type.BaseType, type.Module, allModules, resolveOutsideSet: true);
+                if (baseDef is null)
+                    continue;
+
+                if (!derivedMap.TryGetValue(baseDef, out var derivedList))
+                {
+                    derivedList = new List<TypeDef>();
+                    derivedMap[baseDef] = derivedList;
+                }
+
+                derivedList.Add(type);
+            }
+        }
+
+        var pools = new Dictionary<NamingMode, List<string>>();
+
+        foreach (var scope in scopes)
+        {
+            if (scope.OverloadMethodCandidates.Count == 0)
+                continue;
+
+            if (!pools.TryGetValue(scope.Mode, out var pool))
+            {
+                pool = new List<string>();
+                pools[scope.Mode] = pool;
+            }
+
+            foreach (var (type, methods) in scope.OverloadMethodCandidates)
+            {
+                var blocked = CollectBlockedOverloadNames(
+                    type,
+                    allModules,
+                    derivedMap,
+                    allCandidateMethods,
+                    allTypeRenames,
+                    allMethodRenames,
+                    allFieldRenames,
+                    allPropertyRenames,
+                    allEventRenames);
+
+                var nextSlotBySig = new Dictionary<string, int>(StringComparer.Ordinal);
+                var usedNamesBySig = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+
+                foreach (var method in methods)
+                {
+                    var sigKey = BuildParameterSignatureKey(method);
+                    var slot = nextSlotBySig.GetValueOrDefault(sigKey, 0);
+                    if (!usedNamesBySig.TryGetValue(sigKey, out var usedForSig))
+                    {
+                        usedForSig = new HashSet<string>(StringComparer.Ordinal);
+                        usedNamesBySig[sigKey] = usedForSig;
+                    }
+
+                    string chosen;
+                    while (true)
+                    {
+                        while (slot >= pool.Count)
+                            pool.Add(_nameGenerator.Generate($"__overload_{pool.Count}", scope.Mode));
+
+                        chosen = pool[slot];
+                        slot++;
+
+                        if (!blocked.Contains(chosen) && usedForSig.Add(chosen))
+                            break;
+                    }
+
+                    nextSlotBySig[sigKey] = slot;
+                    scope.MethodRenames[method] = chosen;
+                    allMethodRenames[method] = chosen;
+                    scope.Context.SymbolMap[MethodSymbolKey(type, method)] = chosen;
+                }
+            }
+        }
+    }
+
+    private static HashSet<string> CollectBlockedOverloadNames(
+        TypeDef type,
+        IReadOnlyList<ModuleDef> allModules,
+        IReadOnlyDictionary<TypeDef, List<TypeDef>> derivedMap,
+        IReadOnlySet<MethodDef> overloadCandidateMethods,
+        IReadOnlyDictionary<TypeDef, string> typeRenames,
+        IReadOnlyDictionary<MethodDef, string> methodRenames,
+        IReadOnlyDictionary<FieldDef, string> fieldRenames,
+        IReadOnlyDictionary<PropertyDef, string> propertyRenames,
+        IReadOnlyDictionary<EventDef, string> eventRenames)
+    {
+        var blocked = new HashSet<string>(StringComparer.Ordinal);
+
+        // Avoid collisions with fields, properties, events, nested types, enclosing type name,
+        // and any unrenamed/non-overload-induced methods on this type.
+        blocked.Add(typeRenames.TryGetValue(type, out var selfTypeName) ? selfTypeName : type.Name?.String ?? "");
+
+        foreach (var nested in type.NestedTypes)
+            blocked.Add(typeRenames.TryGetValue(nested, out var nestedName) ? nestedName : nested.Name?.String ?? "");
+
+        foreach (var field in type.Fields)
+            blocked.Add(fieldRenames.TryGetValue(field, out var fieldName) ? fieldName : field.Name?.String ?? "");
+
+        foreach (var property in type.Properties)
+            blocked.Add(propertyRenames.TryGetValue(property, out var propName) ? propName : property.Name?.String ?? "");
+
+        foreach (var evt in type.Events)
+            blocked.Add(eventRenames.TryGetValue(evt, out var evtName) ? evtName : evt.Name?.String ?? "");
+
+        void AddNonOverloadMethodNames(TypeDef targetType)
+        {
+            foreach (var m in targetType.Methods)
+            {
+                if (overloadCandidateMethods.Contains(m))
+                    continue;
+                blocked.Add(methodRenames.TryGetValue(m, out var renamed) ? renamed : m.Name?.String ?? "");
+            }
+        }
+
+        AddNonOverloadMethodNames(type);
+
+        // Ancestors (both in-set and resolvable external bases such as System.Object).
+        var visitedAncestors = new HashSet<TypeDef> { type };
+        for (var current = ResolveTypeInSet(type.BaseType, type.Module, allModules, resolveOutsideSet: true);
+             current is not null && visitedAncestors.Add(current);
+             current = ResolveTypeInSet(current.BaseType, current.Module, allModules, resolveOutsideSet: true))
+        {
+            AddNonOverloadMethodNames(current);
+        }
+
+        // Descendants across the module / closed set.
+        if (derivedMap.TryGetValue(type, out var initialDerived))
+        {
+            var visitedDescendants = new HashSet<TypeDef> { type };
+            var queue = new Queue<TypeDef>(initialDerived);
+            while (queue.Count > 0)
+            {
+                var derived = queue.Dequeue();
+                if (!visitedDescendants.Add(derived))
+                    continue;
+
+                AddNonOverloadMethodNames(derived);
+                if (derivedMap.TryGetValue(derived, out var children))
+                {
+                    foreach (var child in children)
+                        queue.Enqueue(child);
+                }
+            }
+        }
+
+        return blocked;
+    }
+
+    private static string BuildParameterSignatureKey(MethodDef method)
+    {
+        var sig = method.MethodSig;
+        if (sig is null)
+            return $"null:{method.MDToken.Raw}";
+
+        var sb = new System.Text.StringBuilder();
+        sb.Append('G').Append(sig.GenParamCount).Append('|').Append(sig.Params.Count).Append('(');
+        for (var i = 0; i < sig.Params.Count; i++)
+        {
+            if (i > 0)
+                sb.Append(',');
+            AppendParameterTypeKey(sb, sig.Params[i]);
+        }
+
+        if (sig.ParamsAfterSentinel is { Count: > 0 } sentinelParams)
+        {
+            sb.Append(';');
+            for (var i = 0; i < sentinelParams.Count; i++)
+            {
+                if (i > 0)
+                    sb.Append(',');
+                AppendParameterTypeKey(sb, sentinelParams[i]);
+            }
+        }
+
+        sb.Append(')');
+        return sb.ToString();
+    }
+
+    private static void AppendParameterTypeKey(System.Text.StringBuilder sb, TypeSig? sig)
+    {
+        sig = sig?.RemovePinnedAndModifiers();
+        if (sig is null)
+        {
+            sb.Append('?');
+            return;
+        }
+
+        switch (sig)
+        {
+            case ByRefSig byRef:
+                sb.Append('&');
+                AppendParameterTypeKey(sb, byRef.Next);
+                break;
+
+            case PtrSig ptr:
+                sb.Append('*');
+                AppendParameterTypeKey(sb, ptr.Next);
+                break;
+
+            case SZArraySig arr:
+                AppendParameterTypeKey(sb, arr.Next);
+                sb.Append("[]");
+                break;
+
+            case ArraySig md:
+                AppendParameterTypeKey(sb, md.Next);
+                sb.Append('[').Append(md.Rank).Append(']');
+                break;
+
+            case GenericVar gv:
+                sb.Append('!').Append(gv.Number);
+                break;
+
+            case GenericMVar gmv:
+                sb.Append("!!").Append(gmv.Number);
+                break;
+
+            case GenericInstSig gis:
+                AppendParameterTypeKey(sb, gis.GenericType);
+                sb.Append('<');
+                for (var i = 0; i < gis.GenericArguments.Count; i++)
+                {
+                    if (i > 0)
+                        sb.Append(',');
+                    AppendParameterTypeKey(sb, gis.GenericArguments[i]);
+                }
+                sb.Append('>');
+                break;
+
+            case FnPtrSig fn:
+                sb.Append("fn(");
+                if (fn.MethodSig is { } fms)
+                {
+                    sb.Append('G').Append(fms.GenParamCount).Append(':');
+                    AppendParameterTypeKey(sb, fms.RetType);
+                    sb.Append('(');
+                    for (var i = 0; i < fms.Params.Count; i++)
+                    {
+                        if (i > 0)
+                            sb.Append(',');
+                        AppendParameterTypeKey(sb, fms.Params[i]);
+                    }
+                    sb.Append(')');
+                }
+                sb.Append(')');
+                break;
+
+            case CorLibTypeSig cor:
+                sb.Append("C:").Append((int)cor.ElementType);
+                break;
+
+            case ClassOrValueTypeSig cv:
+            {
+                var resolved = cv.TypeDefOrRef as TypeDef ?? cv.TypeDefOrRef?.ResolveTypeDef();
+                if (resolved is not null)
+                {
+                    sb.Append("D:")
+                      .Append(resolved.Module?.Name?.String ?? "")
+                      .Append(':')
+                      .Append(resolved.MDToken.Raw);
+                }
+                else
+                {
+                    sb.Append("R:").Append(cv.TypeDefOrRef?.FullName ?? cv.FullName);
+                }
+                break;
+            }
+
+            default:
+                sb.Append(sig.FullName);
+                break;
+        }
     }
 
     private static readonly InclusionRules EmptyInclusions = new();

@@ -48,7 +48,8 @@ public class AntiTamperObfuscator : IObfuscator
                 context.Settings.Protection.MethodEncryption &&
                 RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile) &&
                 !context.Settings.Packing.Enabled;
-            var bridgeSecret = (context.IntegrityBoundKeyFields.Count > 0 || wantsMethodEncryptionBridge)
+            var wantsVirtualizationBridge = VirtualizationObfuscator.IsActive(context.Settings);
+            var bridgeSecret = (context.IntegrityBoundKeyFields.Count > 0 || wantsMethodEncryptionBridge || wantsVirtualizationBridge)
                 ? context.IntegrityBridgeSecret
                 : null;
             var hasBridge = bridgeSecret is { Length: 32 };

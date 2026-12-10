@@ -8,9 +8,10 @@ using Obfy.Core.Utilities;
 namespace Obfy.Core.Obfuscators.Assembly;
 
 /// <summary>
-/// Injects anti-decompiler junk types and optional decoy ConfuserEx/Dotfuscator attributes.
-/// Decoy type names are pinned against renaming so name-based detectors can still see them.
-/// Constructor strings are detector bait only; this does not block de4dot.
+/// Confuses decompilers by wrapping eligible live methods with valid ECMA-335 filter-based
+/// opaque traps and irreducible dead switch loops, and by injecting anti-decompiler junk types
+/// and optional decoy ConfuserEx/Dotfuscator attributes. Decoy type names are pinned against
+/// renaming so name-based detectors can still see them.
 /// </summary>
 public class AntiDecompilerObfuscator : IObfuscator
 {
@@ -56,6 +57,11 @@ public class AntiDecompilerObfuscator : IObfuscator
 
         try
         {
+            var confusedMethods = InjectLiveMethodConfusion(context, module, cancellationToken);
+            stats.ProtectionsApplied += confusedMethods;
+            if (confusedMethods > 0)
+                _logger.LogDebug("Injected anti-decompiler IL confusion into {Count} methods", confusedMethods);
+
             // Add SuppressIldasm attribute
             if (settings.AddSuppressIldasmAttribute)
             {
@@ -98,6 +104,174 @@ public class AntiDecompilerObfuscator : IObfuscator
             _logger.LogError("Anti-decompiler injection failed ({ExceptionType})", ex.GetType().Name);
             return Task.FromResult(ObfuscationResult.Failed($"Anti-decompiler injection failed: {ex.Message}", ex));
         }
+    }
+
+    private static int InjectLiveMethodConfusion(
+        PipelineContext context,
+        ModuleDef module,
+        CancellationToken cancellationToken)
+    {
+        var vmSelected = VirtualizationObfuscator.SelectSet(context);
+        var environmentRef = FrameworkReferences.Type(module, "System", "Environment");
+        var getTickCount = new MemberRefUser(
+            module,
+            "get_TickCount",
+            MethodSig.CreateStatic(module.CorLibTypes.Int32),
+            environmentRef);
+
+        var applied = 0;
+        foreach (var type in module.GetTypes().ToList())
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (type.IsGlobalModuleType || type.IsInterface || RuntimeInjection.IsInjectedHelper(context, type))
+                continue;
+
+            if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.AntiDecompiler, context.Warnings))
+                continue;
+
+            foreach (var method in type.Methods)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.AntiDecompiler, context.Warnings))
+                    continue;
+
+                if (vmSelected.Contains(method))
+                    continue;
+
+                if (!IsLiveConfusionCandidate(method))
+                    continue;
+
+                ApplyLiveMethodConfusion(module, method, getTickCount);
+                applied++;
+            }
+        }
+
+        return applied;
+    }
+
+    private static bool IsLiveConfusionCandidate(MethodDef method)
+    {
+        if (method.IsConstructor || method.IsStaticConstructor)
+            return false;
+
+        if (method.IsAbstract || method.IsPinvokeImpl || method.IsNative || method.IsRuntime || method.IsUnmanaged)
+            return false;
+
+        if (!method.HasBody || method.Body is not { } body)
+            return false;
+
+        if (body.HasExceptionHandlers || body.Instructions.Count < 4)
+            return false;
+
+        foreach (var instr in body.Instructions)
+        {
+            if (instr.OpCode.Code is Code.Jmp or Code.Calli or Code.Localloc or Code.Endfilter)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void ApplyLiveMethodConfusion(ModuleDef module, MethodDef method, IMethod getTickCount)
+    {
+        var body = method.Body;
+        body.SimplifyBranches();
+
+        var originalStart = body.Instructions[0];
+        var stateLocal = new Local(module.CorLibTypes.Int32);
+        body.Variables.Add(stateLocal);
+        body.InitLocals = true;
+        if (body.MaxStack < 8)
+            body.MaxStack = 8;
+
+        Parameter? intParam = null;
+        foreach (var param in method.Parameters)
+        {
+            if (param.IsHiddenThisParameter)
+                continue;
+
+            if (param.Type?.RemovePinnedAndModifiers()?.ElementType == ElementType.I4)
+            {
+                intParam = param;
+                break;
+            }
+        }
+
+        var tryStart = Instruction.Create(OpCodes.Ldloc, stateLocal);
+        var trapHead = Instruction.Create(OpCodes.Ldloc, stateLocal);
+        var arm0 = Instruction.Create(OpCodes.Ldloc, stateLocal);
+        var arm1 = Instruction.Create(OpCodes.Ldloc, stateLocal);
+        var trapThrow = Instruction.Create(OpCodes.Ldnull);
+        var filterStart = Instruction.Create(OpCodes.Pop);
+        var handlerStart = Instruction.Create(OpCodes.Pop);
+
+        // Keep seed outside the EH region so later preambles (e.g. AntiTamper Verify on entry points)
+        // or entry-point transfers never cross an EH boundary; ((v * (v + 1)) & 1) == 0 always holds
+        // for all Int32 values while the unreachable filter + irreducible 2-entry switch disrupts decompilers.
+        var preamble = new List<Instruction>
+        {
+            intParam is not null
+                ? Instruction.Create(OpCodes.Ldarg, intParam)
+                : Instruction.Create(OpCodes.Call, getTickCount),
+            Instruction.Create(OpCodes.Stloc, stateLocal),
+
+            tryStart,
+            Instruction.Create(OpCodes.Dup),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.Add),
+            Instruction.Create(OpCodes.Mul),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.And),
+            Instruction.Create(OpCodes.Brtrue, trapHead),
+            Instruction.Create(OpCodes.Leave, originalStart),
+
+            trapHead,
+            Instruction.Create(OpCodes.Ldc_I4_3),
+            Instruction.Create(OpCodes.And),
+            Instruction.Create(OpCodes.Switch, new[] { arm0, arm1, trapThrow }),
+
+            arm0,
+            Instruction.Create(OpCodes.Ldc_I4_2),
+            Instruction.Create(OpCodes.Xor),
+            Instruction.Create(OpCodes.Stloc, stateLocal),
+            Instruction.Create(OpCodes.Br, trapHead),
+
+            arm1,
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.Xor),
+            Instruction.Create(OpCodes.Stloc, stateLocal),
+            Instruction.Create(OpCodes.Br, arm0),
+
+            trapThrow,
+            Instruction.Create(OpCodes.Throw),
+
+            filterStart,
+            Instruction.Create(OpCodes.Ldloc, stateLocal),
+            Instruction.Create(OpCodes.Ldc_I4_0),
+            Instruction.Create(OpCodes.Cgt),
+            Instruction.Create(OpCodes.Endfilter),
+
+            handlerStart,
+            Instruction.Create(OpCodes.Leave, originalStart)
+        };
+
+        for (var i = 0; i < preamble.Count; i++)
+            body.Instructions.Insert(i, preamble[i]);
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Filter)
+        {
+            TryStart = tryStart,
+            TryEnd = filterStart,
+            FilterStart = filterStart,
+            HandlerStart = handlerStart,
+            HandlerEnd = originalStart,
+            CatchType = null
+        });
+
+        body.OptimizeBranches();
+        body.UpdateInstructionOffsets();
     }
 
     /// <summary>

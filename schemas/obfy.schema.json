@@ -28,7 +28,12 @@
         "algorithm": { "$ref": "#/$defs/encryptionAlgorithm", "default": "Aes256" },
         "encryptConstantStrings": { "type": "boolean", "default": true },
         "encryptResourceStrings": { "type": "boolean", "default": true },
-        "minStringLength": { "type": "integer", "minimum": 1, "maximum": 100, "default": 3 }
+        "minStringLength": { "type": "integer", "minimum": 1, "maximum": 100, "default": 3 },
+        "inlineStrings": {
+          "type": "boolean",
+          "default": false,
+          "description": "Decode string literals through distributed per-string inline char[] helper methods without a central string table or Aes."
+        }
       }
     },
     "controlFlow": {
@@ -70,6 +75,11 @@
           "type": "boolean",
           "default": false,
           "description": "Keep public instance properties on ViewModel/View/DependencyObject-like types for XAML bindings."
+        },
+        "overloadInduction": {
+          "type": "boolean",
+          "default": false,
+          "description": "Reuse obfuscated method names across methods with distinct parameter signatures within the same type."
         }
       }
     },
@@ -134,7 +144,12 @@
         "$comment": { "type": "string" },
         "removeDebugInfo": { "type": "boolean", "default": true },
         "removeAttributes": { "type": "boolean", "default": true },
-        "stripDocumentation": { "type": "boolean", "default": true }
+        "stripDocumentation": { "type": "boolean", "default": true },
+        "stripAssemblyMetadata": {
+          "type": "boolean",
+          "default": false,
+          "description": "Strip assembly-level informational metadata attributes such as AssemblyCompanyAttribute and AssemblyProductAttribute."
+        }
       }
     },
     "resourceEncryption": {
@@ -173,7 +188,12 @@
         "integerThreshold": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 2 },
         "longThreshold": { "type": "integer", "minimum": 0, "maximum": 1000, "default": 2 },
         "skipCommonFloats": { "type": "boolean", "default": true },
-        "skipCommonDoubles": { "type": "boolean", "default": true }
+        "skipCommonDoubles": { "type": "boolean", "default": true },
+        "enableMbaExpressions": {
+          "type": "boolean",
+          "default": false,
+          "description": "Rewrite eligible 32-bit integer arithmetic operations and selected constants using verifiable Mixed Boolean-Arithmetic (MBA) expressions."
+        }
       }
     },
     "assemblyMerge": {
@@ -274,7 +294,7 @@
     },
     "virtualization": {
       "type": "object",
-      "description": "Replace eligible instance and static methods with a bytecode interpreter (objects, non-generic calls, fields, newobj, ldstr; i4/i8/r4/r8). Skips EH, generic methods/types/calls, byref, custom structs/Nullable<T>, switch, constructors, typeof (ldtoken), interpolators that allocate DefaultInterpolatedStringHandler, and using / enumerator-struct foreach (array foreach can be encoded). Per-build opcode permutation and XOR. Gated off NativeAOT / IL2CPP / Blazor WASM; off in every preset. Deterrent, not confidentiality.",
+      "description": "Replace eligible instance and static methods with a bytecode interpreter (objects, non-generic calls, fields, newobj, ldstr; i4/i8/r4/r8). Skips EH, generic methods/types/calls, byref, custom structs/Nullable<T>, switch, constructors, typeof (ldtoken), interpolators that allocate DefaultInterpolatedStringHandler, and using / enumerator-struct foreach (array foreach can be encoded). Per-build opcode permutation and XOR. Uses reflection-free static IL dispatch on NativeAOT / IL2CPP / Blazor WASM (restricting targets to statically dispatchable members); off in every preset. Deterrent, not confidentiality.",
       "additionalProperties": false,
       "properties": {
         "$comment": { "type": "string" },
@@ -319,7 +339,7 @@
     },
     "runtimeProfile": {
       "type": "string",
-      "description": "Target runtime. NativeAot, UnityIl2Cpp, and BlazorWasm disable methodEncryption, antiDump, antiTamper, dependencyEmbedding, packing, and virtualization. Anti-debug stays on but omits kernel32 P/Invoke.",
+      "description": "Target runtime. NativeAot, UnityIl2Cpp, and BlazorWasm disable methodEncryption, antiDump, antiTamper, dependencyEmbedding, and packing. Virtualization uses reflection-free static IL dispatch on those profiles, and anti-debug stays on without kernel32 P/Invoke.",
       "enum": [
         "Default",
         "default",

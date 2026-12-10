@@ -24,27 +24,27 @@ internal static class ControlFlowFlattener
         OpCode? CondBranchOpCode = null,
         Instruction? TerminalInstruction = null);
 
-    public static bool Flatten(MethodDef method, Random random)
+    public static bool Flatten(MethodDef method, Random random, int startIndex = 0)
     {
         var body = method.Body;
-        if (body == null || body.HasExceptionHandlers)
+        if (body == null || (startIndex == 0 && body.HasExceptionHandlers))
             return false;
 
         var instructions = body.Instructions;
-        if (instructions.Count < 8)
+        if (startIndex < 0 || startIndex >= instructions.Count || instructions.Count - startIndex < 8)
             return false;
 
-        foreach (var instr in instructions)
+        for (var i = startIndex; i < instructions.Count; i++)
         {
-            if (instr.OpCode.Code is Code.Jmp or Code.Leave or Code.Leave_S)
+            if (instructions[i].OpCode.Code is Code.Jmp or Code.Leave or Code.Leave_S or Code.Endfilter or Code.Endfinally)
                 return false;
         }
 
         var depthBefore = ComputeDepthBefore(method);
-        if (depthBefore == null)
+        if (depthBefore == null || depthBefore[startIndex] != 0)
             return false;
 
-        var leaders = CollectLeaders(instructions);
+        var leaders = CollectLeaders(instructions, startIndex);
         var leaderList = leaders.ToList();
         if (leaderList.Count < 2)
             return false;
@@ -144,7 +144,102 @@ internal static class ControlFlowFlattener
             }
         }
 
-        return FlattenPreparedBlocks(method, blockBodies, exits, random);
+        return FlattenPreparedBlocks(method, blockBodies, exits, random, startIndex);
+    }
+
+    internal static bool TryGetLeadingEhPreambleEnd(MethodDef method, out int startIndex)
+    {
+        startIndex = 0;
+        var body = method.Body;
+        if (body == null)
+            return false;
+        if (!body.HasExceptionHandlers)
+            return true;
+
+        var instructions = body.Instructions;
+        if (instructions.Count == 0)
+            return false;
+
+        var indexOf = new Dictionary<Instruction, int>(instructions.Count);
+        for (var i = 0; i < instructions.Count; i++)
+            indexOf[instructions[i]] = i;
+
+        var maxEhEnd = 0;
+        foreach (var eh in body.ExceptionHandlers)
+        {
+            if (eh.TryStart == null || eh.TryEnd == null || eh.HandlerStart == null || eh.HandlerEnd == null)
+                return false;
+            if (!indexOf.TryGetValue(eh.TryStart, out var tryStart) ||
+                !indexOf.TryGetValue(eh.TryEnd, out var tryEnd) ||
+                !indexOf.TryGetValue(eh.HandlerStart, out var handlerStart) ||
+                !indexOf.TryGetValue(eh.HandlerEnd, out var handlerEnd))
+            {
+                return false;
+            }
+
+            if (eh.FilterStart != null)
+            {
+                if (!indexOf.TryGetValue(eh.FilterStart, out var filterIdx))
+                    return false;
+                maxEhEnd = Math.Max(maxEhEnd, filterIdx);
+            }
+
+            maxEhEnd = Math.Max(maxEhEnd, Math.Max(Math.Max(tryStart, tryEnd), Math.Max(handlerStart, handlerEnd)));
+        }
+
+        if (maxEhEnd <= 0 || maxEhEnd >= instructions.Count)
+            return false;
+
+        if (ObfuscatorHelpers.IsPrefix(instructions[maxEhEnd - 1]))
+            return false;
+
+        // Preamble instructions may target within [0..maxEhEnd] (such as Leave to originalStart at maxEhEnd),
+        // never past maxEhEnd.
+        for (var i = 0; i < maxEhEnd; i++)
+        {
+            var instr = instructions[i];
+            if (instr.Operand is Instruction target)
+            {
+                if (!indexOf.TryGetValue(target, out var targetIdx) || targetIdx > maxEhEnd)
+                    return false;
+            }
+            else if (instr.Operand is IList<Instruction> targets)
+            {
+                foreach (var t in targets)
+                {
+                    if (t == null || !indexOf.TryGetValue(t, out var targetIdx) || targetIdx > maxEhEnd)
+                        return false;
+                }
+            }
+        }
+
+        // Suffix [maxEhEnd..Count) must stay strictly outside the preamble and free of EH opcodes.
+        for (var i = maxEhEnd; i < instructions.Count; i++)
+        {
+            var instr = instructions[i];
+            if (instr.OpCode.Code is Code.Jmp or Code.Leave or Code.Leave_S or Code.Endfilter or Code.Endfinally)
+                return false;
+            if (instr.Operand is Instruction target)
+            {
+                if (!indexOf.TryGetValue(target, out var targetIdx) || targetIdx < maxEhEnd)
+                    return false;
+            }
+            else if (instr.Operand is IList<Instruction> targets)
+            {
+                foreach (var t in targets)
+                {
+                    if (t == null || !indexOf.TryGetValue(t, out var targetIdx) || targetIdx < maxEhEnd)
+                        return false;
+                }
+            }
+        }
+
+        var depthBefore = ComputeDepthBefore(method);
+        if (depthBefore == null || depthBefore[maxEhEnd] != 0)
+            return false;
+
+        startIndex = maxEhEnd;
+        return true;
     }
 
     /// <summary>
@@ -155,7 +250,8 @@ internal static class ControlFlowFlattener
         MethodDef method,
         IReadOnlyList<List<Instruction>> blockBodies,
         IReadOnlyList<BlockExit> exits,
-        Random random)
+        Random random,
+        int startIndex = 0)
     {
         var body = method.Body;
         if (body == null || blockBodies.Count < 2 || blockBodies.Count != exits.Count)
@@ -255,9 +351,56 @@ internal static class ControlFlowFlattener
         body.InitLocals = true;
 
         var instructions = body.Instructions;
-        instructions.Clear();
-        foreach (var instr in rebuilt)
-            instructions.Add(instr);
+        if (startIndex > 0)
+        {
+            var prefix = new List<Instruction>(startIndex);
+            for (var i = 0; i < startIndex; i++)
+                prefix.Add(instructions[i]);
+
+            var oldAnchor = instructions[startIndex];
+            var newEntry = rebuilt[0];
+            foreach (var instr in prefix)
+            {
+                if (ReferenceEquals(instr.Operand, oldAnchor))
+                {
+                    instr.Operand = newEntry;
+                }
+                else if (instr.Operand is IList<Instruction> targets)
+                {
+                    for (var k = 0; k < targets.Count; k++)
+                    {
+                        if (ReferenceEquals(targets[k], oldAnchor))
+                            targets[k] = newEntry;
+                    }
+                }
+            }
+
+            foreach (var eh in body.ExceptionHandlers)
+            {
+                if (ReferenceEquals(eh.TryStart, oldAnchor))
+                    eh.TryStart = newEntry;
+                if (ReferenceEquals(eh.TryEnd, oldAnchor))
+                    eh.TryEnd = newEntry;
+                if (ReferenceEquals(eh.FilterStart, oldAnchor))
+                    eh.FilterStart = newEntry;
+                if (ReferenceEquals(eh.HandlerStart, oldAnchor))
+                    eh.HandlerStart = newEntry;
+                if (ReferenceEquals(eh.HandlerEnd, oldAnchor))
+                    eh.HandlerEnd = newEntry;
+            }
+
+            instructions.Clear();
+            foreach (var instr in prefix)
+                instructions.Add(instr);
+            foreach (var instr in rebuilt)
+                instructions.Add(instr);
+        }
+        else
+        {
+            instructions.Clear();
+            foreach (var instr in rebuilt)
+                instructions.Add(instr);
+        }
 
         if (body.MaxStack == 0)
         {
@@ -339,10 +482,10 @@ internal static class ControlFlowFlattener
         _ => opCode
     };
 
-    internal static SortedSet<int> CollectLeaders(IList<Instruction> instructions)
+    internal static SortedSet<int> CollectLeaders(IList<Instruction> instructions, int startIndex = 0)
     {
-        var leaders = new SortedSet<int> { 0 };
-        for (var i = 0; i < instructions.Count; i++)
+        var leaders = new SortedSet<int> { startIndex };
+        for (var i = startIndex; i < instructions.Count; i++)
         {
             var instr = instructions[i];
             var flow = instr.OpCode.FlowControl;
@@ -353,7 +496,7 @@ internal static class ControlFlowFlattener
                     case Instruction target:
                     {
                         var targetIndex = instructions.IndexOf(target);
-                        if (targetIndex >= 0)
+                        if (targetIndex >= startIndex)
                             leaders.Add(targetIndex);
                         break;
                     }
@@ -363,7 +506,7 @@ internal static class ControlFlowFlattener
                             if (target == null)
                                 continue;
                             var targetIndex = instructions.IndexOf(target);
-                            if (targetIndex >= 0)
+                            if (targetIndex >= startIndex)
                                 leaders.Add(targetIndex);
                         }
                         break;

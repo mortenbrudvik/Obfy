@@ -101,8 +101,9 @@ public class ObfySettings
     /// <summary>
     /// Target runtime. NativeAOT, Unity IL2CPP, and Blazor WASM disable method IL encryption
     /// (<c>methodEncryption</c>), anti-dump (<c>antiDump</c>), anti-tamper (<c>antiTamper</c>),
-    /// dependency embedding (<c>dependencyEmbedding</c>), native packing (<c>packing</c>), and
-    /// virtualization (<c>virtualization</c>). Anti-debug stays on but omits kernel32 P/Invoke.
+    /// dependency embedding (<c>dependencyEmbedding</c>), and native packing (<c>packing</c>).
+    /// Virtualization (<c>virtualization</c>) uses reflection-free static IL dispatch on those profiles,
+    /// and anti-debug stays on without kernel32 P/Invoke.
     /// The pipeline emits report warnings when it turns features off.
     /// </summary>
     public RuntimeProfile RuntimeProfile { get; set; } = RuntimeProfile.Default;
@@ -167,11 +168,11 @@ public class ObfySettings
         switch (Level)
         {
             // Each non-Custom branch assigns enabled bits, intensity, CF mode → Switch, XOR
-            // constants, metadata/debug, virtualization/packing/incremental off, and clears
-            // ProxyExternalCalls when ReferenceProxy is turned off. Other nested settings
-            // (string/resource algorithms, naming mode, PreservePublicApi, PreserveXaml, junk
-            // counts, include/exclude patterns, RuntimeProfile, Signing, Watermark,
-            // DependencyEmbedding, AddDecoyAttributes) keep their prior or default values.
+            // constants, metadata/debug, virtualization/packing/incremental off, Wave 3 opt-in
+            // flags off, and clears ProxyExternalCalls when ReferenceProxy is turned off. Other
+            // nested settings (string/resource algorithms, naming mode, PreservePublicApi,
+            // PreserveXaml, junk counts, include/exclude patterns, RuntimeProfile, Signing,
+            // Watermark, DependencyEmbedding, AddDecoyAttributes) keep their prior or default values.
             case ObfuscationLevel.Minimal:
                 ApplySharedPresetFlags(
                     stringEncryption: false,
@@ -241,10 +242,12 @@ public class ObfySettings
         bool constantEncryption)
     {
         StringEncryption.Enabled = stringEncryption;
+        StringEncryption.InlineStrings = false;
         ControlFlow.Enabled = controlFlow;
         ControlFlow.Mode = ControlFlowMode.Switch;
         ControlFlow.Intensity = intensity;
         SymbolRenaming.Enabled = true;
+        SymbolRenaming.OverloadInduction = false;
         Protection.AntiDebug = antiDebug;
         Protection.AntiTamper.Enabled = antiTamper;
         Protection.AntiDecompiler.Enabled = antiDecompiler;
@@ -254,9 +257,11 @@ public class ObfySettings
         Protection.MethodEncryption = methodEncryption;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
+        Metadata.StripAssemblyMetadata = false;
         ResourceEncryption.Enabled = resourceEncryption;
         ConstantEncryption.Enabled = constantEncryption;
         ConstantEncryption.Algorithm = EncryptionAlgorithm.Xor;
+        ConstantEncryption.EnableMbaExpressions = false;
         Virtualization.Enabled = false;
         Packing.Enabled = false;
         Incremental.Enabled = false;
@@ -398,13 +403,20 @@ public class StringEncryptionSettings
     [Range(1, 100)]
     public int MinStringLength { get; set; } = 3;
 
+    /// <summary>
+    /// Whether to decode strings via distributed per-string inline <c>char[]</c> decoder helpers
+    /// instead of a central cipher table or <c>Aes</c>. Compatible with all runtime profiles.
+    /// </summary>
+    public bool InlineStrings { get; set; } = false;
+
     public StringEncryptionSettings Clone() => new()
     {
         Enabled = Enabled,
         Algorithm = Algorithm,
         EncryptConstantStrings = EncryptConstantStrings,
         EncryptResourceStrings = EncryptResourceStrings,
-        MinStringLength = MinStringLength
+        MinStringLength = MinStringLength,
+        InlineStrings = InlineStrings
     };
 }
 
@@ -543,6 +555,12 @@ public class SymbolRenamingSettings
     /// </summary>
     public bool PreserveXaml { get; set; } = false;
 
+    /// <summary>
+    /// Whether to reuse obfuscated method names across methods with distinct parameter signatures
+    /// (overload induction) within the same declaring type.
+    /// </summary>
+    public bool OverloadInduction { get; set; } = false;
+
     public SymbolRenamingSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -555,7 +573,8 @@ public class SymbolRenamingSettings
         RenameEvents = RenameEvents,
         RenameNamespaces = RenameNamespaces,
         PreservePublicApi = PreservePublicApi,
-        PreserveXaml = PreserveXaml
+        PreserveXaml = PreserveXaml,
+        OverloadInduction = OverloadInduction
     };
 }
 
@@ -748,11 +767,18 @@ public class MetadataSettings
     /// </summary>
     public bool StripDocumentation { get; set; } = true;
 
+    /// <summary>
+    /// Whether to strip assembly-level informational metadata attributes (company, product,
+    /// configuration, informational version, description, copyright, trademark, metadata).
+    /// </summary>
+    public bool StripAssemblyMetadata { get; set; } = false;
+
     public MetadataSettings Clone() => new()
     {
         RemoveDebugInfo = RemoveDebugInfo,
         RemoveAttributes = RemoveAttributes,
-        StripDocumentation = StripDocumentation
+        StripDocumentation = StripDocumentation,
+        StripAssemblyMetadata = StripAssemblyMetadata
     };
 }
 
@@ -827,9 +853,9 @@ public class InclusionRules
 /// <summary>
 /// Runtime the obfuscated assembly will run on. NativeAOT, Unity IL2CPP, and Blazor WASM
 /// disable method encryption (<c>methodEncryption</c>), anti-dump (<c>antiDump</c>),
-/// anti-tamper (<c>antiTamper</c>), dependency embedding (<c>dependencyEmbedding</c>),
-/// native packing (<c>packing</c>), and virtualization (<c>virtualization</c>); anti-debug
-/// stays on without kernel32 P/Invoke.
+/// anti-tamper (<c>antiTamper</c>), dependency embedding (<c>dependencyEmbedding</c>), and
+/// native packing (<c>packing</c>); virtualization (<c>virtualization</c>) uses reflection-free
+/// static IL dispatch, and anti-debug stays on without kernel32 P/Invoke.
 /// </summary>
 public enum RuntimeProfile
 {
@@ -935,7 +961,8 @@ public class IncrementalSettings
 /// <summary>
 /// Selective IL virtualization of eligible instance and static methods
 /// (no EH, generic methods/types/calls, byref, custom structs, Nullable{T},
-/// or constructors). Gated off NativeAOT / Unity IL2CPP / Blazor WASM.
+/// or constructors). Uses reflection-free static IL dispatch on Default,
+/// NativeAOT, Unity IL2CPP, and Blazor WASM.
 /// Per-build opcode permutation and XOR. Off in every preset.
 /// Deterrent, not confidentiality.
 /// </summary>
@@ -1088,6 +1115,12 @@ public class ConstantEncryptionSettings
     /// </summary>
     public bool SkipCommonDoubles { get; set; } = true;
 
+    /// <summary>
+    /// Whether to rewrite eligible 32-bit integer arithmetic operations and selected constants
+    /// using verifiable Mixed Boolean-Arithmetic (MBA) expressions.
+    /// </summary>
+    public bool EnableMbaExpressions { get; set; } = false;
+
     public ConstantEncryptionSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -1099,7 +1132,8 @@ public class ConstantEncryptionSettings
         IntegerThreshold = IntegerThreshold,
         LongThreshold = LongThreshold,
         SkipCommonFloats = SkipCommonFloats,
-        SkipCommonDoubles = SkipCommonDoubles
+        SkipCommonDoubles = SkipCommonDoubles,
+        EnableMbaExpressions = EnableMbaExpressions
     };
 }
 

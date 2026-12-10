@@ -136,14 +136,15 @@ describe("ProtectionPage", () => {
     bridge.push("settings.changed", protectionSnapshot({ level: "Aggressive", revision: 3, runtimeProfile: "NativeAot" }));
 
     await waitFor(() => expect(rowSwitch("Method body encryption").disabled).toBe(true));
-    for (const name of ["Method body encryption", "Memory image guard", "Virtualization", "Embed dependencies"]) {
+    for (const name of ["Method body encryption", "Memory image guard", "Integrity check", "Embed dependencies"]) {
       const row = rowSwitch(name).closest("li") as HTMLElement;
       expect(rowSwitch(name).disabled).toBe(true);
       expect(rowSwitch(name).checked).toBe(false);
       expect(within(row).getByText("Not available for NativeAOT")).toBeTruthy();
     }
-    // A technique the profile does not rule out stays usable.
+    // Techniques the profile supports stay usable (including reflection-free Virtualization).
     expect(rowSwitch("Control flow").disabled).toBe(false);
+    expect(rowSwitch("Virtualization").disabled).toBe(false);
 
     fireEvent.click(within(techniqueList()).getByRole("button", { name: /Method body encryption/ }));
     expect(screen.getByText(/It is switched off for you/)).toBeTruthy();

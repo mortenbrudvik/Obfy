@@ -33,7 +33,7 @@ public sealed class ProtectionSession
         new("antiDecompiler"),
         new("watermark"),
         new("antiTamper", GatedByProfile: true),
-        new("virtualization", GatedByProfile: true),
+        new("virtualization", GatedByProfile: false),
         new("methodEncryption", GatedByProfile: true),
         new("controlFlow"),
         new("referenceProxy"),

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using Obfy.Core.Virtualization;
@@ -38,7 +39,40 @@ public static class Vm
     static int[] _argumentCounts = Array.Empty<int>();
     static int[] _argumentOffsets = Array.Empty<int>();
 
+    // Compact static-dispatch metadata populated by VmImporter via InitStatic.
+    // Avoids all reflection/Type lookups during CreateFrame, DoRet, Call, NewObj, LdFld, StFld, Box, UnboxAny, Newarr, Isinst, Castclass.
+    static byte[] _returnKinds = Array.Empty<byte>();
+    static byte[] _argumentKinds = Array.Empty<byte>();
+    static byte[] _methodRetKinds = Array.Empty<byte>();
+    static byte[] _methodFlags = Array.Empty<byte>();
+    static int[] _methodArgCounts = Array.Empty<int>();
+    static int[] _methodArgOffsets = Array.Empty<int>();
+    static byte[] _methodArgKinds = Array.Empty<byte>();
+    static byte[] _fieldKinds = Array.Empty<byte>();
+    static byte[] _typeKinds = Array.Empty<byte>();
+    static bool _hasStaticMetadata;
+    static bool _staticDispatchOnly;
+
     enum VmType : byte { I4, I8, R4, R8, O }
+
+    internal enum VmKind : byte
+    {
+        Void = 0,
+        Bool = 1,
+        Char = 2,
+        I1 = 3,
+        U1 = 4,
+        I2 = 5,
+        U2 = 6,
+        I4 = 7,
+        U4 = 8,
+        I8 = 9,
+        U8 = 10,
+        R4 = 11,
+        R8 = 12,
+        Ref = 13,
+        Unknown = 0xFF
+    }
 
     struct VmValue
     {
@@ -194,8 +228,10 @@ public static class Vm
                     NewObj(ref f);
                     break;
                 case (byte)VmOp.Call:
+                    Call(ref f, isVirt: false);
+                    break;
                 case (byte)VmOp.Callvirt:
-                    Call(ref f);
+                    Call(ref f, isVirt: true);
                     break;
                 case (byte)VmOp.CallVm:
                     CallVm(ref frames, ref depth);
@@ -341,6 +377,60 @@ public static class Vm
 
         _argumentTypes = new Type?[total];
         _argumentOffsets = offsets;
+        _returnKinds = Array.Empty<byte>();
+        _argumentKinds = Array.Empty<byte>();
+        _methodRetKinds = Array.Empty<byte>();
+        _methodFlags = Array.Empty<byte>();
+        _methodArgCounts = Array.Empty<int>();
+        _methodArgOffsets = Array.Empty<int>();
+        _methodArgKinds = Array.Empty<byte>();
+        _fieldKinds = Array.Empty<byte>();
+        _typeKinds = Array.Empty<byte>();
+        _hasStaticMetadata = false;
+        _staticDispatchOnly = false;
+    }
+
+    internal static void InitStatic(
+        byte[] returnKinds,
+        byte[] argumentKinds,
+        byte[] methodRetKinds,
+        byte[] methodFlags,
+        int[] methodArgCounts,
+        byte[] methodArgKinds,
+        byte[] fieldKinds,
+        byte[] typeKinds,
+        bool staticDispatchOnly)
+    {
+        if (returnKinds == null) throw new ArgumentNullException(nameof(returnKinds));
+        if (argumentKinds == null) throw new ArgumentNullException(nameof(argumentKinds));
+        if (methodRetKinds == null) throw new ArgumentNullException(nameof(methodRetKinds));
+        if (methodFlags == null) throw new ArgumentNullException(nameof(methodFlags));
+        if (methodArgCounts == null) throw new ArgumentNullException(nameof(methodArgCounts));
+        if (methodArgKinds == null) throw new ArgumentNullException(nameof(methodArgKinds));
+        if (fieldKinds == null) throw new ArgumentNullException(nameof(fieldKinds));
+        if (typeKinds == null) throw new ArgumentNullException(nameof(typeKinds));
+
+        var offsets = new int[methodArgCounts.Length];
+        var total = 0;
+        for (var i = 0; i < methodArgCounts.Length; i++)
+        {
+            if (methodArgCounts[i] < 0)
+                throw new ArgumentException("methodArgCounts cannot be negative.", nameof(methodArgCounts));
+            offsets[i] = total;
+            total += methodArgCounts[i];
+        }
+
+        _returnKinds = returnKinds;
+        _argumentKinds = argumentKinds;
+        _methodRetKinds = methodRetKinds;
+        _methodFlags = methodFlags;
+        _methodArgCounts = methodArgCounts;
+        _methodArgOffsets = offsets;
+        _methodArgKinds = methodArgKinds;
+        _fieldKinds = fieldKinds;
+        _typeKinds = typeKinds;
+        _staticDispatchOnly = staticDispatchOnly;
+        _hasStaticMetadata = true;
     }
 
     static VmValue[] AllocateLocals(int id)
@@ -364,9 +454,10 @@ public static class Vm
         var offset = id < _argumentOffsets.Length ? _argumentOffsets[id] : 0;
         for (var i = 0; i < args.Length; i++)
         {
-            vmArgs[i] = i < count
-                ? FromClr(args[i], ArgumentTypeAt(offset + i))
-                : UnboxArg(args[i]);
+            if (_hasStaticMetadata && i < count && (uint)(offset + i) < (uint)_argumentKinds.Length && _argumentKinds[offset + i] != (byte)VmKind.Unknown)
+                vmArgs[i] = FromClrKind(args[i], _argumentKinds[offset + i]);
+            else
+                vmArgs[i] = CreateFrameFallback(i, count, offset, args[i]);
         }
         return new Frame
         {
@@ -377,6 +468,101 @@ public static class Vm
             Stack = AllocateStack(id),
             Sp = 0
         };
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static VmValue CreateFrameFallback(int index, int count, int offset, object arg) =>
+        index < count
+            ? FromClr(arg, ArgumentTypeAt(offset + index))
+            : UnboxArg(arg);
+
+    static VmValue FromClrKind(object? value, byte kind)
+    {
+        if (value == null)
+            return O(null!);
+
+        switch ((VmKind)kind)
+        {
+            case VmKind.Bool:
+                return I4((bool)value ? 1 : 0);
+            case VmKind.Char:
+                return I4((char)value);
+            case VmKind.I1:
+                return I4((sbyte)value);
+            case VmKind.U1:
+                return I4((byte)value);
+            case VmKind.I2:
+                return I4((short)value);
+            case VmKind.U2:
+                return I4((ushort)value);
+            case VmKind.I4:
+                return I4((int)value);
+            case VmKind.U4:
+                return I4(unchecked((int)(uint)value));
+            case VmKind.I8:
+                return I8((long)value);
+            case VmKind.U8:
+                return I8(unchecked((long)(ulong)value));
+            case VmKind.R4:
+                return R4((float)value);
+            case VmKind.R8:
+                return R8((double)value);
+            default:
+                return O(value);
+        }
+    }
+
+    static object? ToClrByKind(VmValue v, byte kind)
+    {
+        switch ((VmKind)kind)
+        {
+            case VmKind.Bool:
+                return ((int)RequireIntBits(v)) != 0;
+            case VmKind.Char:
+                return (char)(int)RequireIntBits(v);
+            case VmKind.I1:
+                return (sbyte)(int)RequireIntBits(v);
+            case VmKind.U1:
+                return (byte)(int)RequireIntBits(v);
+            case VmKind.I2:
+                return (short)(int)RequireIntBits(v);
+            case VmKind.U2:
+                return (ushort)(int)RequireIntBits(v);
+            case VmKind.I4:
+                return (int)RequireIntBits(v);
+            case VmKind.U4:
+                return unchecked((uint)(int)RequireIntBits(v));
+            case VmKind.I8:
+                return RequireIntBits(v);
+            case VmKind.U8:
+                return unchecked((ulong)RequireIntBits(v));
+            case VmKind.R4:
+                return ToFloat(v);
+            case VmKind.R8:
+                return ToDouble(v);
+            case VmKind.Ref:
+                if (v.Type != VmType.O)
+                    throw Fault("type mismatch");
+                return v.Ref;
+            default:
+                throw Fault("type mismatch");
+        }
+    }
+
+    static VmValue CoerceFloatSlotKind(VmValue v, byte kind)
+    {
+        if (kind == (byte)VmKind.R8)
+            return CoerceFloatSlot(v, VmType.R8);
+        if (kind == (byte)VmKind.R4)
+            return CoerceFloatSlot(v, VmType.R4);
+        return v;
+    }
+
+    static object BoxReturnKind(VmValue v, byte kind)
+    {
+        if (kind == (byte)VmKind.Void)
+            return null!;
+        return ToClrByKind(v, kind)!;
     }
 
     static VmValue UnboxArg(object arg)
@@ -440,7 +626,7 @@ public static class Vm
         if (expected.IsEnum)
             value = Convert.ChangeType(value, Enum.GetUnderlyingType(expected));
 
-        return CoerceFloatSlot(UnboxArg(value), expected);
+        return CoerceFloatSlotType(UnboxArg(value), expected);
     }
 
     static VmValue CoerceFloatSlot(VmValue v, VmType slotType)
@@ -452,7 +638,7 @@ public static class Vm
         return v;
     }
 
-    static VmValue CoerceFloatSlot(VmValue v, Type expected)
+    static VmValue CoerceFloatSlotType(VmValue v, Type expected)
     {
         if (expected == typeof(double))
             return CoerceFloatSlot(v, VmType.R8);
@@ -515,6 +701,39 @@ public static class Vm
 
     static object DoRet(ref Frame[] frames, ref int depth, out bool done)
     {
+        if (_hasStaticMetadata)
+        {
+            ref var f = ref frames[depth];
+            var id = f.MethodId;
+            if ((uint)id >= (uint)_returnKinds.Length)
+                throw Fault("invalid method id");
+            var kind = _returnKinds[id];
+            if (kind != (byte)VmKind.Unknown)
+            {
+                var isVoid = kind == (byte)VmKind.Void;
+                VmValue value = default;
+                if (!isVoid)
+                    value = Pop(ref f);
+                depth--;
+                if (depth < 0)
+                {
+                    done = true;
+                    return isVoid ? null! : BoxReturnKind(value, kind);
+                }
+
+                if (!isVoid)
+                    Push(ref frames[depth], CoerceFloatSlotKind(value, kind));
+                done = false;
+                return null!;
+            }
+        }
+
+        return DoRetFallback(ref frames, ref depth, out done);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static object DoRetFallback(ref Frame[] frames, ref int depth, out bool done)
+    {
         ref var f = ref frames[depth];
         var id = f.MethodId;
         if (id < 0 || id >= _returnTypes.Length)
@@ -532,19 +751,155 @@ public static class Vm
         }
 
         if (!isVoid)
-            Push(ref frames[depth], CoerceFloatSlot(value, rt!));
+            Push(ref frames[depth], CoerceFloatSlotType(value, rt!));
         done = false;
         return null!;
     }
 
+    static object?[] PopArgsByKind(ref Frame f, int methodIndex)
+    {
+        var argc = _methodArgCounts[methodIndex];
+        if (argc == 0)
+            return Array.Empty<object?>();
+        var offset = _methodArgOffsets[methodIndex];
+        var args = new object?[argc];
+        for (var i = argc - 1; i >= 0; i--)
+            args[i] = ToClrByKind(Pop(ref f), _methodArgKinds[offset + i]);
+        return args;
+    }
+
     static void NewObj(ref Frame f)
+    {
+        if (_hasStaticMetadata)
+        {
+            var index = ReadU16(ref f);
+            if ((uint)index >= (uint)_methodFlags.Length)
+                throw Fault("invalid method");
+            if ((_methodFlags[index] & 4) != 0)
+            {
+                var args = PopArgsByKind(ref f, index);
+                if (TryNewobjDirect(index, args, out var result))
+                {
+                    Push(ref f, O(result!));
+                    return;
+                }
+
+                Push(ref f, O(NewObjDirectFallback(index, args)));
+                return;
+            }
+
+            NewObjReflectionFallback(index, ref f);
+            return;
+        }
+
+        NewObjReflectionLegacy(ref f);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static object NewObjDirectFallback(int index, object?[] args)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var method = ResolveMethodByIndex(index);
+        return Invoke(method, null!, args!);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void NewObjReflectionFallback(int index, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var method = ResolveMethodByIndex(index);
+        var args = PopArgs(ref f, method.GetParameters());
+        Push(ref f, FromClr(Invoke(method, null!, args), method.DeclaringType!));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void NewObjReflectionLegacy(ref Frame f)
     {
         var method = ReadMethod(ref f);
         var args = PopArgs(ref f, method.GetParameters());
         Push(ref f, FromClr(Invoke(method, null!, args), method.DeclaringType!));
     }
 
-    static void Call(ref Frame f)
+    static void Call(ref Frame f, bool isVirt)
+    {
+        if (_hasStaticMetadata)
+        {
+            var index = ReadU16(ref f);
+            if ((uint)index >= (uint)_methodFlags.Length)
+                throw Fault("invalid method");
+            var flags = _methodFlags[index];
+            if ((flags & 2) != 0)
+            {
+                var args = PopArgsByKind(ref f, index);
+                object? target = null;
+                if ((flags & 1) != 0)
+                {
+                    var tv = Pop(ref f);
+                    if (tv.Type != VmType.O)
+                        throw Fault("type mismatch");
+                    target = tv.Ref;
+                    if (target == null)
+                        throw new NullReferenceException();
+                }
+
+                if (TryInvokeDirect(index, target, args, isVirt, out var result))
+                {
+                    var retKind = _methodRetKinds[index];
+                    if (retKind != (byte)VmKind.Void)
+                        Push(ref f, FromClrKind(result, retKind));
+                    return;
+                }
+
+                CallDirectFallback(index, target, args, ref f);
+                return;
+            }
+
+            CallReflectionFallback(index, ref f);
+            return;
+        }
+
+        CallReflectionLegacy(ref f);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void CallDirectFallback(int index, object? target, object?[] args, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var method = ResolveMethodByIndex(index);
+        var result = Invoke(method, target!, args!);
+        var info = method as MethodInfo;
+        if (info == null || info.ReturnType == typeof(void))
+            return;
+        Push(ref f, FromClr(result!, info.ReturnType));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void CallReflectionFallback(int index, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var method = ResolveMethodByIndex(index);
+        var args = PopArgs(ref f, method.GetParameters());
+        object target = null!;
+        if (!method.IsStatic)
+        {
+            target = ToClr(Pop(ref f), method.DeclaringType!);
+            if (target == null)
+                throw new NullReferenceException();
+        }
+
+        var result = Invoke(method, target, args);
+        var info = method as MethodInfo;
+        if (info == null || info.ReturnType == typeof(void))
+            return;
+        Push(ref f, FromClr(result!, info.ReturnType));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void CallReflectionLegacy(ref Frame f)
     {
         var method = ReadMethod(ref f);
         var args = PopArgs(ref f, method.GetParameters());
@@ -577,7 +932,13 @@ public static class Vm
         {
             var arg = Pop(ref f);
             if (i < count)
-                arg = CoerceFloatSlot(arg, ArgumentTypeAt(offset + i));
+            {
+                arg = _hasStaticMetadata &&
+                      (uint)(offset + i) < (uint)_argumentKinds.Length &&
+                      _argumentKinds[offset + i] != (byte)VmKind.Unknown
+                    ? CoerceFloatSlotKind(arg, _argumentKinds[offset + i])
+                    : CoerceArgTypeFallback(arg, offset + i);
+            }
             args[i] = arg;
         }
 
@@ -603,30 +964,98 @@ public static class Vm
         depth = next;
     }
 
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static VmValue CoerceArgTypeFallback(VmValue v, int argSlotIndex) =>
+        CoerceFloatSlotType(v, ArgumentTypeAt(argSlotIndex));
+
     static void Box(ref Frame f)
     {
-        var type = ReadType(ref f);
+        var index = ReadU16(ref f);
+        if ((uint)index >= (uint)_types.Length)
+            throw Fault("invalid type");
         var v = Pop(ref f);
+        if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
+        {
+            var entry = _typeKinds[index];
+            if ((entry & 0x40) == 0)
+            {
+                if (v.Type != VmType.O)
+                    throw Fault("type mismatch");
+                Push(ref f, O(v.Ref!));
+                return;
+            }
+
+            var kind = (byte)(entry & 0x0F);
+            if (kind == (byte)VmKind.Ref)
+            {
+                if (v.Type != VmType.O)
+                    throw Fault("type mismatch");
+            }
+            else
+            {
+                _ = ToClrByKind(v, kind);
+                v = CoerceFloatSlotKind(v, kind);
+            }
+
+            if (TryBoxDirect(index, v.Bits, v.Ref, out var boxed))
+            {
+                Push(ref f, O(boxed!));
+                return;
+            }
+        }
+
+        BoxReflectionFallback(index, v, ref f);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void BoxReflectionFallback(int index, VmValue v, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var type = ResolveTypeByIndex(index);
         Push(ref f, O(type.IsValueType ? ToClr(v, type) : v.Ref!));
     }
 
     static void UnboxAny(ref Frame f)
     {
-        var type = ReadType(ref f);
+        var index = ReadU16(ref f);
+        if ((uint)index >= (uint)_types.Length)
+            throw Fault("invalid type");
         var v = Pop(ref f);
         if (v.Type != VmType.O)
             throw Fault("type mismatch");
+        if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0)
+        {
+            var entry = _typeKinds[index];
+            if ((entry & 0x40) != 0 && v.Ref == null)
+                throw new NullReferenceException();
+            if (TryUnboxAnyDirect(index, v.Ref, out var bits, out var refVal, out var vmType))
+            {
+                Push(ref f, new VmValue { Type = (VmType)vmType, Bits = bits, Ref = refVal! });
+                return;
+            }
+        }
+
+        UnboxAnyReflectionFallback(index, v.Ref, ref f);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void UnboxAnyReflectionFallback(int index, object? boxed, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var type = ResolveTypeByIndex(index);
         if (type.IsValueType)
         {
-            if (v.Ref == null)
+            if (boxed == null)
                 throw new NullReferenceException();
-            if (!type.IsInstanceOfType(v.Ref) && !SameUnderlyingType(v.Ref.GetType(), type))
+            if (!type.IsInstanceOfType(boxed) && !SameUnderlyingType(boxed.GetType(), type))
                 throw new InvalidCastException();
-            Push(ref f, FromClr(v.Ref, type));
+            Push(ref f, FromClr(boxed, type));
             return;
         }
 
-        Push(ref f, O(CastRef(v.Ref, type, throwOnFail: true)));
+        Push(ref f, O(CastRef(boxed!, type, throwOnFail: true)));
     }
 
     /// <summary>
@@ -646,11 +1075,42 @@ public static class Vm
 
     static void CastObj(ref Frame f, bool throwOnFail)
     {
-        var type = ReadType(ref f);
+        var index = ReadU16(ref f);
+        if ((uint)index >= (uint)_types.Length)
+            throw Fault("invalid type");
         var v = Pop(ref f);
         if (v.Type != VmType.O)
             throw Fault("type mismatch");
-        Push(ref f, O(CastRef(v.Ref, type, throwOnFail)));
+        if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0)
+        {
+            if (throwOnFail)
+            {
+                if (TryCastclassDirect(index, v.Ref, out var casted))
+                {
+                    Push(ref f, O(casted!));
+                    return;
+                }
+            }
+            else
+            {
+                if (TryIsinstDirect(index, v.Ref, out var tested))
+                {
+                    Push(ref f, O(tested!));
+                    return;
+                }
+            }
+        }
+
+        CastObjReflectionFallback(index, v.Ref, throwOnFail, ref f);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void CastObjReflectionFallback(int index, object? obj, bool throwOnFail, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var type = ResolveTypeByIndex(index);
+        Push(ref f, O(CastRef(obj!, type, throwOnFail)));
     }
 
     static object CastRef(object obj, Type type, bool throwOnFail)
@@ -666,10 +1126,27 @@ public static class Vm
 
     static void Newarr(ref Frame f)
     {
-        var type = ReadType(ref f);
+        var index = ReadU16(ref f);
+        if ((uint)index >= (uint)_types.Length)
+            throw Fault("invalid type");
         var len = ToI4(Pop(ref f));
         if (len < 0)
             throw new OverflowException();
+        if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0 && TryNewarrDirect(index, len, out var arr))
+        {
+            Push(ref f, O(arr!));
+            return;
+        }
+
+        NewarrReflectionFallback(index, len, ref f);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void NewarrReflectionFallback(int index, int len, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var type = ResolveTypeByIndex(index);
         Push(ref f, O(Array.CreateInstance(type, len)));
     }
 
@@ -682,6 +1159,30 @@ public static class Vm
     {
         var index = ToI4(Pop(ref f));
         var arr = RequireArray(Pop(ref f));
+        if (arr is int[] i4a) { Push(ref f, I4(i4a[index])); return; }
+        if (arr is uint[] u4a) { Push(ref f, I4(unchecked((int)u4a[index]))); return; }
+        if (arr is long[] i8a) { Push(ref f, I8(i8a[index])); return; }
+        if (arr is ulong[] u8a) { Push(ref f, I8(unchecked((long)u8a[index]))); return; }
+        if (arr is float[] r4a) { Push(ref f, R4(r4a[index])); return; }
+        if (arr is double[] r8a) { Push(ref f, R8(r8a[index])); return; }
+        if (arr is object[] oa) { Push(ref f, O(oa[index])); return; }
+        if (arr is bool[] ba) { Push(ref f, I4(ba[index] ? 1 : 0)); return; }
+        if (arr is char[] ca) { Push(ref f, I4(ca[index])); return; }
+        // Exact runtime type checks prevent CLR array covariance (byte[] is sbyte[], ushort[] is short[])
+        // from sign-extending unsigned elements; Array.Empty<T>().GetType() avoids Type.GetTypeFromHandle in AOT.
+        var t = arr.GetType();
+        if (t == Array.Empty<byte>().GetType()) { var bya = (byte[])arr; Push(ref f, I4(bya[index])); return; }
+        if (t == Array.Empty<sbyte>().GetType()) { var sba = (sbyte[])arr; Push(ref f, I4(sba[index])); return; }
+        if (t == Array.Empty<ushort>().GetType()) { var usa = (ushort[])arr; Push(ref f, I4(usa[index])); return; }
+        if (t == Array.Empty<short>().GetType()) { var sa = (short[])arr; Push(ref f, I4(sa[index])); return; }
+        LdelemReflectionFallback(ref f, arr, index);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void LdelemReflectionFallback(ref Frame f, Array arr, int index)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
         var elemType = arr.GetType().GetElementType();
         Push(ref f, FromClr(arr.GetValue(index), elemType));
     }
@@ -691,6 +1192,27 @@ public static class Vm
         var value = Pop(ref f);
         var index = ToI4(Pop(ref f));
         var arr = RequireArray(Pop(ref f));
+        if (arr is int[] i4a) { i4a[index] = (int)RequireIntBits(value); return; }
+        if (arr is uint[] u4a) { u4a[index] = unchecked((uint)(int)RequireIntBits(value)); return; }
+        if (arr is long[] i8a) { i8a[index] = RequireIntBits(value); return; }
+        if (arr is ulong[] u8a) { u8a[index] = unchecked((ulong)RequireIntBits(value)); return; }
+        if (arr is float[] r4a) { r4a[index] = ToFloat(value); return; }
+        if (arr is double[] r8a) { r8a[index] = ToDouble(value); return; }
+        if (arr is object[] oa) { if (value.Type != VmType.O) throw Fault("type mismatch"); oa[index] = value.Ref; return; }
+        if (arr is bool[] ba) { ba[index] = ((int)RequireIntBits(value)) != 0; return; }
+        if (arr is char[] ca) { ca[index] = (char)(int)RequireIntBits(value); return; }
+        if (arr is sbyte[] sba) { sba[index] = (sbyte)(int)RequireIntBits(value); return; }
+        if (arr is byte[] bya) { bya[index] = (byte)(int)RequireIntBits(value); return; }
+        if (arr is short[] sa) { sa[index] = (short)(int)RequireIntBits(value); return; }
+        if (arr is ushort[] usa) { usa[index] = (ushort)(int)RequireIntBits(value); return; }
+        StelemReflectionFallback(arr, index, value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void StelemReflectionFallback(Array arr, int index, VmValue value)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
         var elemType = arr.GetType().GetElementType();
         if (elemType == null)
             throw Fault("type mismatch");
@@ -730,6 +1252,71 @@ public static class Vm
 
     static void LdFld(ref Frame f, bool isStatic)
     {
+        if (_hasStaticMetadata)
+        {
+            var index = ReadU16(ref f);
+            if ((uint)index >= (uint)_fieldKinds.Length)
+                throw Fault("invalid field");
+            var kindEntry = _fieldKinds[index];
+            if ((kindEntry & 0x80) != 0)
+            {
+                object? receiver = null;
+                if (!isStatic)
+                {
+                    var rv = Pop(ref f);
+                    if (rv.Type != VmType.O)
+                        throw Fault("type mismatch");
+                    receiver = rv.Ref;
+                    if (receiver == null)
+                        throw new NullReferenceException();
+                }
+
+                if (TryReadFieldDirect(index, receiver, out var result))
+                {
+                    Push(ref f, FromClrKind(result, (byte)(kindEntry & 0x0F)));
+                    return;
+                }
+
+                LdFldDirectFallback(index, receiver, ref f);
+                return;
+            }
+
+            LdFldReflectionFallback(index, isStatic, ref f);
+            return;
+        }
+
+        LdFldReflectionLegacy(ref f, isStatic);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void LdFldDirectFallback(int index, object? receiver, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var field = ResolveFieldByIndex(index);
+        Push(ref f, FromClr(field.GetValue(receiver), field.FieldType));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void LdFldReflectionFallback(int index, bool isStatic, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var field = ResolveFieldByIndex(index);
+        object receiver = null!;
+        if (!isStatic)
+        {
+            receiver = ToClr(Pop(ref f), field.DeclaringType!);
+            if (receiver == null)
+                throw new NullReferenceException();
+        }
+
+        Push(ref f, FromClr(field.GetValue(receiver), field.FieldType));
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void LdFldReflectionLegacy(ref Frame f, bool isStatic)
+    {
         var field = ReadField(ref f);
         object receiver = null!;
         if (!isStatic)
@@ -743,6 +1330,70 @@ public static class Vm
     }
 
     static void StFld(ref Frame f, bool isStatic)
+    {
+        if (_hasStaticMetadata)
+        {
+            var index = ReadU16(ref f);
+            if ((uint)index >= (uint)_fieldKinds.Length)
+                throw Fault("invalid field");
+            var kindEntry = _fieldKinds[index];
+            if ((kindEntry & 0x80) != 0)
+            {
+                var val = ToClrByKind(Pop(ref f), (byte)(kindEntry & 0x0F));
+                object? receiver = null;
+                if (!isStatic)
+                {
+                    var rv = Pop(ref f);
+                    if (rv.Type != VmType.O)
+                        throw Fault("type mismatch");
+                    receiver = rv.Ref;
+                    if (receiver == null)
+                        throw new NullReferenceException();
+                }
+
+                if (TryWriteFieldDirect(index, receiver, val))
+                    return;
+
+                StFldDirectFallback(index, receiver, val);
+                return;
+            }
+
+            StFldReflectionFallback(index, isStatic, ref f);
+            return;
+        }
+
+        StFldReflectionLegacy(ref f, isStatic);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void StFldDirectFallback(int index, object? receiver, object? val)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var field = ResolveFieldByIndex(index);
+        field.SetValue(receiver, val);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void StFldReflectionFallback(int index, bool isStatic, ref Frame f)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var field = ResolveFieldByIndex(index);
+        var value = ToClr(Pop(ref f), field.FieldType);
+        object receiver = null!;
+        if (!isStatic)
+        {
+            receiver = ToClr(Pop(ref f), field.DeclaringType!);
+            if (receiver == null)
+                throw new NullReferenceException();
+        }
+
+        field.SetValue(receiver, value);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void StFldReflectionLegacy(ref Frame f, bool isStatic)
     {
         var field = ReadField(ref f);
         var value = ToClr(Pop(ref f), field.FieldType);
@@ -765,9 +1416,8 @@ public static class Vm
         return args;
     }
 
-    static MethodBase ReadMethod(ref Frame f)
+    static MethodBase ResolveMethodByIndex(int index)
     {
-        var index = ReadU16(ref f);
         if ((uint)index >= (uint)_methods.Length)
             throw Fault("invalid method");
         var method = _methods[index];
@@ -782,9 +1432,8 @@ public static class Vm
         return method;
     }
 
-    static FieldInfo ReadField(ref Frame f)
+    static FieldInfo ResolveFieldByIndex(int index)
     {
-        var index = ReadU16(ref f);
         if ((uint)index >= (uint)_fields.Length)
             throw Fault("invalid field");
         var field = _fields[index];
@@ -799,9 +1448,8 @@ public static class Vm
         return field;
     }
 
-    static Type ReadType(ref Frame f)
+    static Type ResolveTypeByIndex(int index)
     {
-        var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
             throw Fault("invalid type");
         var type = _types[index];
@@ -815,6 +1463,10 @@ public static class Vm
 
         return type;
     }
+
+    static MethodBase ReadMethod(ref Frame f) => ResolveMethodByIndex(ReadU16(ref f));
+    static FieldInfo ReadField(ref Frame f) => ResolveFieldByIndex(ReadU16(ref f));
+    static Type ReadType(ref Frame f) => ResolveTypeByIndex(ReadU16(ref f));
 
     static Type ReturnTypeAt(int id)
     {
@@ -845,15 +1497,77 @@ public static class Vm
     }
 
     // The five resolvers below are placeholders. The importer replaces each body with a switch over
-    // one tiny helper per member, and each helper holds the ldtoken for exactly that member. The CLR
-    // resolves a token when it compiles the method holding it, so keeping every ldtoken in its own
-    // method confines a missing dependency to the use of that member. A table with no entries keeps
-    // the placeholder, which resolves nothing.
+    // one tiny helper per member on RuntimeProfile.Default, or leaves them returning null when static-dispatch-only.
     static MethodBase? ResolveMethod(int index) => null;
     static FieldInfo? ResolveField(int index) => null;
     static Type? ResolveType(int index) => null;
     static Type? ResolveReturnType(int index) => null;
     static Type? ResolveArgumentType(int index) => null;
+
+    // Static-dispatch stubs rewritten by VmImporter into switch dispatchers over [NoInlining] direct IL helpers.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryInvokeDirect(int methodIndex, object? target, object?[] args, bool isVirt, out object? result)
+    {
+        result = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryNewobjDirect(int methodIndex, object?[] args, out object? result)
+    {
+        result = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryReadFieldDirect(int fieldIndex, object? target, out object? result)
+    {
+        result = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryWriteFieldDirect(int fieldIndex, object? target, object? value)
+    {
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryNewarrDirect(int typeIndex, int length, out Array? result)
+    {
+        result = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryIsinstDirect(int typeIndex, object? value, out object? result)
+    {
+        result = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryCastclassDirect(int typeIndex, object? value, out object? result)
+    {
+        result = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryBoxDirect(int typeIndex, long bits, object? refVal, out object? result)
+    {
+        result = null;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static bool TryUnboxAnyDirect(int typeIndex, object? value, out long bits, out object? refVal, out byte vmType)
+    {
+        bits = 0;
+        refVal = null;
+        vmType = 0;
+        return false;
+    }
 
     static object Invoke(MethodBase method, object target, object[] args)
     {
@@ -1036,7 +1750,9 @@ public static class Vm
             throw Fault("argument index out of range");
         var count = (uint)f.MethodId < (uint)_argumentCounts.Length ? _argumentCounts[f.MethodId] : 0;
         var coerced = index < count
-            ? CoerceFloatSlot(value, ArgumentTypeAt(_argumentOffsets[f.MethodId] + index))
+            ? (_hasStaticMetadata && (uint)(_argumentOffsets[f.MethodId] + index) < (uint)_argumentKinds.Length
+                ? CoerceFloatSlotKind(value, _argumentKinds[_argumentOffsets[f.MethodId] + index])
+                : CoerceArgTypeFallback(value, _argumentOffsets[f.MethodId] + index))
             : value;
         f.Args[index] = CoerceFloatSlot(coerced, f.Args[index].Type);
     }
@@ -1650,6 +2366,11 @@ public static class Vm
     static long DoubleBits(double v) => BitConverter.ToInt64(BitConverter.GetBytes(v), 0);
     static float Int32BitsToSingle(int bits) => BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
     static double Int64BitsToDouble(long bits) => BitConverter.ToDouble(BitConverter.GetBytes(bits), 0);
+
+    internal static long PackR4(float v) => FloatBits(v);
+    internal static long PackR8(double v) => DoubleBits(v);
+    internal static float UnpackR4(long bits) => Int32BitsToSingle((int)bits);
+    internal static double UnpackR8(long bits) => Int64BitsToDouble(bits);
 
     static InvalidOperationException Fault(string message) =>
         new InvalidOperationException("Obfy VM: " + message);

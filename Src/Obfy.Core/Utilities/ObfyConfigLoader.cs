@@ -136,10 +136,12 @@ public static class ObfyConfigLoader
         var preset = ObfySettings.ForLevel(normalized.Level);
 
         return normalized.StringEncryption.Enabled != preset.StringEncryption.Enabled
+            || normalized.StringEncryption.InlineStrings != preset.StringEncryption.InlineStrings
             || normalized.ControlFlow.Enabled != preset.ControlFlow.Enabled
             || normalized.ControlFlow.Mode != preset.ControlFlow.Mode
             || normalized.ControlFlow.Intensity != preset.ControlFlow.Intensity
             || normalized.SymbolRenaming.Enabled != preset.SymbolRenaming.Enabled
+            || normalized.SymbolRenaming.OverloadInduction != preset.SymbolRenaming.OverloadInduction
             || normalized.Protection.AntiDebug != preset.Protection.AntiDebug
             || normalized.Protection.AntiTamper.Enabled != preset.Protection.AntiTamper.Enabled
             || normalized.Protection.AntiDecompiler.Enabled != preset.Protection.AntiDecompiler.Enabled
@@ -149,9 +151,11 @@ public static class ObfyConfigLoader
             || normalized.Protection.MethodEncryption != preset.Protection.MethodEncryption
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes
+            || normalized.Metadata.StripAssemblyMetadata != preset.Metadata.StripAssemblyMetadata
             || normalized.ResourceEncryption.Enabled != preset.ResourceEncryption.Enabled
             || normalized.ConstantEncryption.Enabled != preset.ConstantEncryption.Enabled
             || normalized.ConstantEncryption.Algorithm != preset.ConstantEncryption.Algorithm
+            || normalized.ConstantEncryption.EnableMbaExpressions != preset.ConstantEncryption.EnableMbaExpressions
             || normalized.Virtualization.Enabled != preset.Virtualization.Enabled
             || normalized.Packing.Enabled != preset.Packing.Enabled
             || normalized.Incremental.Enabled != preset.Incremental.Enabled;

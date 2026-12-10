@@ -32,7 +32,8 @@ public class MetadataRemovalObfuscator : IObfuscator
     public bool IsEnabled(ObfySettings settings) =>
         settings.Metadata.RemoveDebugInfo ||
         settings.Metadata.RemoveAttributes ||
-        settings.Metadata.StripDocumentation;
+        settings.Metadata.StripDocumentation ||
+        settings.Metadata.StripAssemblyMetadata;
 
     /// <inheritdoc/>
     public Task<ObfuscationResult> ObfuscateAsync(PipelineContext context, CancellationToken cancellationToken = default)
@@ -58,6 +59,14 @@ public class MetadataRemovalObfuscator : IObfuscator
             if (settings.StripDocumentation)
             {
                 stats.MetadataItemsRemoved += StripDocumentation(module);
+            }
+
+            if (settings.StripAssemblyMetadata && module.Assembly is not null)
+            {
+                stats.MetadataItemsRemoved += RemoveAttributesFrom(
+                    module.Assembly.CustomAttributes,
+                    AssemblyMetadataAttributes,
+                    context.Settings.Exclusions);
             }
 
             _logger.LogInformation("Removed {Count} metadata items", stats.MetadataItemsRemoved);
@@ -128,6 +137,18 @@ public class MetadataRemovalObfuscator : IObfuscator
         "System.Diagnostics.DebuggerVisualizerAttribute",
         "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute",
         "System.CodeDom.Compiler.GeneratedCodeAttribute"
+    };
+
+    private static readonly HashSet<string> AssemblyMetadataAttributes = new(StringComparer.Ordinal)
+    {
+        "System.Reflection.AssemblyCompanyAttribute",
+        "System.Reflection.AssemblyProductAttribute",
+        "System.Reflection.AssemblyConfigurationAttribute",
+        "System.Reflection.AssemblyInformationalVersionAttribute",
+        "System.Reflection.AssemblyDescriptionAttribute",
+        "System.Reflection.AssemblyCopyrightAttribute",
+        "System.Reflection.AssemblyTrademarkAttribute",
+        "System.Reflection.AssemblyMetadataAttribute"
     };
 
     private int RemoveAttributes(ModuleDef module, PipelineContext context)

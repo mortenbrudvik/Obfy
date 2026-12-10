@@ -292,6 +292,7 @@ public class ConfigurationWizard
         || a.StringEncryption.EncryptConstantStrings != b.StringEncryption.EncryptConstantStrings
         || a.StringEncryption.EncryptResourceStrings != b.StringEncryption.EncryptResourceStrings
         || a.StringEncryption.MinStringLength != b.StringEncryption.MinStringLength
+        || a.StringEncryption.InlineStrings != b.StringEncryption.InlineStrings
         || a.ControlFlow.Enabled != b.ControlFlow.Enabled
         || a.ControlFlow.Mode != b.ControlFlow.Mode
         || a.ControlFlow.Intensity != b.ControlFlow.Intensity
@@ -304,6 +305,7 @@ public class ConfigurationWizard
         || a.SymbolRenaming.RenameParameters != b.SymbolRenaming.RenameParameters
         || a.SymbolRenaming.RenameEvents != b.SymbolRenaming.RenameEvents
         || a.SymbolRenaming.RenameNamespaces != b.SymbolRenaming.RenameNamespaces
+        || a.SymbolRenaming.OverloadInduction != b.SymbolRenaming.OverloadInduction
         || a.Protection.AntiDebug != b.Protection.AntiDebug
         || a.Protection.AntiTamper.Enabled != b.Protection.AntiTamper.Enabled
         || a.Protection.AntiTamper.CheckEntryPoint != b.Protection.AntiTamper.CheckEntryPoint
@@ -321,6 +323,7 @@ public class ConfigurationWizard
         || a.Metadata.RemoveDebugInfo != b.Metadata.RemoveDebugInfo
         || a.Metadata.RemoveAttributes != b.Metadata.RemoveAttributes
         || a.Metadata.StripDocumentation != b.Metadata.StripDocumentation
+        || a.Metadata.StripAssemblyMetadata != b.Metadata.StripAssemblyMetadata
         || a.ResourceEncryption.Enabled != b.ResourceEncryption.Enabled
         || a.ResourceEncryption.Algorithm != b.ResourceEncryption.Algorithm
         || a.ConstantEncryption.Enabled != b.ConstantEncryption.Enabled
@@ -333,6 +336,7 @@ public class ConfigurationWizard
         || a.ConstantEncryption.LongThreshold != b.ConstantEncryption.LongThreshold
         || a.ConstantEncryption.SkipCommonFloats != b.ConstantEncryption.SkipCommonFloats
         || a.ConstantEncryption.SkipCommonDoubles != b.ConstantEncryption.SkipCommonDoubles
+        || a.ConstantEncryption.EnableMbaExpressions != b.ConstantEncryption.EnableMbaExpressions
         || a.Virtualization.Enabled != b.Virtualization.Enabled
         || a.Packing.Enabled != b.Packing.Enabled
         || a.Incremental.Enabled != b.Incremental.Enabled;

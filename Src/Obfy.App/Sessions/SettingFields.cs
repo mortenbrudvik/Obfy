@@ -145,6 +145,7 @@ internal static class SettingFields
         Bool("stringEncryption", "enabled", false, s => s.StringEncryption.Enabled, (s, v) => s.StringEncryption.Enabled = v),
         Choice("stringEncryption", "algorithm", false, s => s.StringEncryption.Algorithm, (s, v) => s.StringEncryption.Algorithm = v),
         Int("stringEncryption", "minStringLength", false, 1, 100, s => s.StringEncryption.MinStringLength, (s, v) => s.StringEncryption.MinStringLength = v),
+        Bool("stringEncryption", "inlineStrings", false, s => s.StringEncryption.InlineStrings, (s, v) => s.StringEncryption.InlineStrings = v),
 
         Bool("constantEncryption", "enabled", false, s => s.ConstantEncryption.Enabled, (s, v) => s.ConstantEncryption.Enabled = v),
         Choice("constantEncryption", "algorithm", false, s => s.ConstantEncryption.Algorithm, (s, v) => s.ConstantEncryption.Algorithm = v),
@@ -155,6 +156,7 @@ internal static class SettingFields
         Int("constantEncryption", "integerThreshold", false, 0, 1000, s => s.ConstantEncryption.IntegerThreshold, (s, v) => s.ConstantEncryption.IntegerThreshold = v),
         Bool("constantEncryption", "skipCommonFloats", false, s => s.ConstantEncryption.SkipCommonFloats, (s, v) => s.ConstantEncryption.SkipCommonFloats = v),
         Bool("constantEncryption", "skipCommonDoubles", false, s => s.ConstantEncryption.SkipCommonDoubles, (s, v) => s.ConstantEncryption.SkipCommonDoubles = v),
+        Bool("constantEncryption", "enableMbaExpressions", false, s => s.ConstantEncryption.EnableMbaExpressions, (s, v) => s.ConstantEncryption.EnableMbaExpressions = v),
 
         Bool("resourceEncryption", "enabled", false, s => s.ResourceEncryption.Enabled, (s, v) => s.ResourceEncryption.Enabled = v),
         Choice("resourceEncryption", "algorithm", false, s => s.ResourceEncryption.Algorithm, (s, v) => s.ResourceEncryption.Algorithm = v),
@@ -174,6 +176,7 @@ internal static class SettingFields
         Bool("symbolRenaming", "renameNamespaces", false, s => s.SymbolRenaming.RenameNamespaces, (s, v) => s.SymbolRenaming.RenameNamespaces = v),
         Bool("symbolRenaming", "preservePublicApi", false, s => s.SymbolRenaming.PreservePublicApi, (s, v) => s.SymbolRenaming.PreservePublicApi = v),
         Bool("symbolRenaming", "preserveXaml", false, s => s.SymbolRenaming.PreserveXaml, (s, v) => s.SymbolRenaming.PreserveXaml = v),
+        Bool("symbolRenaming", "overloadInduction", false, s => s.SymbolRenaming.OverloadInduction, (s, v) => s.SymbolRenaming.OverloadInduction = v),
 
         Bool("antiDebug", "enabled", false, s => s.Protection.AntiDebug, (s, v) => s.Protection.AntiDebug = v),
 
@@ -200,6 +203,7 @@ internal static class SettingFields
         Bool("metadataRemoval", "removeDebugInfo", false, s => s.Metadata.RemoveDebugInfo, (s, v) => s.Metadata.RemoveDebugInfo = v),
         Bool("metadataRemoval", "removeAttributes", false, s => s.Metadata.RemoveAttributes, (s, v) => s.Metadata.RemoveAttributes = v),
         Bool("metadataRemoval", "stripDocumentation", false, s => s.Metadata.StripDocumentation, (s, v) => s.Metadata.StripDocumentation = v),
+        Bool("metadataRemoval", "stripAssemblyMetadata", false, s => s.Metadata.StripAssemblyMetadata, (s, v) => s.Metadata.StripAssemblyMetadata = v),
 
         // Independent of the level: presets do not own these, so editing them never makes the level Custom.
         // (packing.enabled and incremental.enabled below are the exception: governed, see SettingField.LevelIndependent.)

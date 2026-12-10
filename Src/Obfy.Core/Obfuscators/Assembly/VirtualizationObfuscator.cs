@@ -10,9 +10,11 @@ namespace Obfy.Core.Obfuscators.Assembly;
 /// <summary>
 /// Replaces eligible instance and static methods with a stub that calls the imported
 /// <c>Obfy.Runtime.Vm.Run</c> interpreter. Skips EH, generic methods/types/calls, byref,
-/// custom structs, <c>Nullable{T}</c>, and constructors. Gated off NativeAOT / Unity IL2CPP /
-/// Blazor WASM. Selection, encoding, seed XOR, and import are delegated to
-/// <see cref="VmEncoder"/>, <see cref="VmSeed"/>, and <see cref="VmImporter"/>.
+/// custom structs, <c>Nullable{T}</c>, and constructors. Uses reflection-free static IL
+/// dispatchers on <see cref="VmImporter"/> across all runtime profiles (and restricts targets to
+/// statically dispatchable members on NativeAOT / Unity IL2CPP / Blazor WASM). Selection,
+/// encoding, seed XOR, and import are delegated to <see cref="VmEncoder"/>, <see cref="VmSeed"/>,
+/// and <see cref="VmImporter"/>.
 /// </summary>
 public class VirtualizationObfuscator : IObfuscator
 {
@@ -44,6 +46,7 @@ public class VirtualizationObfuscator : IObfuscator
 
         try
         {
+            var staticDispatchOnly = context.Settings.RuntimeProfile != RuntimeProfile.Default;
             var plan = GetOrCreateSelectionPlan(context);
             var eligible = 0;
             var overflowNames = new List<string>();
@@ -58,7 +61,10 @@ public class VirtualizationObfuscator : IObfuscator
 
                 // A fresh table per probe: a shared one fills up across a large assembly's candidates
                 // and would then misreport perfectly encodable methods as out of range.
-                if (VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason))
+                if (VmEncoder.TryEncode(
+                        method, EmptyIds, new VmMemberTables(),
+                        out _, out var skipReason,
+                        branchOffsetReserve: 0, methodTableReserve: 0, staticDispatchOnly: staticDispatchOnly))
                 {
                     eligible++;
                     if (overflowNames.Count < 10)
@@ -109,7 +115,7 @@ public class VirtualizationObfuscator : IObfuscator
                 context.SkippedItems.Add(SkippedItem.UnsupportedMethod(
                     method.FullName, reason ?? VmSkipReasons.UnsupportedOpcode));
                 _logger.LogDebug("Virtualization dropped a selected method at final encode: {Reason}", reason);
-            }, cancellationToken);
+            }, cancellationToken, staticDispatchOnly: staticDispatchOnly);
 
             if (droppedAtFinal.Count > 0)
             {
@@ -148,11 +154,14 @@ public class VirtualizationObfuscator : IObfuscator
             {
                 // Strip modifiers like the parameters below: init-only setters return void modreq(IsExternalInit),
                 // and a custom modifier does not belong in the ldtoken type signature.
-                var returnTypes = encoded
-                    .Select(e => (e.Method.MethodSig.RetType.RemovePinnedAndModifiers() ?? e.Method.MethodSig.RetType)
-                        .ToTypeDefOrRef())
+                var returnTypeSigs = encoded
+                    .Select(e => e.Method.MethodSig.RetType.RemovePinnedAndModifiers() ?? e.Method.MethodSig.RetType)
+                    .ToList();
+                var returnTypes = returnTypeSigs
+                    .Select(s => s.ToTypeDefOrRef())
                     .ToList();
                 var argumentCounts = new int[encoded.Count];
+                var argumentTypeSigs = new List<TypeSig>();
                 var argumentTypes = new List<ITypeDefOrRef>();
                 for (var i = 0; i < encoded.Count; i++)
                 {
@@ -161,6 +170,7 @@ public class VirtualizationObfuscator : IObfuscator
                     foreach (var parameter in parameters)
                     {
                         var signature = parameter.Type.RemovePinnedAndModifiers() ?? parameter.Type;
+                        argumentTypeSigs.Add(signature);
                         argumentTypes.Add(signature.ToTypeDefOrRef());
                     }
                 }
@@ -169,7 +179,8 @@ public class VirtualizationObfuscator : IObfuscator
                     context, blob, starts, opMap, xorKey,
                     tables.Methods, tables.Fields, tables.Types, returnTypes,
                     argumentTypes, argumentCounts, localCounts, maxStacks,
-                    opMapMask, xorKeyMask, idMask);
+                    opMapMask, xorKeyMask, idMask, tables.FieldIsStatic, staticDispatchOnly,
+                    returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags);
                 run = vmType.FindMethod("Run")
                     ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
             }
@@ -223,8 +234,13 @@ public class VirtualizationObfuscator : IObfuscator
     internal static VmSelectionPlan GetOrCreateSelectionPlan(PipelineContext context)
     {
         var max = context.Settings.Virtualization.MaxMethods;
-        if (context.VmSelectionPlan is { } cached && cached.MaxMethods == max)
+        var staticDispatchOnly = context.Settings.RuntimeProfile != RuntimeProfile.Default;
+        if (context.VmSelectionPlan is { } cached &&
+            cached.MaxMethods == max &&
+            cached.StaticDispatchOnly == staticDispatchOnly)
+        {
             return cached;
+        }
 
         var module = context.RequireModule();
         var candidates = CollectCandidates(module, context);
@@ -257,19 +273,21 @@ public class VirtualizationObfuscator : IObfuscator
                           + (pendingAntiTamperEntry ? 1 : 0)
                           + (pendingResourceEncryption ? 3 : 0);
 
-        var initialSelected = VmEncoder.Select(candidates, max, BranchReserveFor, memberReserve);
+        var initialSelected = VmEncoder.Select(candidates, max, BranchReserveFor, memberReserve, staticDispatchOnly);
         var droppedInSelection = new List<(MethodDef Method, string? Reason)>();
         var (encoded, _) = EncodeFinal(
             initialSelected,
             (method, reason) => droppedInSelection.Add((method, reason)),
             CancellationToken.None,
             BranchReserveFor,
-            memberReserve);
+            memberReserve,
+            staticDispatchOnly);
         var finalSelected = encoded.Select(e => e.Method).ToList();
 
         var plan = new VmSelectionPlan
         {
             MaxMethods = max,
+            StaticDispatchOnly = staticDispatchOnly,
             Candidates = candidates,
             InitialSelected = initialSelected,
             InitialSelectedSet = initialSelected.ToHashSet(),
@@ -284,6 +302,7 @@ public class VirtualizationObfuscator : IObfuscator
     internal sealed class VmSelectionPlan
     {
         public required int MaxMethods { get; init; }
+        public required bool StaticDispatchOnly { get; init; }
         public required IReadOnlyList<MethodDef> Candidates { get; init; }
         public required IReadOnlyList<MethodDef> InitialSelected { get; init; }
         public required HashSet<MethodDef> InitialSelectedSet { get; init; }
@@ -303,7 +322,8 @@ public class VirtualizationObfuscator : IObfuscator
         Action<MethodDef, string?>? onDropped,
         CancellationToken cancellationToken,
         Func<MethodDef, int>? branchOffsetReserve = null,
-        int methodTableReserve = 0)
+        int methodTableReserve = 0,
+        bool staticDispatchOnly = false)
     {
         var chosen = selected.ToList();
         while (true)
@@ -319,7 +339,7 @@ public class VirtualizationObfuscator : IObfuscator
                 if (!VmEncoder.TryEncode(
                         method, ids, tables,
                         out var code, out var localCount, out var maxStack, out var reason,
-                        reserve, methodTableReserve))
+                        reserve, methodTableReserve, staticDispatchOnly))
                 {
                     onDropped?.Invoke(method, reason);
                     failed = method;

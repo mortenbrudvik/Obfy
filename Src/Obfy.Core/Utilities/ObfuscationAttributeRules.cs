@@ -267,6 +267,7 @@ public static class ObfuscationAttributeRules
             ObfuscationFeature.Strings => normalized is "strings" or "stringencryption",
             ObfuscationFeature.Constants => normalized is "constants" or "constantencryption",
             ObfuscationFeature.Virtualization => normalized is "virtualization" or "virtualize" or "vm",
+            ObfuscationFeature.AntiDecompiler => normalized is "antidecompiler" or "decompilerresistance",
             ObfuscationFeature.All => false,
             _ => false
         };
@@ -279,7 +280,8 @@ public static class ObfuscationAttributeRules
             or "controlflow" or "cf"
             or "strings" or "stringencryption"
             or "constants" or "constantencryption"
-            or "virtualization" or "virtualize" or "vm";
+            or "virtualization" or "virtualize" or "vm"
+            or "antidecompiler" or "decompilerresistance";
     }
 
     private static string Normalize(string feature) =>
@@ -295,7 +297,7 @@ public static class ObfuscationAttributeRules
         if (!ShouldWarnUnknownFeature(featureName, warnings))
             return;
         var msg =
-            $"Unknown ObfuscationAttribute Feature '{featureName}' on {target}; supported: all, renaming, controlflow, strings, constants, virtualization.";
+            $"Unknown ObfuscationAttribute Feature '{featureName}' on {target}; supported: all, renaming, controlflow, strings, constants, virtualization, antidecompiler.";
         if (!warnings!.Contains(msg))
             warnings.Add(msg);
     }
@@ -406,5 +408,6 @@ public enum ObfuscationFeature
     Strings,
     Constants,
     Virtualization,
+    AntiDecompiler,
     All
 }

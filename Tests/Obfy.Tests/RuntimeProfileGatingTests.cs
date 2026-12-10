@@ -89,17 +89,17 @@ public class RuntimeProfileGatingTests
     }
 
     [Theory]
-    [InlineData(RuntimeProfile.NativeAot, "NativeAOT")]
-    [InlineData(RuntimeProfile.UnityIl2Cpp, "Unity IL2CPP")]
-    [InlineData(RuntimeProfile.BlazorWasm, "Blazor WebAssembly")]
-    public void Apply_DisablesVirtualizationOnRestrictedProfiles(RuntimeProfile profile, string label)
+    [InlineData(RuntimeProfile.NativeAot)]
+    [InlineData(RuntimeProfile.UnityIl2Cpp)]
+    [InlineData(RuntimeProfile.BlazorWasm)]
+    public void Apply_KeepsVirtualizationEnabledOnRestrictedProfiles(RuntimeProfile profile)
     {
         var settings = new ObfySettings { RuntimeProfile = profile, Virtualization = { Enabled = true } };
         var context = PipelineContext.ForAssembly(new dnlib.DotNet.ModuleDefUser("t"), settings);
         RuntimeProfileGating.Apply(settings, context);
-        settings.Virtualization.Enabled.ShouldBeFalse();
-        context.Warnings.ShouldContain(w => w.Contains("Virtualization disabled") && w.Contains(label));
-        RuntimeProfileGating.AllowsManagedVm(profile).ShouldBeFalse();
+        settings.Virtualization.Enabled.ShouldBeTrue();
+        context.Warnings.ShouldBeEmpty();
+        RuntimeProfileGating.AllowsManagedVm(profile).ShouldBeTrue();
     }
 
     [Fact]

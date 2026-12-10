@@ -315,7 +315,8 @@ public class ReportService : IReportService
             WatermarkEnabled = settings.Watermark.Enabled,
             MetadataRemovalEnabled = settings.Metadata.RemoveDebugInfo
                 || settings.Metadata.RemoveAttributes
-                || settings.Metadata.StripDocumentation,
+                || settings.Metadata.StripDocumentation
+                || settings.Metadata.StripAssemblyMetadata,
             PreservePublicApi = settings.SymbolRenaming.PreservePublicApi
         };
     }

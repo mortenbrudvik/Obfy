@@ -44,6 +44,17 @@ public class StringEncryptionObfuscator : IObfuscator
 
         try
         {
+            var skipVirtualized = VirtualizationObfuscator.IsActive(context.Settings)
+                ? VirtualizationObfuscator.SelectSet(context)
+                : null;
+            var skippedForVm = skipVirtualized is { Count: > 0 } ? new HashSet<MethodDef>() : null;
+
+            if (settings.InlineStrings)
+            {
+                return Task.FromResult(ObfuscateInlineStrings(
+                    module, context, settings, stats, skipVirtualized, skippedForVm, cancellationToken));
+            }
+
             // Generate encryption key for this assembly
             var key = EncryptionHelper.GenerateKey(settings.Algorithm);
             var variantParams = GenerateVariantParams(3);
@@ -65,11 +76,6 @@ public class StringEncryptionObfuscator : IObfuscator
                 out var decryptVariants);
             if (decryptVariants.Count == 0)
                 throw new InvalidOperationException("String decryptor was not injected.");
-
-            var skipVirtualized = VirtualizationObfuscator.IsActive(context.Settings)
-                ? VirtualizationObfuscator.SelectSet(context)
-                : null;
-            var skippedForVm = skipVirtualized is { Count: > 0 } ? new HashSet<MethodDef>() : null;
 
             foreach (var type in module.GetTypes())
             {
@@ -172,6 +178,349 @@ public class StringEncryptionObfuscator : IObfuscator
         {
             _logger.LogError("String encryption failed ({ExceptionType})", ex.GetType().Name);
             return Task.FromResult(ObfuscationResult.Failed($"String encryption failed: {ex.Message}", ex));
+        }
+    }
+
+    private ObfuscationResult ObfuscateInlineStrings(
+        ModuleDef module,
+        PipelineContext context,
+        StringEncryptionSettings settings,
+        ObfuscationStatistics stats,
+        IReadOnlySet<MethodDef>? skipVirtualized,
+        HashSet<MethodDef>? skippedForVm,
+        CancellationToken cancellationToken)
+    {
+        var inlinePool = new InlineStringPool(module, context);
+
+        foreach (var type in module.GetTypes().ToList())
+        {
+            if (RuntimeInjection.IsInjectedHelper(context, type))
+                continue;
+            if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.Strings, context.Warnings))
+                continue;
+
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.Strings, context.Warnings))
+                    continue;
+
+                if (skipVirtualized is not null && skipVirtualized.Contains(method))
+                {
+                    skippedForVm?.Add(method);
+                    continue;
+                }
+
+                if (settings.EncryptConstantStrings)
+                {
+                    stats.StringsEncrypted += EncryptMethodStringsInline(
+                        method,
+                        settings,
+                        inlinePool,
+                        cancellationToken);
+                }
+            }
+        }
+
+        if (settings.EncryptResourceStrings && HasEncryptableResourceFiles(module))
+        {
+            var key = EncryptionHelper.GenerateKey(settings.Algorithm);
+            var variantParams = GenerateVariantParams(1);
+            var decryptorType = CreateDecryptorType(
+                module,
+                settings.Algorithm,
+                variantParams,
+                out var keyField,
+                out var indexXorFields,
+                out _);
+
+            if (EncryptResourceStrings(module, decryptorType, key, settings, stats, context))
+            {
+                var bridgeSecret = context.IntegrityBridgeSecret;
+                var embeddedKey = DecryptorIl.MaskKey(key, bridgeSecret);
+                var cctor = InitializeDecryptorCctor(
+                    module,
+                    decryptorType,
+                    keyField,
+                    embeddedKey,
+                    variantParams,
+                    indexXorFields,
+                    out var cctorPrefixCount,
+                    out var cctorPrefixLocalCount);
+                if (bridgeSecret is { Length: 32 })
+                    context.IntegrityBoundKeyFields.Add((cctor, keyField));
+
+                RuntimeInjection.AddType(context, decryptorType);
+                StoreEncryptedStrings(module, decryptorType, new List<byte[]>(), cctorPrefixCount, cctorPrefixLocalCount);
+            }
+        }
+
+        if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
+        {
+            context.StringEncryptionFallback = new PendingFallback(
+                module,
+                context,
+                settings,
+                inlinePool,
+                skippedForVm);
+        }
+
+        _logger.LogInformation("Encrypted {Count} strings (inline mode)", stats.StringsEncrypted);
+        return ObfuscationResult.Successful(stats);
+    }
+
+    private static bool HasEncryptableResourceFiles(ModuleDef module)
+    {
+        foreach (var resource in module.Resources)
+        {
+            if (resource is not EmbeddedResource embedded)
+                continue;
+            var name = embedded.Name.String;
+            if (name.EndsWith(".resources", StringComparison.OrdinalIgnoreCase) &&
+                !name.EndsWith(".g.resources", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static int EncryptMethodStringsInline(
+        MethodDef method,
+        StringEncryptionSettings settings,
+        InlineStringPool inlinePool,
+        CancellationToken cancellationToken)
+    {
+        var body = method.Body;
+        var instructions = body.Instructions;
+        var encryptedCount = 0;
+
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (instructions[i].OpCode != OpCodes.Ldstr)
+                continue;
+
+            var originalString = instructions[i].Operand as string;
+            if (string.IsNullOrEmpty(originalString))
+                continue;
+
+            if (originalString.Length < settings.MinStringLength)
+                continue;
+
+            var decoderMethod = inlinePool.GetOrCreateDecoder(originalString);
+            instructions[i].OpCode = OpCodes.Call;
+            instructions[i].Operand = decoderMethod;
+            encryptedCount++;
+        }
+
+        if (encryptedCount > 0)
+        {
+            body.SimplifyBranches();
+            body.OptimizeBranches();
+
+            if (!body.InitLocals && body.Variables.Count > 0)
+                body.InitLocals = true;
+
+            body.UpdateInstructionOffsets();
+        }
+
+        return encryptedCount;
+    }
+
+    internal sealed class InlineStringPool
+    {
+        private const int BucketCount = 4;
+        private const int UnrollThreshold = 24;
+
+        private readonly ModuleDef _module;
+        private readonly PipelineContext _context;
+        private readonly TypeDef?[] _buckets = new TypeDef?[BucketCount];
+        private readonly Dictionary<string, MethodDef> _decoders = new(StringComparer.Ordinal);
+        private readonly MemberRefUser _stringCharArrayCtor;
+        private readonly ITypeDefOrRef _charTypeRef;
+        private int _nextId;
+
+        public InlineStringPool(ModuleDef module, PipelineContext context)
+        {
+            _module = module;
+            _context = context;
+            _charTypeRef = module.CorLibTypes.Char.TypeDefOrRef;
+            _stringCharArrayCtor = new MemberRefUser(
+                module,
+                ".ctor",
+                MethodSig.CreateInstance(module.CorLibTypes.Void, new SZArraySig(module.CorLibTypes.Char)),
+                module.CorLibTypes.String.TypeDefOrRef);
+        }
+
+        public MethodDef GetOrCreateDecoder(string value)
+        {
+            if (_decoders.TryGetValue(value, out var existing))
+                return existing;
+
+            var id = _nextId++;
+            var bucket = GetOrCreateBucket(id % BucketCount);
+            var method = CreateDecoderMethod(id, value);
+            bucket.Methods.Add(method);
+            _decoders[value] = method;
+            return method;
+        }
+
+        private TypeDef GetOrCreateBucket(int bucketIndex)
+        {
+            var bucket = _buckets[bucketIndex];
+            if (bucket is not null)
+            {
+                if (!_module.Types.Contains(bucket))
+                    RuntimeInjection.AddType(_context, bucket, RuntimeHelperOptions.Default);
+                return bucket;
+            }
+
+            bucket = new TypeDefUser(
+                "Obfy.Runtime",
+                $"<StrInline{bucketIndex}>",
+                _module.CorLibTypes.Object.TypeDefOrRef)
+            {
+                Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract
+            };
+
+            _buckets[bucketIndex] = bucket;
+            RuntimeInjection.AddType(_context, bucket, RuntimeHelperOptions.Default);
+            return bucket;
+        }
+
+        private MethodDef CreateDecoderMethod(int id, string value)
+        {
+            var method = new MethodDefUser(
+                $"<S{id}>",
+                MethodSig.CreateStatic(_module.CorLibTypes.String),
+                MethodAttributes.Assembly | MethodAttributes.Static);
+
+            var body = new CilBody
+            {
+                InitLocals = true,
+                KeepOldMaxStack = false,
+                MaxStack = 8
+            };
+            method.Body = body;
+
+            var len = value.Length;
+            var arrLocal = new Local(new SZArraySig(_module.CorLibTypes.Char));
+            body.Variables.Add(arrLocal);
+
+            var k0 = RandomNonZeroUInt16();
+            var k1 = (ushort)(RandomNumberGenerator.GetInt32(0x10000) | 1);
+
+            body.Instructions.Add(Instruction.CreateLdcI4(len));
+            body.Instructions.Add(Instruction.Create(OpCodes.Newarr, _charTypeRef));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, arrLocal));
+
+            var order = CreateShuffledOrder(len);
+
+            if (len <= UnrollThreshold)
+            {
+                for (var p = 0; p < len; p++)
+                {
+                    var idx = order[p];
+                    var mask = unchecked((ushort)(k0 + idx * k1));
+                    var encoded = (ushort)(value[idx] ^ mask);
+
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, arrLocal));
+                    body.Instructions.Add(Instruction.CreateLdcI4(idx));
+                    body.Instructions.Add(Instruction.CreateLdcI4(encoded));
+                    body.Instructions.Add(Instruction.CreateLdcI4(k0));
+                    body.Instructions.Add(Instruction.CreateLdcI4(idx));
+                    body.Instructions.Add(Instruction.CreateLdcI4(k1));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Conv_U2));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I2));
+                }
+            }
+            else
+            {
+                var iLocal = new Local(_module.CorLibTypes.Int32);
+                body.Variables.Add(iLocal);
+
+                for (var p = 0; p < len; p++)
+                {
+                    var idx = order[p];
+                    var mask = unchecked((ushort)(k0 + idx * k1));
+                    var encoded = (ushort)(value[idx] ^ mask);
+
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, arrLocal));
+                    body.Instructions.Add(Instruction.CreateLdcI4(idx));
+                    body.Instructions.Add(Instruction.CreateLdcI4(encoded));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I2));
+                }
+
+                var loopHead = Instruction.Create(OpCodes.Ldloc, arrLocal);
+                var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+                body.Instructions.Add(loopHead);
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, arrLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U2));
+                body.Instructions.Add(Instruction.CreateLdcI4(k0));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(k1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_U2));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I2));
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+                body.Instructions.Add(loopCheck);
+                body.Instructions.Add(Instruction.CreateLdcI4(len));
+                body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopHead));
+            }
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, arrLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Newobj, _stringCharArrayCtor));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            body.UpdateInstructionOffsets();
+            return method;
+        }
+
+        private static ushort RandomNonZeroUInt16()
+        {
+            ushort value;
+            do
+            {
+                value = (ushort)RandomNumberGenerator.GetInt32(0x10000);
+            }
+            while (value == 0);
+            return value;
+        }
+
+        private static int[] CreateShuffledOrder(int length)
+        {
+            var order = new int[length];
+            for (var i = 0; i < length; i++)
+                order[i] = i;
+
+            for (var i = length - 1; i > 0; i--)
+            {
+                var j = RandomNumberGenerator.GetInt32(i + 1);
+                (order[i], order[j]) = (order[j], order[i]);
+            }
+
+            return order;
         }
     }
 
@@ -280,16 +629,17 @@ public class StringEncryptionObfuscator : IObfuscator
     {
         private readonly ModuleDef _module;
         private readonly PipelineContext _context;
-        private readonly TypeDef _decryptorType;
-        private readonly FieldDef _keyField;
-        private readonly byte[] _key;
+        private readonly TypeDef? _decryptorType;
+        private readonly FieldDef? _keyField;
+        private readonly byte[]? _key;
         private readonly StringEncryptionSettings _settings;
-        private readonly List<byte[]> _encryptedStrings;
-        private readonly Dictionary<string, int> _stringIndexMap;
-        private readonly IReadOnlyList<DecryptVariant> _decryptVariants;
-        private readonly VariantCursor _cursor;
+        private readonly List<byte[]>? _encryptedStrings;
+        private readonly Dictionary<string, int>? _stringIndexMap;
+        private readonly IReadOnlyList<DecryptVariant>? _decryptVariants;
+        private readonly VariantCursor? _cursor;
         private readonly int _cctorPrefixCount;
         private readonly int _cctorPrefixLocalCount;
+        private readonly InlineStringPool? _inlinePool;
         private readonly HashSet<MethodDef> _skippedMethods;
 
         internal PendingFallback(
@@ -322,9 +672,36 @@ public class StringEncryptionObfuscator : IObfuscator
             _skippedMethods = skippedMethods;
         }
 
+        internal PendingFallback(
+            ModuleDef module,
+            PipelineContext context,
+            StringEncryptionSettings settings,
+            InlineStringPool inlinePool,
+            HashSet<MethodDef> skippedMethods)
+        {
+            _module = module;
+            _context = context;
+            _settings = settings;
+            _inlinePool = inlinePool;
+            _skippedMethods = skippedMethods;
+        }
+
         public int EncryptDroppedMethods(IEnumerable<MethodDef> droppedMethods, CancellationToken cancellationToken)
         {
             var added = 0;
+            if (_inlinePool is not null)
+            {
+                foreach (var method in droppedMethods)
+                {
+                    if (!_skippedMethods.Remove(method) || !method.HasBody)
+                        continue;
+
+                    added += EncryptMethodStringsInline(method, _settings, _inlinePool, cancellationToken);
+                }
+
+                return added;
+            }
+
             foreach (var method in droppedMethods)
             {
                 if (!_skippedMethods.Remove(method) || !method.HasBody)
@@ -332,24 +709,24 @@ public class StringEncryptionObfuscator : IObfuscator
 
                 added += EncryptMethodStrings(
                     method,
-                    _key,
+                    _key!,
                     _settings,
-                    _encryptedStrings,
-                    _stringIndexMap,
-                    _decryptVariants,
-                    _cursor,
+                    _encryptedStrings!,
+                    _stringIndexMap!,
+                    _decryptVariants!,
+                    _cursor!,
                     cancellationToken);
             }
 
-            if (added > 0)
+            if (added > 0 && _decryptorType is not null)
             {
                 var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
-                var trailingUnmask = cctorBody is not null
+                var trailingUnmask = cctorBody is not null && _keyField is not null
                     ? DecryptorIl.ExtractTrailingUnmask(cctorBody, _cctorPrefixCount, _keyField)
                     : null;
                 if (!_module.Types.Contains(_decryptorType))
                     RuntimeInjection.AddType(_context, _decryptorType);
-                StoreEncryptedStrings(_module, _decryptorType, _encryptedStrings, _cctorPrefixCount, _cctorPrefixLocalCount);
+                StoreEncryptedStrings(_module, _decryptorType, _encryptedStrings!, _cctorPrefixCount, _cctorPrefixLocalCount);
                 if (trailingUnmask is { } unmask && cctorBody is not null)
                     DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
             }

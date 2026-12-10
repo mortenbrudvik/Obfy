@@ -1,5 +1,6 @@
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
+using Obfy.Core.Models;
 using Obfy.Core.Pipeline;
 using Obfy.Core.Utilities;
 
@@ -32,7 +33,12 @@ public static class VmImporter
         byte[]? maxStacks = null,
         byte opMapMask = 0,
         byte xorKeyMask = 0,
-        int idMask = 0)
+        int idMask = 0,
+        IReadOnlyList<bool>? fieldIsStatic = null,
+        bool staticDispatchOnly = false,
+        IReadOnlyList<TypeSig>? returnTypeSigs = null,
+        IReadOnlyList<TypeSig>? argumentTypeSigs = null,
+        IReadOnlyList<byte>? methodCallFlags = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(code);
@@ -47,6 +53,14 @@ public static class VmImporter
         argumentTypes ??= Array.Empty<ITypeDefOrRef>();
         if (argumentCounts.Count != starts.Length)
             throw new ArgumentException("argumentCounts length must match starts.", nameof(argumentCounts));
+        if (fieldIsStatic is not null && fieldIsStatic.Count != fields.Count)
+            throw new ArgumentException("fieldIsStatic length must match fields.", nameof(fieldIsStatic));
+        if (returnTypeSigs is not null && returnTypeSigs.Count != returnTypes.Count)
+            throw new ArgumentException("returnTypeSigs length must match returnTypes.", nameof(returnTypeSigs));
+        if (argumentTypeSigs is not null && argumentTypeSigs.Count != argumentTypes.Count)
+            throw new ArgumentException("argumentTypeSigs length must match argumentTypes.", nameof(argumentTypeSigs));
+        if (methodCallFlags is not null && methodCallFlags.Count != methods.Count)
+            throw new ArgumentException("methodCallFlags length must match methods.", nameof(methodCallFlags));
         var declared = 0;
         foreach (var count in argumentCounts)
         {
@@ -78,12 +92,14 @@ public static class VmImporter
             throw new ArgumentException("maxStacks length must match starts.", nameof(maxStacks));
         }
 
+        var effectiveStaticOnly = staticDispatchOnly || context.Settings.RuntimeProfile != RuntimeProfile.Default;
         var dest = context.RequireModule();
         var vmType = CopyVmType(dest);
         RetargetCorlib(vmType, dest);
         ReplaceCctor(
-            vmType, dest, code, starts, opMap, xorKey, methods, fields, types, returnTypes,
-            argumentTypes, argumentCounts, localCounts, maxStacks, opMapMask, xorKeyMask, idMask);
+            context, vmType, dest, code, starts, opMap, xorKey, methods, fields, fieldIsStatic, types, returnTypes,
+            argumentTypes, argumentCounts, localCounts, maxStacks, opMapMask, xorKeyMask, idMask, effectiveStaticOnly,
+            returnTypeSigs, argumentTypeSigs, methodCallFlags);
         RuntimeInjection.Register(context, vmType, RuntimeHelperOptions.Interpreter);
         return vmType;
     }
@@ -512,6 +528,7 @@ public static class VmImporter
     }
 
     private static void ReplaceCctor(
+        PipelineContext context,
         TypeDef vmType,
         ModuleDef dest,
         byte[] code,
@@ -520,6 +537,7 @@ public static class VmImporter
         byte[] xorKey,
         IReadOnlyList<IMethod> methods,
         IReadOnlyList<IField> fields,
+        IReadOnlyList<bool>? fieldIsStatic,
         IReadOnlyList<ITypeDefOrRef> types,
         IReadOnlyList<ITypeDefOrRef> returnTypes,
         IReadOnlyList<ITypeDefOrRef> argumentTypes,
@@ -528,7 +546,11 @@ public static class VmImporter
         byte[] maxStacks,
         byte opMapMask,
         byte xorKeyMask,
-        int idMask)
+        int idMask,
+        bool staticDispatchOnly,
+        IReadOnlyList<TypeSig>? returnTypeSigs,
+        IReadOnlyList<TypeSig>? argumentTypeSigs,
+        IReadOnlyList<byte>? methodCallFlags)
     {
         var existing = vmType.FindStaticConstructor();
         if (existing is not null)
@@ -537,6 +559,9 @@ public static class VmImporter
         var init = vmType.FindMethod("Init")
             ?? throw new InvalidOperationException(
                 "Virtualization failed: Obfy.Runtime.Vm.Init was not found after import.");
+        var initStatic = vmType.FindMethod("InitStatic")
+            ?? throw new InvalidOperationException(
+                "Virtualization failed: Obfy.Runtime.Vm.InitStatic was not found after import.");
 
         var initArray = new MemberRefUser(
             dest,
@@ -547,15 +572,33 @@ public static class VmImporter
                 new ValueTypeSig(CorlibRef(dest, "System", "RuntimeFieldHandle"))),
             CorlibRef(dest, "System.Runtime.CompilerServices", "RuntimeHelpers"));
 
-        BuildResolvers(vmType, dest, methods, fields, types, returnTypes, argumentTypes);
+        var metadata = BuildStaticDispatchers(
+            vmType, dest, methods, fields, fieldIsStatic, types, returnTypes, argumentTypes, staticDispatchOnly,
+            returnTypeSigs, argumentTypeSigs, methodCallFlags);
+
+        if (staticDispatchOnly)
+            StripReflectionFallbacks(vmType);
+        else
+            BuildResolvers(vmType, dest, methods, fields, types, returnTypes, argumentTypes);
 
         var maskedOpMap = new byte[opMap.Length];
         for (var i = 0; i < opMap.Length; i++)
             maskedOpMap[i] = (byte)(opMap[i] ^ (byte)(opMapMask ^ (i * 31)));
 
-        var maskedXorKey = new byte[xorKey.Length];
-        for (var i = 0; i < xorKey.Length; i++)
-            maskedXorKey[i] = (byte)(xorKey[i] ^ (byte)(xorKeyMask ^ (i * 17)));
+        var bridgeUnmask = FindAntiTamperUnmaskMethod(dest);
+        var effectiveXorKey = xorKey;
+        byte[]? bridgeSecret = null;
+        if (bridgeUnmask is not null && context.IntegrityBridgeSecret is { Length: 32 } secret)
+        {
+            bridgeSecret = secret;
+            effectiveXorKey = new byte[xorKey.Length];
+            for (var i = 0; i < xorKey.Length; i++)
+                effectiveXorKey[i] = (byte)(xorKey[i] ^ bridgeSecret[i % bridgeSecret.Length]);
+        }
+
+        var maskedXorKey = new byte[effectiveXorKey.Length];
+        for (var i = 0; i < effectiveXorKey.Length; i++)
+            maskedXorKey[i] = (byte)(effectiveXorKey[i] ^ (byte)(xorKeyMask ^ (i * 17)));
 
         var cctor = new MethodDefUser(
             ".cctor",
@@ -579,6 +622,27 @@ public static class VmImporter
         body.Instructions.Add(Instruction.CreateLdcI4(xorKeyMask));
         body.Instructions.Add(Instruction.CreateLdcI4(idMask));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, init));
+
+        EmitByteArray(body, dest, vmType, metadata.ReturnKinds, initArray, "rva_retKinds");
+        EmitByteArray(body, dest, vmType, metadata.ArgumentKinds, initArray, "rva_argKinds");
+        EmitByteArray(body, dest, vmType, metadata.MethodRetKinds, initArray, "rva_mRetKinds");
+        EmitByteArray(body, dest, vmType, metadata.MethodFlags, initArray, "rva_mFlags");
+        EmitIntArray(body, dest, vmType, metadata.MethodArgCounts, initArray, "rva_mArgCounts");
+        EmitByteArray(body, dest, vmType, metadata.MethodArgKinds, initArray, "rva_mArgKinds");
+        EmitByteArray(body, dest, vmType, metadata.FieldKinds, initArray, "rva_fieldKinds");
+        EmitByteArray(body, dest, vmType, metadata.TypeKinds, initArray, "rva_typeKinds");
+        body.Instructions.Add(staticDispatchOnly ? Instruction.Create(OpCodes.Ldc_I4_1) : Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, initStatic));
+
+        if (bridgeUnmask is not null && bridgeSecret is not null)
+        {
+            var xorKeyField = vmType.FindField("_xorKey")
+                ?? throw new InvalidOperationException(
+                    "Virtualization failed: Obfy.Runtime.Vm._xorKey was not found after import.");
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, xorKeyField));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, bridgeUnmask));
+        }
+
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.UpdateInstructionOffsets();
         vmType.Methods.Add(cctor);
@@ -633,6 +697,997 @@ public static class VmImporter
         body.Instructions.Add(Instruction.Create(OpCodes.Dup));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, CreateRvaField(vmType, dest, rvaName, bytes)));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, initArray));
+    }
+
+    private readonly record struct StaticDispatchMetadata(
+        byte[] ReturnKinds,
+        byte[] ArgumentKinds,
+        byte[] MethodRetKinds,
+        byte[] MethodFlags,
+        int[] MethodArgCounts,
+        byte[] MethodArgKinds,
+        byte[] FieldKinds,
+        byte[] TypeKinds);
+
+    private static readonly string[] ReflectionFallbackMethodNames =
+    [
+        "CreateFrameFallback",
+        "DoRetFallback",
+        "NewObjDirectFallback",
+        "NewObjReflectionFallback",
+        "NewObjReflectionLegacy",
+        "CallDirectFallback",
+        "CallReflectionFallback",
+        "CallReflectionLegacy",
+        "CoerceArgTypeFallback",
+        "BoxReflectionFallback",
+        "UnboxAnyReflectionFallback",
+        "CastObjReflectionFallback",
+        "NewarrReflectionFallback",
+        "LdelemReflectionFallback",
+        "StelemReflectionFallback",
+        "LdFldDirectFallback",
+        "LdFldReflectionFallback",
+        "LdFldReflectionLegacy",
+        "StFldDirectFallback",
+        "StFldReflectionFallback",
+        "StFldReflectionLegacy",
+        "ResolveMethodByIndex",
+        "ResolveFieldByIndex",
+        "ResolveTypeByIndex",
+        "ReadMethod",
+        "ReadField",
+        "ReadType",
+        "ReturnTypeAt",
+        "ArgumentTypeAt",
+        "PopArgs",
+        "Invoke",
+        "FromClr",
+        "UnboxArg",
+        "ToClr",
+        "BoxReturn",
+        "CoerceFloatSlotType",
+        "CastRef",
+        "SameUnderlyingType",
+        "UnderlyingOrSelf"
+    ];
+
+    private static MethodDef? FindAntiTamperUnmaskMethod(ModuleDef module)
+    {
+        foreach (var type in module.Types)
+        {
+            if (type.Namespace?.String != "Obfy.Runtime" || type.Name?.String != "<AntiTamper>")
+                continue;
+
+            var unmask = type.FindMethod("UnmaskKey");
+            if (unmask is not null &&
+                unmask.IsStatic &&
+                unmask.MethodSig?.Params.Count == 1 &&
+                unmask.MethodSig.Params[0] is SZArraySig { Next.ElementType: ElementType.U1 })
+            {
+                return unmask;
+            }
+        }
+
+        return null;
+    }
+
+    private static void StripReflectionFallbacks(TypeDef vmType)
+    {
+        var fault = vmType.FindMethod("Fault")
+            ?? throw new InvalidOperationException(
+                "Virtualization failed: Obfy.Runtime.Vm.Fault was not found after import.");
+
+        foreach (var name in ReflectionFallbackMethodNames)
+        {
+            var method = vmType.FindMethod(name);
+            if (method is null || method.Body is null)
+                continue;
+
+            var body = new CilBody { InitLocals = false, MaxStack = 1 };
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "reflection disabled"));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, fault));
+            body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+            body.UpdateInstructionOffsets();
+            method.ImplAttributes = MethodImplAttributes.IL;
+            method.Body = body;
+        }
+    }
+
+    private static StaticDispatchMetadata BuildStaticDispatchers(
+        TypeDef vmType,
+        ModuleDef dest,
+        IReadOnlyList<IMethod> methods,
+        IReadOnlyList<IField> fields,
+        IReadOnlyList<bool>? fieldIsStatic,
+        IReadOnlyList<ITypeDefOrRef> types,
+        IReadOnlyList<ITypeDefOrRef> returnTypes,
+        IReadOnlyList<ITypeDefOrRef> argumentTypes,
+        bool staticDispatchOnly,
+        IReadOnlyList<TypeSig>? returnTypeSigs,
+        IReadOnlyList<TypeSig>? argumentTypeSigs,
+        IReadOnlyList<byte>? methodCallFlags)
+    {
+        var packR4 = vmType.FindMethod("PackR4")
+            ?? throw new InvalidOperationException("Virtualization failed: Obfy.Runtime.Vm.PackR4 missing.");
+        var packR8 = vmType.FindMethod("PackR8")
+            ?? throw new InvalidOperationException("Virtualization failed: Obfy.Runtime.Vm.PackR8 missing.");
+        var unpackR4 = vmType.FindMethod("UnpackR4")
+            ?? throw new InvalidOperationException("Virtualization failed: Obfy.Runtime.Vm.UnpackR4 missing.");
+        var unpackR8 = vmType.FindMethod("UnpackR8")
+            ?? throw new InvalidOperationException("Virtualization failed: Obfy.Runtime.Vm.UnpackR8 missing.");
+
+        var returnKinds = new byte[returnTypes.Count];
+        for (var i = 0; i < returnTypes.Count; i++)
+        {
+            var classified = returnTypeSigs is not null
+                ? VmStaticDispatchRules.TryClassifyTypeSig(returnTypeSigs[i], dest, out var kind, out _, out _)
+                : VmStaticDispatchRules.TryClassifyTypeDefOrRef(returnTypes[i], dest, out kind, out _, out _);
+            returnKinds[i] = classified ? kind : VmStaticDispatchRules.VmKindUnknown;
+        }
+
+        var argumentKinds = new byte[argumentTypes.Count];
+        for (var i = 0; i < argumentTypes.Count; i++)
+        {
+            var classified = argumentTypeSigs is not null
+                ? VmStaticDispatchRules.TryClassifyTypeSig(argumentTypeSigs[i], dest, out var kind, out _, out _)
+                : VmStaticDispatchRules.TryClassifyTypeDefOrRef(argumentTypes[i], dest, out kind, out _, out _);
+            argumentKinds[i] = classified ? kind : VmStaticDispatchRules.VmKindUnknown;
+        }
+
+        var objectSig = dest.CorLibTypes.Object;
+        var objectArraySig = new SZArraySig(objectSig);
+        var byRefObjectSig = new ByRefSig(objectSig);
+        var arraySig = new ClassSig(CorlibRef(dest, "System", "Array"));
+        var byRefArraySig = new ByRefSig(arraySig);
+
+        var methodRetKinds = new byte[methods.Count];
+        var methodFlags = new byte[methods.Count];
+        var methodArgCounts = new int[methods.Count];
+        var methodArgKindsList = new List<byte>();
+        var invokeHelpers = new MethodDef?[methods.Count];
+        var newobjHelpers = new MethodDef?[methods.Count];
+
+        for (var i = 0; i < methods.Count; i++)
+        {
+            var method = methods[i];
+            var sig = method.MethodSig;
+            var hasThis = sig?.HasThis == true;
+            var callFlags = methodCallFlags is not null ? methodCallFlags[i] : (byte)0;
+            var seenCallOrVirt = callFlags == 0 || (callFlags & (VmMemberTables.CallFlag | VmMemberTables.CallvirtFlag)) != 0;
+            var seenNewobj = callFlags == 0 || (callFlags & VmMemberTables.NewobjFlag) != 0;
+            var canCall = seenCallOrVirt && VmStaticDispatchRules.CanStaticDispatchMethod(method, isNewobj: false, dest);
+            var canNewobj = seenNewobj && VmStaticDispatchRules.CanStaticDispatchMethod(method, isNewobj: true, dest);
+
+            var retKind = VmStaticDispatchRules.VmKindVoid;
+            if ((canCall || canNewobj) && sig is not null)
+            {
+                if (canNewobj)
+                {
+                    retKind = VmStaticDispatchRules.VmKindRef;
+                }
+                else
+                {
+                    var retSig = VmStaticDispatchRules.ResolveMemberTypeSig(sig.RetType, method.DeclaringType);
+                    if (retSig is not null && VmStaticDispatchRules.TryClassifyTypeSig(retSig, dest, out var rk, out _, out _))
+                        retKind = rk;
+                }
+
+                var argc = sig.Params.Count;
+                methodArgCounts[i] = argc;
+                for (var p = 0; p < argc; p++)
+                {
+                    var pSig = VmStaticDispatchRules.ResolveMemberTypeSig(sig.Params[p], method.DeclaringType);
+                    var pk = pSig is not null && VmStaticDispatchRules.TryClassifyTypeSig(pSig, dest, out var k, out _, out _)
+                        ? k
+                        : VmStaticDispatchRules.VmKindRef;
+                    methodArgKindsList.Add(pk);
+                }
+
+                if (canCall)
+                    invokeHelpers[i] = EmitInvokeHelper(vmType, dest, method, i, objectSig, objectArraySig, byRefObjectSig, staticDispatchOnly, callFlags);
+                if (canNewobj)
+                    newobjHelpers[i] = EmitNewobjHelper(vmType, dest, method, i, objectArraySig, byRefObjectSig);
+            }
+            else if (sig is not null)
+            {
+                methodArgCounts[i] = sig.Params.Count;
+                for (var p = 0; p < sig.Params.Count; p++)
+                    methodArgKindsList.Add(VmStaticDispatchRules.VmKindRef);
+            }
+
+            methodRetKinds[i] = retKind;
+            methodFlags[i] = (byte)((hasThis ? 0x01 : 0x00) | (canCall ? 0x02 : 0x00) | (canNewobj ? 0x04 : 0x00));
+        }
+
+        var fieldKinds = new byte[fields.Count];
+        var readFieldHelpers = new MethodDef?[fields.Count];
+        var writeFieldHelpers = new MethodDef?[fields.Count];
+        for (var i = 0; i < fields.Count; i++)
+        {
+            var field = fields[i];
+            var resolved = field as FieldDef ?? field.ResolveFieldDef();
+            bool hasKnownStatic;
+            bool isStatic;
+            if (fieldIsStatic is not null)
+            {
+                isStatic = fieldIsStatic[i];
+                hasKnownStatic = true;
+            }
+            else if (resolved is not null)
+            {
+                isStatic = resolved.IsStatic;
+                hasKnownStatic = true;
+            }
+            else
+            {
+                isStatic = false;
+                hasKnownStatic = false;
+            }
+
+            var canRead = hasKnownStatic && VmStaticDispatchRules.CanStaticDispatchField(field, forWrite: false, dest);
+            var canWrite = hasKnownStatic && VmStaticDispatchRules.CanStaticDispatchField(field, forWrite: true, dest);
+            var fKind = VmStaticDispatchRules.VmKindRef;
+            if (canRead || canWrite)
+            {
+                var fSig = VmStaticDispatchRules.ResolveMemberTypeSig(field.FieldSig?.Type, field.DeclaringType);
+                if (fSig is not null && VmStaticDispatchRules.TryClassifyTypeSig(fSig, dest, out var fk, out _, out _))
+                    fKind = fk;
+            }
+
+            if (canRead)
+                readFieldHelpers[i] = EmitReadFieldHelper(vmType, dest, field, isStatic, i, objectSig, byRefObjectSig, staticDispatchOnly);
+            if (canWrite)
+                writeFieldHelpers[i] = EmitWriteFieldHelper(vmType, dest, field, isStatic, i, objectSig, staticDispatchOnly);
+
+            fieldKinds[i] = (byte)(((canRead || canWrite) ? 0x80 : 0x00) | (isStatic ? 0x40 : 0x00) | (fKind & 0x0F));
+        }
+
+        var typeKinds = new byte[types.Count];
+        var newarrHelpers = new MethodDef?[types.Count];
+        var isinstHelpers = new MethodDef?[types.Count];
+        var castclassHelpers = new MethodDef?[types.Count];
+        var boxHelpers = new MethodDef?[types.Count];
+        var unboxAnyHelpers = new MethodDef?[types.Count];
+        for (var i = 0; i < types.Count; i++)
+        {
+            var type = types[i];
+            var isAccessible = VmStaticDispatchRules.IsAccessibleType(type, dest);
+            var classified = VmStaticDispatchRules.TryClassifyTypeDefOrRef(type, dest, out var kind, out var isValueType, out _);
+            var canBoxUnbox = isAccessible && classified;
+
+            typeKinds[i] = (byte)(
+                (isAccessible ? 0x80 : 0x00) |
+                (classified && isValueType ? 0x40 : 0x00) |
+                (canBoxUnbox ? 0x20 : 0x00) |
+                (kind & 0x0F));
+
+            if (isAccessible)
+            {
+                if (!string.Equals(type.FullName, "System.Void", StringComparison.Ordinal))
+                    newarrHelpers[i] = EmitNewarrHelper(vmType, dest, type, i, byRefArraySig);
+                isinstHelpers[i] = EmitTypeTestHelper(vmType, dest, type, "<di_" + i + ">", isCast: false, objectSig, byRefObjectSig);
+                castclassHelpers[i] = EmitTypeTestHelper(vmType, dest, type, "<dk_" + i + ">", isCast: true, objectSig, byRefObjectSig);
+
+                if (canBoxUnbox)
+                {
+                    if (isValueType)
+                        boxHelpers[i] = EmitBoxHelper(vmType, dest, type, kind, i, objectSig, byRefObjectSig, unpackR4, unpackR8);
+                    unboxAnyHelpers[i] = EmitUnboxAnyHelper(vmType, dest, type, kind, isValueType, i, objectSig, byRefObjectSig, packR4, packR8);
+                }
+            }
+        }
+
+        BuildStaticSwitch(vmType, "TryInvokeDirect", invokeHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, GetParam(vmType, "TryInvokeDirect", 4)));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+        }, forwardArgs: (stub, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, stub.Parameters[4]));
+        });
+
+        BuildStaticSwitch(vmType, "TryNewobjDirect", newobjHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+        }, forwardArgs: (_, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        });
+
+        BuildStaticSwitch(vmType, "TryReadFieldDirect", readFieldHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+        }, forwardArgs: (_, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        });
+
+        BuildStaticSwitch(vmType, "TryWriteFieldDirect", writeFieldHelpers, outParamZeroInit: null, forwardArgs: (_, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        });
+
+        BuildStaticSwitch(vmType, "TryNewarrDirect", newarrHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+        }, forwardArgs: (_, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        });
+
+        BuildStaticSwitch(vmType, "TryIsinstDirect", isinstHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+        }, forwardArgs: (_, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        });
+
+        BuildStaticSwitch(vmType, "TryCastclassDirect", castclassHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+        }, forwardArgs: (_, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+        });
+
+        BuildStaticSwitch(vmType, "TryBoxDirect", boxHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+        }, forwardArgs: (_, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+        });
+
+        BuildStaticSwitch(vmType, "TryUnboxAnyDirect", unboxAnyHelpers, outParamZeroInit: body =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_I8));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, GetParam(vmType, "TryUnboxAnyDirect", 4)));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stind_I1));
+        }, forwardArgs: (stub, body) =>
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, stub.Parameters[4]));
+        });
+
+        return new StaticDispatchMetadata(
+            returnKinds,
+            argumentKinds,
+            methodRetKinds,
+            methodFlags,
+            methodArgCounts,
+            methodArgKindsList.ToArray(),
+            fieldKinds,
+            typeKinds);
+    }
+
+    private static Parameter GetParam(TypeDef vmType, string methodName, int index)
+    {
+        var method = vmType.FindMethod(methodName)
+            ?? throw new InvalidOperationException($"Virtualization failed: Obfy.Runtime.Vm.{methodName} was not found after import.");
+        return method.Parameters[index];
+    }
+
+    private static MethodDef AddParameterizedHelper(
+        TypeDef vmType,
+        string name,
+        MethodSig sig,
+        ushort maxStack,
+        Action<CilBody> emit)
+    {
+        var helper = new MethodDefUser(
+            name,
+            sig,
+            MethodImplAttributes.IL | MethodImplAttributes.NoInlining,
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig);
+        var body = new CilBody { MaxStack = maxStack };
+        emit(body);
+        body.UpdateInstructionOffsets();
+        helper.Body = body;
+        vmType.Methods.Add(helper);
+        return helper;
+    }
+
+    private static void BuildStaticSwitch(
+        TypeDef vmType,
+        string name,
+        MethodDef?[] helpers,
+        Action<CilBody>? outParamZeroInit,
+        Action<MethodDef, CilBody> forwardArgs)
+    {
+        var stub = vmType.FindMethod(name)
+            ?? throw new InvalidOperationException(
+                $"Virtualization failed: Obfy.Runtime.Vm.{name} was not found after import.");
+
+        var any = false;
+        foreach (var h in helpers)
+        {
+            if (h is not null)
+            {
+                any = true;
+                break;
+            }
+        }
+
+        if (!any)
+            return;
+
+        var body = new CilBody { MaxStack = 8 };
+        outParamZeroInit?.Invoke(body);
+
+        var fallback = Instruction.Create(OpCodes.Ldc_I4_0);
+        var cases = new Instruction[helpers.Length];
+        var caseAnchors = new List<(Instruction Start, MethodDef Helper)>();
+        for (var i = 0; i < helpers.Length; i++)
+        {
+            var helper = helpers[i];
+            if (helper is null)
+            {
+                cases[i] = fallback;
+            }
+            else
+            {
+                var start = Instruction.Create(OpCodes.Nop);
+                cases[i] = start;
+                caseAnchors.Add((start, helper));
+            }
+        }
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Switch, cases));
+        body.Instructions.Add(fallback);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        foreach (var (start, helper) in caseAnchors)
+        {
+            body.Instructions.Add(start);
+            forwardArgs(stub, body);
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, helper));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        }
+
+        body.UpdateInstructionOffsets();
+        stub.Body = body;
+    }
+
+    private static MethodDef EmitInvokeHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        IMethod method,
+        int index,
+        CorLibTypeSig objectSig,
+        SZArraySig objectArraySig,
+        ByRefSig byRefObjectSig,
+        bool staticDispatchOnly,
+        byte callFlags)
+    {
+        var sig = method.MethodSig!;
+        var resolvedRet = VmStaticDispatchRules.ResolveMemberTypeSig(sig.RetType, method.DeclaringType)!;
+        var isVoid = resolvedRet.ElementType == ElementType.Void;
+        var maxStack = (ushort)Math.Max(8, sig.Params.Count + 6);
+
+        return AddParameterizedHelper(
+            vmType,
+            "<dm_" + index + ">",
+            MethodSig.CreateStatic(dest.CorLibTypes.Boolean, objectSig, objectArraySig, dest.CorLibTypes.Boolean, byRefObjectSig),
+            maxStack,
+            body =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+
+                var hasThis = sig.HasThis;
+                var declType = method.DeclaringType!;
+                var declIsValueType = IsTypeDefOrRefValueType(declType, dest);
+                var resolvedMethod = method as MethodDef ?? method.ResolveMethodDef();
+                var declTypeDef = UnwrapTypeDef(declType);
+
+                if (hasThis && !staticDispatchOnly)
+                {
+                    var okTarget = Instruction.Create(OpCodes.Nop);
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Isinst, declType));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, okTarget));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                    body.Instructions.Add(okTarget);
+                }
+
+                if (!isVoid)
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+
+                if (hasThis)
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    body.Instructions.Add(declIsValueType
+                        ? Instruction.Create(OpCodes.Unbox, declType)
+                        : Instruction.Create(OpCodes.Castclass, declType));
+                }
+
+                for (var p = 0; p < sig.Params.Count; p++)
+                {
+                    var paramSig = VmStaticDispatchRules.ResolveMemberTypeSig(sig.Params[p], method.DeclaringType)!;
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                    body.Instructions.Add(Instruction.CreateLdcI4(p));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+                    EmitCastOrUnbox(body, paramSig);
+                }
+
+                if (!hasThis)
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Call, method));
+                }
+                else
+                {
+                    var mustCallVirt = declTypeDef?.IsInterface == true || resolvedMethod?.IsAbstract == true;
+                    var canAlwaysCallDirect = resolvedMethod is not null && !resolvedMethod.IsVirtual;
+                    var hasCall = (callFlags & VmMemberTables.CallFlag) != 0;
+                    var hasCallvirt = (callFlags & VmMemberTables.CallvirtFlag) != 0;
+
+                    if (mustCallVirt || (hasCallvirt && !hasCall))
+                    {
+                        if (declIsValueType)
+                            body.Instructions.Add(Instruction.Create(OpCodes.Constrained, declType));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, method));
+                    }
+                    else if (hasCall && !hasCallvirt)
+                    {
+                        body.Instructions.Add(Instruction.Create(OpCodes.Call, method));
+                    }
+                    else if (!hasCall && !hasCallvirt && canAlwaysCallDirect)
+                    {
+                        body.Instructions.Add(Instruction.Create(OpCodes.Call, method));
+                    }
+                    else
+                    {
+                        var virtBranch = declIsValueType
+                            ? Instruction.Create(OpCodes.Constrained, declType)
+                            : Instruction.Create(OpCodes.Callvirt, method);
+                        var afterCall = Instruction.Create(OpCodes.Nop);
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, virtBranch));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Call, method));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Br, afterCall));
+                        body.Instructions.Add(virtBranch);
+                        if (declIsValueType)
+                            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, method));
+                        body.Instructions.Add(afterCall);
+                    }
+                }
+
+                if (!isVoid)
+                {
+                    if (resolvedRet.IsValueType)
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, resolvedRet.ToTypeDefOrRef()));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+                }
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+    }
+
+    private static MethodDef EmitNewobjHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        IMethod ctor,
+        int index,
+        SZArraySig objectArraySig,
+        ByRefSig byRefObjectSig)
+    {
+        var sig = ctor.MethodSig!;
+        var maxStack = (ushort)Math.Max(8, sig.Params.Count + 4);
+
+        return AddParameterizedHelper(
+            vmType,
+            "<dc_" + index + ">",
+            MethodSig.CreateStatic(dest.CorLibTypes.Boolean, objectArraySig, byRefObjectSig),
+            maxStack,
+            body =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                for (var p = 0; p < sig.Params.Count; p++)
+                {
+                    var paramSig = VmStaticDispatchRules.ResolveMemberTypeSig(sig.Params[p], ctor.DeclaringType)!;
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    body.Instructions.Add(Instruction.CreateLdcI4(p));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+                    EmitCastOrUnbox(body, paramSig);
+                }
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Newobj, ctor));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+    }
+
+    private static MethodDef EmitReadFieldHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        IField field,
+        bool isStatic,
+        int index,
+        CorLibTypeSig objectSig,
+        ByRefSig byRefObjectSig,
+        bool staticDispatchOnly)
+    {
+        var declType = field.DeclaringType!;
+        var fieldSig = VmStaticDispatchRules.ResolveMemberTypeSig(field.FieldSig!.Type, declType)!;
+        var declIsValueType = IsTypeDefOrRefValueType(declType, dest);
+
+        return AddParameterizedHelper(
+            vmType,
+            "<dfr_" + index + ">",
+            MethodSig.CreateStatic(dest.CorLibTypes.Boolean, objectSig, byRefObjectSig),
+            4,
+            body =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+
+                if (!isStatic && !staticDispatchOnly)
+                {
+                    var okTarget = Instruction.Create(OpCodes.Nop);
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Isinst, declType));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, okTarget));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                    body.Instructions.Add(okTarget);
+                }
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                if (isStatic)
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, field));
+                }
+                else
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    body.Instructions.Add(declIsValueType
+                        ? Instruction.Create(OpCodes.Unbox, declType)
+                        : Instruction.Create(OpCodes.Castclass, declType));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldfld, field));
+                }
+
+                if (fieldSig.IsValueType)
+                    body.Instructions.Add(Instruction.Create(OpCodes.Box, fieldSig.ToTypeDefOrRef()));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+    }
+
+    private static MethodDef EmitWriteFieldHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        IField field,
+        bool isStatic,
+        int index,
+        CorLibTypeSig objectSig,
+        bool staticDispatchOnly)
+    {
+        var declType = field.DeclaringType!;
+        var fieldSig = VmStaticDispatchRules.ResolveMemberTypeSig(field.FieldSig!.Type, declType)!;
+        var declIsValueType = IsTypeDefOrRefValueType(declType, dest);
+
+        return AddParameterizedHelper(
+            vmType,
+            "<dfw_" + index + ">",
+            MethodSig.CreateStatic(dest.CorLibTypes.Boolean, objectSig, objectSig),
+            4,
+            body =>
+            {
+                if (!isStatic && !staticDispatchOnly)
+                {
+                    var okTarget = Instruction.Create(OpCodes.Nop);
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Isinst, declType));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, okTarget));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                    body.Instructions.Add(okTarget);
+                }
+
+                if (isStatic)
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                    EmitCastOrUnbox(body, fieldSig);
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, field));
+                }
+                else
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    body.Instructions.Add(declIsValueType
+                        ? Instruction.Create(OpCodes.Unbox, declType)
+                        : Instruction.Create(OpCodes.Castclass, declType));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                    EmitCastOrUnbox(body, fieldSig);
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stfld, field));
+                }
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+    }
+
+    private static MethodDef EmitNewarrHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        ITypeDefOrRef elementType,
+        int index,
+        ByRefSig byRefArraySig) =>
+        AddParameterizedHelper(
+            vmType,
+            "<da_" + index + ">",
+            MethodSig.CreateStatic(dest.CorLibTypes.Boolean, dest.CorLibTypes.Int32, byRefArraySig),
+            4,
+            body =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                body.Instructions.Add(Instruction.Create(OpCodes.Newarr, elementType));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+
+    private static MethodDef EmitTypeTestHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        ITypeDefOrRef type,
+        string name,
+        bool isCast,
+        CorLibTypeSig objectSig,
+        ByRefSig byRefObjectSig) =>
+        AddParameterizedHelper(
+            vmType,
+            name,
+            MethodSig.CreateStatic(dest.CorLibTypes.Boolean, objectSig, byRefObjectSig),
+            4,
+            body =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                body.Instructions.Add(Instruction.Create(isCast ? OpCodes.Castclass : OpCodes.Isinst, type));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+
+    private static MethodDef EmitBoxHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        ITypeDefOrRef type,
+        byte kind,
+        int index,
+        CorLibTypeSig objectSig,
+        ByRefSig byRefObjectSig,
+        MethodDef unpackR4,
+        MethodDef unpackR8) =>
+        AddParameterizedHelper(
+            vmType,
+            "<db_" + index + ">",
+            MethodSig.CreateStatic(dest.CorLibTypes.Boolean, dest.CorLibTypes.Int64, objectSig, byRefObjectSig),
+            4,
+            body =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                switch (kind)
+                {
+                    case VmStaticDispatchRules.VmKindBool:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Cgt_Un));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindChar:
+                    case VmStaticDispatchRules.VmKindU2:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U2));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindI1:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I1));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindU1:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindI2:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I2));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindI4:
+                    case VmStaticDispatchRules.VmKindU4:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindI8:
+                    case VmStaticDispatchRules.VmKindU8:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindR4:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Call, unpackR4));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    case VmStaticDispatchRules.VmKindR8:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Call, unpackR8));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                    default:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, type));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
+                }
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+
+    private static MethodDef EmitUnboxAnyHelper(
+        TypeDef vmType,
+        ModuleDef dest,
+        ITypeDefOrRef type,
+        byte kind,
+        bool isValueType,
+        int index,
+        CorLibTypeSig objectSig,
+        ByRefSig byRefObjectSig,
+        MethodDef packR4,
+        MethodDef packR8) =>
+        AddParameterizedHelper(
+            vmType,
+            "<du_" + index + ">",
+            MethodSig.CreateStatic(
+                dest.CorLibTypes.Boolean,
+                objectSig,
+                new ByRefSig(dest.CorLibTypes.Int64),
+                byRefObjectSig,
+                new ByRefSig(dest.CorLibTypes.Byte)),
+            4,
+            body =>
+            {
+                if (!isValueType || kind == VmStaticDispatchRules.VmKindRef)
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stind_I8));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                    if (isValueType)
+                    {
+                        body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, type));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                    }
+                    else
+                    {
+                        body.Instructions.Add(Instruction.Create(OpCodes.Castclass, type));
+                    }
+
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+                    body.Instructions.Add(Instruction.CreateLdcI4(VmStaticDispatchRules.VmTypeO));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Stind_I1));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                    return;
+                }
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, type));
+
+                byte vmTypeCode;
+                switch (kind)
+                {
+                    case VmStaticDispatchRules.VmKindI8:
+                    case VmStaticDispatchRules.VmKindU8:
+                        vmTypeCode = VmStaticDispatchRules.VmTypeI8;
+                        break;
+                    case VmStaticDispatchRules.VmKindR4:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Call, packR4));
+                        vmTypeCode = VmStaticDispatchRules.VmTypeR4;
+                        break;
+                    case VmStaticDispatchRules.VmKindR8:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Call, packR8));
+                        vmTypeCode = VmStaticDispatchRules.VmTypeR8;
+                        break;
+                    default:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+                        vmTypeCode = VmStaticDispatchRules.VmTypeI4;
+                        break;
+                }
+
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_I8));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
+                body.Instructions.Add(Instruction.CreateLdcI4(vmTypeCode));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_I1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            });
+
+    private static void EmitCastOrUnbox(CilBody body, TypeSig sig)
+    {
+        if (sig.IsValueType)
+            body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, sig.ToTypeDefOrRef()));
+        else if (sig.ElementType != ElementType.Object)
+            body.Instructions.Add(Instruction.Create(OpCodes.Castclass, sig.ToTypeDefOrRef()));
+    }
+
+    private static bool IsTypeDefOrRefValueType(ITypeDefOrRef type, ModuleDef dest)
+    {
+        if (VmStaticDispatchRules.TryClassifyTypeDefOrRef(type, dest, out _, out var isValueType, out _))
+            return isValueType;
+        if (type is TypeSpec spec && spec.TypeSig is not null)
+            return spec.TypeSig.IsValueType;
+        return type.IsValueType;
+    }
+
+    private static TypeDef? UnwrapTypeDef(ITypeDefOrRef type)
+    {
+        if (type is TypeSpec spec)
+        {
+            var sig = spec.TypeSig?.RemovePinnedAndModifiers();
+            if (sig is GenericInstSig gi)
+                return gi.GenericType?.TypeDefOrRef?.ResolveTypeDef();
+            return sig?.ToTypeDefOrRef()?.ResolveTypeDef();
+        }
+
+        return type.ResolveTypeDef();
     }
 
     /// <summary>

@@ -77,6 +77,10 @@
         {
           "key": "preserveXaml", "type": "check", "label": "Preserve XAML bindings",
           "help": "Keeps the names of public properties on types that look bindable (names ending in View or ViewModel, INotifyPropertyChanged, dependency properties), so bindings by property name still resolve. It does not keep type names: leave types that XAML names out of the protection with an exclusion."
+        },
+        {
+          "key": "overloadInduction", "type": "check", "label": "Overload induction",
+          "help": "Reuses the same obfuscated name across methods on the same type when their parameter signatures differ."
         }
       ]
     },
@@ -101,6 +105,10 @@
         {
           "key": "minStringLength", "type": "number", "label": "Minimum length", "min": 1, "max": 100, "unit": "characters",
           "help": "Shorter strings are left as they are."
+        },
+        {
+          "key": "inlineStrings", "type": "check", "label": "Inline string decoders",
+          "help": "Decodes strings in distributed per-string helper methods with no central table or AES dependency. Works across NativeAOT, IL2CPP and Blazor WebAssembly."
         }
       ]
     },
@@ -142,6 +150,10 @@
         {
           "key": "skipCommonDoubles", "type": "check", "label": "Skip common double values",
           "help": "Leaves 0.0, 1.0 and -1.0 as they are."
+        },
+        {
+          "key": "enableMbaExpressions", "type": "check", "label": "MBA arithmetic expressions",
+          "help": "Rewrites 32-bit integer arithmetic operations and selected constants into equivalent Mixed Boolean-Arithmetic expressions."
         }
       ]
     },
@@ -419,13 +431,14 @@
       ],
       "switch": {
         "on": ["removeDebugInfo", "removeAttributes"],
-        "off": ["removeDebugInfo", "removeAttributes", "stripDocumentation"]
+        "off": ["removeDebugInfo", "removeAttributes", "stripDocumentation", "stripAssemblyMetadata"]
       },
       "guideTopic": "techniques",
       "options": [
         { "key": "removeDebugInfo", "type": "check", "label": "Remove debug information", "help": "Drops the references to the .pdb file." },
         { "key": "removeAttributes", "type": "check", "label": "Remove attributes", "help": "Drops nine compiler and debugger attributes, such as Nullable and DebuggerStepThrough. Your own attributes are kept." },
-        { "key": "stripDocumentation", "type": "check", "label": "Remove documentation", "help": "Drops the XML documentation." }
+        { "key": "stripDocumentation", "type": "check", "label": "Remove documentation", "help": "Drops the XML documentation." },
+        { "key": "stripAssemblyMetadata", "type": "check", "label": "Remove assembly metadata", "help": "Drops informational assembly attributes such as company, product, copyright, description and informational version." }
       ]
     },
 

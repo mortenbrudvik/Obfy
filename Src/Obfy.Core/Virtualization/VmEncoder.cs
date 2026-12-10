@@ -29,27 +29,46 @@ public static class VmEncoder
         IEnumerable<MethodDef> candidates,
         int maxMethods,
         Func<MethodDef, int>? branchOffsetReserve,
-        int methodTableReserve)
+        int methodTableReserve,
+        bool staticDispatchOnly = false)
     {
         ArgumentNullException.ThrowIfNull(candidates);
         if (maxMethods <= 0)
             return Array.Empty<MethodDef>();
 
+        var ordered = candidates
+            .Where(static m => m is not null)
+            .OrderByDescending(static m => ComplexityScore(m))
+            .ThenBy(static m => m.DeclaringType?.FullName ?? string.Empty, StringComparer.Ordinal)
+            .ThenBy(static m => m.FullName, StringComparer.Ordinal)
+            .ToList();
+
         var tables = new VmMemberTables();
         var ids = new Dictionary<MethodDef, int>();
         var selected = new List<MethodDef>();
-        foreach (var method in candidates
-                     .Where(static m => m is not null)
-                     .OrderByDescending(static m => ComplexityScore(m))
-                     .ThenBy(static m => m.DeclaringType?.FullName ?? string.Empty, StringComparer.Ordinal)
-                     .ThenBy(static m => m.FullName, StringComparer.Ordinal))
+        var selectedSet = new HashSet<MethodDef>();
+
+        bool progress;
+        do
         {
-            if (selected.Count >= maxMethods)
-                break;
-            var reserve = branchOffsetReserve?.Invoke(method) ?? 0;
-            if (TryEncode(method, ids, tables, out _, out _, reserve, methodTableReserve))
-                selected.Add(method);
+            progress = false;
+            foreach (var method in ordered)
+            {
+                if (selected.Count >= maxMethods)
+                    break;
+                if (selectedSet.Contains(method))
+                    continue;
+                var reserve = branchOffsetReserve?.Invoke(method) ?? 0;
+                if (TryEncode(method, ids, tables, out _, out _, reserve, methodTableReserve, staticDispatchOnly))
+                {
+                    ids[method] = selected.Count;
+                    selected.Add(method);
+                    selectedSet.Add(method);
+                    progress = true;
+                }
+            }
         }
+        while (staticDispatchOnly && progress && selected.Count < maxMethods);
 
         return selected;
     }
@@ -87,8 +106,9 @@ public static class VmEncoder
         out byte[] code,
         out string? skipReason,
         int branchOffsetReserve,
-        int methodTableReserve) =>
-        TryEncode(method, virtualizedIds, tables, out code, out _, out _, out skipReason, branchOffsetReserve, methodTableReserve);
+        int methodTableReserve,
+        bool staticDispatchOnly = false) =>
+        TryEncode(method, virtualizedIds, tables, out code, out _, out _, out skipReason, branchOffsetReserve, methodTableReserve, staticDispatchOnly);
 
     internal static bool TryEncode(
         MethodDef method,
@@ -99,7 +119,8 @@ public static class VmEncoder
         out int maxStack,
         out string? skipReason,
         int branchOffsetReserve = 0,
-        int methodTableReserve = 0)
+        int methodTableReserve = 0,
+        bool staticDispatchOnly = false)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(virtualizedIds);
@@ -190,9 +211,39 @@ public static class VmEncoder
             return false;
         }
 
-        var methodMark = tables.Methods.Count;
-        var fieldMark = tables.Fields.Count;
-        var typeMark = tables.Types.Count;
+        if (staticDispatchOnly && method.Module is { } destModule)
+        {
+            if (method.MethodSig?.RetType is { } retSig &&
+                (!VmStaticDispatchRules.IsAccessibleTypeSig(retSig, destModule) ||
+                 !VmStaticDispatchRules.TryClassifyTypeSig(retSig, destModule, out _, out _, out _)))
+            {
+                skipReason = VmSkipReasons.InaccessibleMember;
+                return false;
+            }
+
+            foreach (var param in method.Parameters)
+            {
+                if (!param.IsHiddenThisParameter &&
+                    (!VmStaticDispatchRules.IsAccessibleTypeSig(param.Type, destModule) ||
+                     !VmStaticDispatchRules.TryClassifyTypeSig(param.Type, destModule, out _, out _, out _)))
+                {
+                    skipReason = VmSkipReasons.InaccessibleMember;
+                    return false;
+                }
+            }
+
+            foreach (var local in body.Variables)
+            {
+                if (!VmStaticDispatchRules.IsAccessibleTypeSig(local.Type, destModule) ||
+                    !VmStaticDispatchRules.TryClassifyTypeSig(local.Type, destModule, out _, out _, out _))
+                {
+                    skipReason = VmSkipReasons.InaccessibleMember;
+                    return false;
+                }
+            }
+        }
+
+        var checkpoint = tables.CaptureCheckpoint();
         var buffer = new List<byte>();
         var offsets = new Dictionary<Instruction, int>();
         var fixups = new List<(int OperandIndex, Instruction Target)>();
@@ -226,7 +277,7 @@ public static class VmEncoder
             if (codeName is Code.Volatile)
             {
                 skipReason = VmSkipReasons.UnsupportedOpcode;
-                tables.Rollback(methodMark, fieldMark, typeMark);
+                tables.Rollback(checkpoint);
                 return false;
             }
 
@@ -245,6 +296,7 @@ public static class VmEncoder
                     virtualizedIds,
                     tables,
                     buffer,
+                    staticDispatchOnly,
                     out pop,
                     out push,
                     out terminal,
@@ -257,14 +309,14 @@ public static class VmEncoder
             {
                 // The u16 member index cannot address another entry: skip this method, not the pass.
                 skipReason = VmSkipReasons.IndexOutOfRange;
-                tables.Rollback(methodMark, fieldMark, typeMark);
+                tables.Rollback(checkpoint);
                 return false;
             }
 
             if (!written)
             {
                 skipReason = writeReason;
-                tables.Rollback(methodMark, fieldMark, typeMark);
+                tables.Rollback(checkpoint);
                 return false;
             }
 
@@ -308,7 +360,7 @@ public static class VmEncoder
             if (current < effect.Pop || next < 0)
             {
                 skipReason = VmSkipReasons.StackHeightMismatch;
-                tables.Rollback(methodMark, fieldMark, typeMark);
+                tables.Rollback(checkpoint);
                 return false;
             }
             if (current > peakStack)
@@ -321,14 +373,14 @@ public static class VmEncoder
                 if (!instrIndices.TryGetValue(effect.Target, out var targetIdx))
                 {
                     skipReason = VmSkipReasons.InvalidBytecode;
-                    tables.Rollback(methodMark, fieldMark, typeMark);
+                    tables.Rollback(checkpoint);
                     return false;
                 }
 
                 if (!PropagateHeight(heightAt, queue, targetIdx, next))
                 {
                     skipReason = VmSkipReasons.StackHeightMismatch;
-                    tables.Rollback(methodMark, fieldMark, typeMark);
+                    tables.Rollback(checkpoint);
                     return false;
                 }
             }
@@ -340,14 +392,14 @@ public static class VmEncoder
                     if (!instrIndices.TryGetValue(effect.SwitchTargets[k], out var targetIdx))
                     {
                         skipReason = VmSkipReasons.InvalidBytecode;
-                        tables.Rollback(methodMark, fieldMark, typeMark);
+                        tables.Rollback(checkpoint);
                         return false;
                     }
 
                     if (!PropagateHeight(heightAt, queue, targetIdx, next))
                     {
                         skipReason = VmSkipReasons.StackHeightMismatch;
-                        tables.Rollback(methodMark, fieldMark, typeMark);
+                        tables.Rollback(checkpoint);
                         return false;
                     }
                 }
@@ -358,7 +410,7 @@ public static class VmEncoder
                 if (!PropagateHeight(heightAt, queue, idx + 1, next))
                 {
                     skipReason = VmSkipReasons.StackHeightMismatch;
-                    tables.Rollback(methodMark, fieldMark, typeMark);
+                    tables.Rollback(checkpoint);
                     return false;
                 }
             }
@@ -367,7 +419,7 @@ public static class VmEncoder
         if (peakStack > VmIsa.MaxEvalStack)
         {
             skipReason = VmSkipReasons.StackTooDeep;
-            tables.Rollback(methodMark, fieldMark, typeMark);
+            tables.Rollback(checkpoint);
             return false;
         }
 
@@ -376,14 +428,14 @@ public static class VmEncoder
             if (!offsets.TryGetValue(target, out var dest))
             {
                 skipReason = VmSkipReasons.InvalidBytecode;
-                tables.Rollback(methodMark, fieldMark, typeMark);
+                tables.Rollback(checkpoint);
                 return false;
             }
 
             if (dest > ushort.MaxValue - branchOffsetReserve)
             {
                 skipReason = VmSkipReasons.IndexOutOfRange;
-                tables.Rollback(methodMark, fieldMark, typeMark);
+                tables.Rollback(checkpoint);
                 return false;
             }
 
@@ -393,14 +445,14 @@ public static class VmEncoder
         if (lastOp is not (VmOp.Ret or VmOp.Throw or VmOp.Br))
         {
             skipReason = VmSkipReasons.InvalidBytecode;
-            tables.Rollback(methodMark, fieldMark, typeMark);
+            tables.Rollback(checkpoint);
             return false;
         }
 
         if (methodTableReserve > 0 && tables.Methods.Count > (ushort.MaxValue + 1) - methodTableReserve)
         {
             skipReason = VmSkipReasons.IndexOutOfRange;
-            tables.Rollback(methodMark, fieldMark, typeMark);
+            tables.Rollback(checkpoint);
             return false;
         }
 
@@ -426,6 +478,7 @@ public static class VmEncoder
         IReadOnlyDictionary<MethodDef, int> virtualizedIds,
         VmMemberTables tables,
         List<byte> buffer,
+        bool staticDispatchOnly,
         out int pop,
         out int push,
         out bool terminal,
@@ -595,31 +648,31 @@ public static class VmEncoder
                 op = VmOp.Ret;
                 return true;
             case Code.Call:
-                return TryWriteCall(instr, method, virtualizedIds, tables, isCallvirt: false, buffer,
+                return TryWriteCall(instr, method, virtualizedIds, tables, isCallvirt: false, staticDispatchOnly, buffer,
                     out pop, out push, out skipReason, out op);
             case Code.Callvirt:
-                return TryWriteCall(instr, method, virtualizedIds, tables, isCallvirt: true, buffer,
+                return TryWriteCall(instr, method, virtualizedIds, tables, isCallvirt: true, staticDispatchOnly, buffer,
                     out pop, out push, out skipReason, out op);
             case Code.Newobj:
-                return TryWriteNewobj(instr, tables, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteNewobj(instr, method.Module, tables, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Ldfld:
-                return TryWriteField(instr, tables, VmOp.Ldfld, 1, 1, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteField(instr, method.Module, tables, VmOp.Ldfld, 1, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Stfld:
-                return TryWriteField(instr, tables, VmOp.Stfld, 2, 0, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteField(instr, method.Module, tables, VmOp.Stfld, 2, 0, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Ldsfld:
-                return TryWriteField(instr, tables, VmOp.Ldsfld, 0, 1, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteField(instr, method.Module, tables, VmOp.Ldsfld, 0, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Stsfld:
-                return TryWriteField(instr, tables, VmOp.Stsfld, 1, 0, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteField(instr, method.Module, tables, VmOp.Stsfld, 1, 0, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Box:
-                return TryWriteType(instr, tables, VmOp.Box, 1, 1, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteType(instr, method.Module, tables, VmOp.Box, 1, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Unbox_Any:
-                return TryWriteType(instr, tables, VmOp.UnboxAny, 1, 1, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteType(instr, method.Module, tables, VmOp.UnboxAny, 1, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Castclass:
-                return TryWriteType(instr, tables, VmOp.Castclass, 1, 1, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteType(instr, method.Module, tables, VmOp.Castclass, 1, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Isinst:
-                return TryWriteType(instr, tables, VmOp.Isinst, 1, 1, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteType(instr, method.Module, tables, VmOp.Isinst, 1, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Newarr:
-                return TryWriteType(instr, tables, VmOp.Newarr, 1, 1, buffer, out pop, out push, out skipReason, out op);
+                return TryWriteType(instr, method.Module, tables, VmOp.Newarr, 1, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Ldelem_I4:
                 return WriteSimple(buffer, VmOp.LdelemI4, 2, 1, out pop, out push, out op);
             case Code.Ldelem_I8:
@@ -651,6 +704,7 @@ public static class VmEncoder
         IReadOnlyDictionary<MethodDef, int> virtualizedIds,
         VmMemberTables tables,
         bool isCallvirt,
+        bool staticDispatchOnly,
         List<byte> buffer,
         out int pop,
         out int push,
@@ -691,15 +745,24 @@ public static class VmEncoder
             return true;
         }
 
+        if (staticDispatchOnly && caller.Module is { } dest &&
+            !VmStaticDispatchRules.CanStaticDispatchMethod(called, isNewobj: false, dest))
+        {
+            return Fail(VmSkipReasons.InaccessibleMember, out skipReason);
+        }
+
         op = isCallvirt ? VmOp.Callvirt : VmOp.Call;
         buffer.Add((byte)op);
-        WriteU16(buffer, tables.AddMethod(called));
+        var callFlag = isCallvirt ? VmMemberTables.CallvirtFlag : VmMemberTables.CallFlag;
+        WriteU16(buffer, tables.AddMethod(called, callFlag));
         return true;
     }
 
     private static bool TryWriteNewobj(
         Instruction instr,
+        ModuleDef? callerModule,
         VmMemberTables tables,
+        bool staticDispatchOnly,
         List<byte> buffer,
         out int pop,
         out int push,
@@ -719,21 +782,28 @@ public static class VmEncoder
             return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
         if (!IsSupportedSignature(ctor.MethodSig, out var ctorReason))
             return Fail(ctorReason!, out skipReason);
+        if (staticDispatchOnly && callerModule is { } dest &&
+            !VmStaticDispatchRules.CanStaticDispatchMethod(ctor, isNewobj: true, dest))
+        {
+            return Fail(VmSkipReasons.InaccessibleMember, out skipReason);
+        }
 
         pop = ctor.MethodSig.Params.Count;
         push = 1;
         op = VmOp.Newobj;
         buffer.Add((byte)VmOp.Newobj);
-        WriteU16(buffer, tables.AddMethod(ctor));
+        WriteU16(buffer, tables.AddMethod(ctor, VmMemberTables.NewobjFlag));
         return true;
     }
 
     private static bool TryWriteField(
         Instruction instr,
+        ModuleDef? callerModule,
         VmMemberTables tables,
         VmOp opcode,
         int popCount,
         int pushCount,
+        bool staticDispatchOnly,
         List<byte> buffer,
         out int pop,
         out int push,
@@ -748,17 +818,26 @@ public static class VmEncoder
             return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
         if (!IsSupportedType(field.FieldSig?.Type, out var fieldReason))
             return Fail(fieldReason!, out skipReason);
+        var isWrite = opcode is VmOp.Stfld or VmOp.Stsfld;
+        if (staticDispatchOnly && callerModule is { } dest &&
+            !VmStaticDispatchRules.CanStaticDispatchField(field, isWrite, dest))
+        {
+            return Fail(VmSkipReasons.InaccessibleMember, out skipReason);
+        }
+
         buffer.Add((byte)opcode);
-        WriteU16(buffer, tables.AddField(field));
+        WriteU16(buffer, tables.AddField(field, opcode is VmOp.Ldsfld or VmOp.Stsfld));
         return true;
     }
 
     private static bool TryWriteType(
         Instruction instr,
+        ModuleDef? callerModule,
         VmMemberTables tables,
         VmOp opcode,
         int popCount,
         int pushCount,
+        bool staticDispatchOnly,
         List<byte> buffer,
         out int pop,
         out int push,
@@ -776,6 +855,12 @@ public static class VmEncoder
         // would fault on a present value and mishandle null.
         if (opcode is not VmOp.Newarr && (IsNullableType(type) || IsNativeIntType(type)))
             return Fail(VmSkipReasons.NonPrimitiveValuetype, out skipReason);
+        if (staticDispatchOnly && callerModule is { } dest &&
+            !VmStaticDispatchRules.CanStaticDispatchType(type, opcode, dest))
+        {
+            return Fail(VmSkipReasons.InaccessibleMember, out skipReason);
+        }
+
         buffer.Add((byte)opcode);
         WriteU16(buffer, tables.AddType(type));
         return true;

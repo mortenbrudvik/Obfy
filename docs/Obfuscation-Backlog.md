@@ -52,7 +52,7 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-013](#obf-013--unicode-cf-compile-errors-ilocalsymbol-visibility-bug-dead-renamenamespaces--missing-syntax-forms) | Wave 1 | P0 | Bug | `SourceSymbolRenamer` | Done | Unicode `Cf` compile errors, `ILocalSymbol` visibility bug, dead `RenameNamespaces` & missing syntax forms |
 | [OBF-014](#obf-014--expression-tree-breakage-uncached-aes-local-var-rejection-cs0162--quadratic-intensity) | Wave 1 | P1 | Bug | `SourceControlFlow` / `SourceStringEncryptor` | In Progress | Expression tree breakage, uncached AES, local-var rejection, `CS0162` & quadratic intensity |
 | [OBF-015](#obf-015--antidecompiler-ctor-check-antidump-proactive-loadcache-bug--protectedinputguard-bypass) | Wave 1 | P2 | Bug | `AntiDecompiler` / `AntiDump` / `ProtectedInputGuard` | Done | `AntiDecompiler` `.ctor` check, `AntiDump` proactive load/cache bug & `ProtectedInputGuard` bypass |
-| [OBF-016](#obf-016--integrity-bound-encryption-keys-integrity-encryption) | Wave 2 | P0 | Hardening | Cross-Pass | In Progress | Integrity-bound encryption keys ("Integrity Encryption") |
+| [OBF-016](#obf-016--integrity-bound-encryption-keys-integrity-encryption) | Wave 2 | P0 | Hardening | Cross-Pass | Done | Integrity-bound encryption keys ("Integrity Encryption") |
 | [OBF-017](#obf-017--per-entry-salted-stream-cipher-dynamic-key-reconstruction--anti-re-self-protection) | Wave 2 | P0 | Hardening | `EncryptionHelper` / `DecryptorIl` | In Progress | Per-entry salted stream cipher, dynamic key reconstruction & Anti-RE self-protection |
 | [OBF-018](#obf-018--multi-decryptor-key-partitioning-caller-derived-salts--vm-string-pool-encryption) | Wave 2 | P0 | Hardening | `StringEncryption` | In Progress | Multi-decryptor key partitioning, caller-derived salts & VM string pool encryption |
 | [OBF-019](#obf-019--stateless-zero-allocation-primitive-cipher--masked-call-site-indices) | Wave 2 | P1 | Hardening | `ConstantEncryption` | In Progress | Stateless zero-allocation primitive cipher & masked call-site indices |
@@ -62,17 +62,17 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-023](#obf-023--cross-platform-anti-debug-ntdll-checks-profilerhook-detection--stealth-rasp-responses) | Wave 2 | P1 | Hardening | `AntiDebug` | In Progress | Cross-platform anti-debug, `ntdll` checks, profiler/hook detection & stealth RASP responses |
 | [OBF-024](#obf-024--expanded-pe-header-wipe-dbgcoredll-coverage--arm64-stub) | Wave 2 | P1 | Hardening | `AntiDump` | Done | Expanded PE header wipe, `dbgcore.dll` coverage & ARM64 stub |
 | [OBF-025](#obf-025--in-memory-il-integrity-hashing-multi-point-verification--authenticode-compatibility) | Wave 2 | P1 | Hardening | `AntiTamper` | In Progress | In-memory IL integrity hashing, multi-point verification & Authenticode compatibility |
-| [OBF-026](#obf-026--live-method-decompiler-breaking-il-constructs) | Wave 2 | P2 | Hardening | `AntiDecompiler` | Open | Live-method decompiler-breaking IL constructs |
+| [OBF-026](#obf-026--live-method-decompiler-breaking-il-constructs) | Wave 2 | P2 | Hardening | `AntiDecompiler` | Done | Live-method decompiler-breaking IL constructs |
 | [OBF-027](#obf-027--csprng-stream-cipher-encrypted-rva-table-memory-scrubbing--lazy-per-type-decryption) | Wave 2 | P0 | Hardening | `MethodEncryption` | In Progress | CSPRNG stream cipher, encrypted RVA table, memory scrubbing & lazy per-type decryption |
 | [OBF-028](#obf-028--rolling-keystream-encrypted-vm-pools-superoperators--obfuscated-member-resolvers) | Wave 2 | P0 | Hardening | `Virtualization` | In Progress | Rolling keystream, encrypted VM pools, superoperators & obfuscated member resolvers |
 | [OBF-029](#obf-029--native-packer-bootstrap-encryption-white-box-key-derivation--host-integrity-forwarding) | Wave 2 | P0 | Hardening | `NativePacker` / `host.c` / `PackedBootstrap` | In Progress | Bootstrap encryption, white-box key derivation, native anti-debug & host integrity forwarding |
 | [OBF-030](#obf-030--managed-launcher-payload-encryption-self-obfuscation--secure-memory-zeroing) | Wave 2 | P0 | Hardening | `ManagedLauncherPacker` | In Progress | Managed launcher payload encryption, launcher self-obfuscation & secure memory zeroing |
 | [OBF-031](#obf-031--genericparam--entrypoint-renaming-internal-virtual-renaming--metadata-granularity) | Wave 2 | P1 | Hardening | `SymbolRenaming` / `MetadataRemoval` | In Progress | `GenericParam`/entry-point/internal-virtual renaming & split metadata settings |
-| [OBF-032](#obf-032--mixed-boolean-arithmetic-mba--arithmetic-expression-obfuscation) | Wave 3 | P1 | New Technique | IL / AOT | Open | Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation |
-| [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm) | Wave 3 | P1 | New Technique | AOT / Unity / Blazor | Open | Reflection-free delegate-dispatch VM (unlocks NativeAOT, IL2CPP, Blazor WASM) |
-| [OBF-034](#obf-034--distributed-stack-allocated-inline-strings-stackalloc-char) | Wave 3 | P1 | New Technique | IL / AOT | Open | Distributed stack-allocated inline strings (`stackalloc char[]`) |
+| [OBF-032](#obf-032--mixed-boolean-arithmetic-mba--arithmetic-expression-obfuscation) | Wave 3 | P1 | New Technique | IL / AOT | Done | Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation |
+| [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm) | Wave 3 | P1 | New Technique | AOT / Unity / Blazor | Done | Reflection-free delegate-dispatch VM (unlocks NativeAOT, IL2CPP, Blazor WASM) |
+| [OBF-034](#obf-034--distributed-stack-allocated-inline-strings-stackalloc-char) | Wave 3 | P1 | New Technique | IL / AOT | Done | Distributed stack-allocated inline strings (`stackalloc char[]`) |
 | [OBF-035](#obf-035--noinlining-method-outlining--encoded-call-trampolines) | Wave 3 | P1 | New Technique | IL / AOT | Open | `[NoInlining]` method outlining & encoded call trampolines |
-| [OBF-036](#obf-036--overload-induction-renaming) | Wave 3 | P1 | New Technique | IL | Open | Overload induction renaming |
+| [OBF-036](#obf-036--overload-induction-renaming) | Wave 3 | P1 | New Technique | IL | Done | Overload induction renaming |
 | [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Wave 3 | P1 | New Technique | AOT / Blazor / Unity | Open | Native Webcil (`.wasm`) container support + Unity/Blazor exclusions & `link.xml` generation |
 | [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | Open | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
 | [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Wave 3 | P2 | New Technique | Metadata | Open | Full XAML / BAML resource rewriting (WPF / WinUI / MAUI) |
@@ -633,9 +633,10 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-016 — Integrity-bound encryption keys ("Integrity Encryption")
 
-- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** Cross-Pass (`AntiTamper` / `AntiDebug` / `String` / `Constant` / `Resource` / `Method` / `VM`) · **Status:** In Progress
+- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** Cross-Pass (`AntiTamper` / `AntiDebug` / `String` / `Constant` / `Resource` / `Method` / `VM`) · **Status:** Done
 - **Progress (Wave 2D):** Wired integrity-bound encryption keys for `StringEncryption`, `ConstantEncryption`, and `ResourceEncryption` via a 32-byte `IntegrityBridgeSecret` reconstructed from the live PE SHA-256 in `<AntiTamper>.Verify()` (`OpCodes.Volatile` release/acquire publication on `_bridge`/`_v`), with `UnmaskKey()` calling `Verify()` when `_bridge` is null and failing closed on a `Verify()` `ret` patch or tampered PE.
-- **Progress (Wave 2E):** `MethodEncryption` is now also integrity-bound alongside `StringEncryption`, `ConstantEncryption`, and `ResourceEncryption` via `IntegrityBridgeSecret` / `<AntiTamper>.UnmaskKey()` for unpacked assemblies. Remaining: `VmSeed` key entanglement.
+- **Progress (Wave 2E):** `MethodEncryption` is now also integrity-bound alongside `StringEncryption`, `ConstantEncryption`, and `ResourceEncryption` via `IntegrityBridgeSecret` / `<AntiTamper>.UnmaskKey()` for unpacked assemblies.
+- **Progress (Wave 3B):** Coupled `Virtualization` (`VmImporter` / `VmSeed` `_xorKey`) to `<AntiTamper>.UnmaskKey()` / `IntegrityBridgeSecret`, completing cryptographic integrity binding across all 5 engines (`StringEncryption`, `ConstantEncryption`, `ResourceEncryption`, `MethodEncryption`, and `Virtualization`).
 - **Where:**
   - [AntiTamperObfuscator.cs](../Src/Obfy.Core/Obfuscators/Assembly/AntiTamperObfuscator.cs)
   - [AntiDebugObfuscator.cs](../Src/Obfy.Core/Obfuscators/Assembly/AntiDebugObfuscator.cs)
@@ -908,7 +909,8 @@ Each `<RefProxy>` method is just `ldarg.* ; ldftn TargetMethod ; calli`. Any sta
 
 ### OBF-026 — Live-method decompiler-breaking IL constructs
 
-- **Wave:** Wave 2 · **Priority:** P2 · **Category:** Hardening · **Area:** `AntiDecompiler` · **Status:** Open
+- **Wave:** Wave 2 · **Priority:** P2 · **Category:** Hardening · **Area:** `AntiDecompiler` · **Status:** Done
+- **Progress (Wave 3B):** Added verifiable live-method decompiler confusion in `AntiDecompilerObfuscator` (`ExceptionHandlerType.Filter` + `endfilter` + dead `OpCodes.Switch` + irreducible 2-entry loop across top-level and nested types) with `ControlFlowFlattener.TryGetLeadingEhPreambleEnd` preamble compatibility for both switch flattening and opaque predicates.
 - **Where:**
   - [AntiDecompilerObfuscator.cs:196-380](../Src/Obfy.Core/Obfuscators/Assembly/AntiDecompilerObfuscator.cs#L196-L380)
 
@@ -1060,7 +1062,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 ### OBF-031 — `GenericParam` & `EntryPoint` renaming, internal virtual renaming & metadata granularity
 
 - **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `SymbolRenaming` / `MetadataRemoval` · **Status:** In Progress
-- **Progress (Wave 2D):** Added `GenericParam` renaming (with existing-symbol reservation and consistent inherited nested generic parameter names), granular XAML member/event-handler preservation, and 6 extra removable attributes (`AsyncIteratorStateMachineAttribute`, `TupleElementNamesAttribute`, `DebuggerDisplayAttribute`, `DebuggerBrowsableAttribute`, `DebuggerTypeProxyAttribute`, `DebuggerVisualizerAttribute`). Remaining: `EntryPoint` renaming, closed-set internal virtual/interface renaming, opt-in `StripAssemblyMetadata`/`StripNullabilityAttributes` settings split.
+- **Progress (Wave 2D):** Added `GenericParam` renaming (with existing-symbol reservation and consistent inherited nested generic parameter names), granular XAML member/event-handler preservation, and 6 extra removable attributes (`AsyncIteratorStateMachineAttribute`, `TupleElementNamesAttribute`, `DebuggerDisplayAttribute`, `DebuggerBrowsableAttribute`, `DebuggerTypeProxyAttribute`, `DebuggerVisualizerAttribute`).
+- **Progress (Wave 3A):** Added opt-in `MetadataSettings.StripAssemblyMetadata` stripping 8 identifying assembly informational/build attributes while keeping `AssemblyVersion`/`AssemblyFileVersion` and honoring `Exclusions.Attributes`. Remaining: `EntryPoint` renaming, closed-set internal virtual/interface renaming, and opt-in `StripNullabilityAttributes` settings split.
 - **Where:**
   - [SymbolRenamingObfuscator.cs:1739-1740, 1767-1768, 1807](../Src/Obfy.Core/Obfuscators/Assembly/SymbolRenamingObfuscator.cs#L1739-L1768)
   - [MetadataRemovalObfuscator.cs:120-131](../Src/Obfy.Core/Obfuscators/Assembly/MetadataRemovalObfuscator.cs#L120-L131)
@@ -1113,7 +1116,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-032 — Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL / AOT · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL / AOT · **Status:** Done
+- **Progress (Wave 3A):** Implemented verifiable Int32 MBA binary expressions (`Add`, `Sub`, `Xor`, `Or`, `And`) and runtime-opaque inline MBA constants (`ConstantEncryptionSettings.EnableMbaExpressions`) across all 4 runtime profiles (`Default`, `NativeAot`, `UnityIl2Cpp`, `BlazorWasm`).
 - **Threat Addressed:** Decompilation readability, constant/comparison recovery, and static/symbolic analysis of business logic, license checks, and control-flow dispatcher state transitions.
 - **Architecture Fit:** Pure IL-to-IL pass (new `ArithmeticObfuscator` at priority ~28, or integrated into `ControlFlow` / `ConstantEncryption`). Zero reflection, zero P/Invoke, zero `unsafe` code, zero heap allocations. Works inside AOT compilers (`ILC`, `IL2CPP`, Mono WASM) as pure bitwise/integer math and pairs directly with [OBF-021](#obf-021--opcodesswitch-dispatcher-shuffled-blocks-mbaaffine-state-transitions--trap-armed-predicates) (state transitions) and [OBF-019](#obf-019--stateless-zero-allocation-primitive-cipher--masked-call-site-indices) (constant decoding).
 - **Profile Compatibility:**
@@ -1133,7 +1137,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-033 — Reflection-free delegate-dispatch VM
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** AOT / Unity / Blazor · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** AOT / Unity / Blazor · **Status:** Done
+- **Progress (Wave 3B):** Implemented reflection-free static IL dispatchers (`VmStaticDispatchRules`, `VmImporter` `<dm_*>`/`<dc_*>`/`<dfr_*>`/`<dfw_*>`/`<da_*>`/`<di_*>`/`<dk_*>`/`<db_*>`/`<du_*>` helpers, and `RuntimeProfileGating.AllowsManagedVm`) unlocking `Virtualization` across `Default`, `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm` with zero dynamic reflection calls on restricted profiles.
 - **Threat Addressed:** `RuntimeProfileGating` currently disables `Virtualization` completely on `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm` because `Obfy.VmRuntime` calls `MethodBase.Invoke`, `FieldInfo.GetValue`/`SetValue`, `Array.CreateInstance`, and `Activator.CreateInstance` — leaving AOT/Unity/WASM apps with zero code virtualization.
 - **Architecture Fit:** Add a `VmDispatchMode` (or automatic selection when `RuntimeProfile != Default`) in `VirtualizationObfuscator` / `VmImporter`: instead of reflection-based `_methods[i].Invoke(...)` and `_fields[i].GetValue(...)`, `VmImporter` generates **ahead-of-time typed static trampoline delegates/switch dispatchers** inside the target assembly for every distinct method signature, field access, `newobj`, and `newarr`/`box`/`unbox` referenced by the virtualized bytecode!
 - **Profile Compatibility:**
@@ -1154,7 +1159,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-034 — Distributed stack-allocated inline strings (`stackalloc char[]`)
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL / AOT · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL / AOT · **Status:** Done
+- **Progress (Wave 3A):** Implemented distributed inline `char[]` string decoding (`StringEncryptionSettings.InlineStrings`) across all 4 profiles with per-site keystream decoding and zero central string table or `Aes` dependencies.
 - **Threat Addressed:** Centralized `_s` string tables and `Aes.Create()` runtime helpers create a single dumpable choke point, add noticeable startup/WASM size bloat (`System.Security.Cryptography.Aes` pulls large crypto code in Blazor WASM), and are easy to batch-decrypt statically.
 - **Architecture Fit:** Alternative `StringEncryptionAlgorithm` mode (e.g., `StackInline` or `InlineStackAlloc`) in `StringEncryptionObfuscator` (and `SourceStringEncryptor`) that emits **distributed, per-string inline decoding** at the call site or into small per-string/per-type helpers with zero central table and zero crypto API dependencies.
 - **Profile Compatibility:**
@@ -1194,7 +1200,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-036 — Overload induction renaming
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL (`SymbolRenaming`) · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL (`SymbolRenaming`) · **Status:** Done
+- **Progress (Wave 3A):** Implemented signature-scoped Overload Induction renaming (`SymbolRenamingSettings.OverloadInduction`) across both single-module and closed-set pipelines.
 - **Threat Addressed:** Currently `NameGenerator._used` enforces **global** uniqueness across the entire assembly (`_used.Add(candidate)`), meaning every single method, field, and property gets a distinct name. An attacker knows each obfuscated name uniquely identifies a single member, aiding cross-referencing and call-graph tracking.
 - **Architecture Fit:** Enhancement to `SymbolRenamingObfuscator` + `NameGenerator` (`NamingScope` / `UseOverloadInduction` setting). Because the CLR distinguishes methods by `(Name, MethodSig)` (and fields/properties by `(Name, TypeSig)` in IL metadata!), unrelated members with different signatures in the same type — and members across different types — can intentionally **reuse the exact same obfuscated name**!
 - **Profile Compatibility:**
@@ -1419,7 +1426,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### Wave 2 — High-ROI Hardening (`P0`/`P1`)
 
-- [ ] **OBF-016** _(In Progress)_ Implement Integrity-Bound Encryption Keys ("Integrity Encryption"): wired `StringEncryption`, `ConstantEncryption`, and `ResourceEncryption` keys to live PE SHA-256 + `Verify()` fail-closed + `Volatile` publication _(remaining: `MethodEncryption` & `VmSeed` key entanglement in Wave 2E)_
+- [x] **OBF-016** Implement Integrity-Bound Encryption Keys ("Integrity Encryption"): coupled all 5 engines (`StringEncryption`, `ConstantEncryption`, `ResourceEncryption`, `MethodEncryption`, and `Virtualization`) to live PE SHA-256 + `<AntiTamper>.Verify()` fail-closed + `Volatile` publication
 - [ ] **OBF-017** _(In Progress)_ Upgrade `EncryptionHelper`/`DecryptorIl` to per-entry salted ARX stream cipher, shuffled key reconstruction, and masked RVA `<Blob>` framing _(remaining: split key fields & Anti-RE helper self-protection)_
 - [ ] **OBF-018** _(In Progress)_ Add distinct multi-entry-point `(xorKey, offset)` masks and salted ARX cipher in `StringEncryption` _(remaining: multi-class partitioning, caller-derived salt, VM string-pool encryption, opt-out `CacheStrings`)_
 - [ ] **OBF-019** _(In Progress)_ Add pre-computed `.cctor` caches (zero warm allocations) and masked call-site indices in `ConstantEncryption` _(remaining: stateless zero-allocation arithmetic/Feistel IL cipher & inline MBA splitting)_
@@ -1429,20 +1436,20 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [ ] **OBF-023** _(In Progress)_ Add OS platform gate, Linux `TracerPid` check, `ntdll!NtQueryInformationProcess` (`7`/`30`/`31`), profiler env checks, and `500ms` deep-check throttling _(remaining: `ThreadHideFromDebugger`, macOS `sysctl`, startup-hook/`HarmonyLib` detection, real `Stopwatch` check, watchdog thread, stealth RASP modes)_
 - [x] **OBF-024** Expand `AntiDump` PE header wipe safely (`PE\0\0` + COFF timestamps), cover `dbgcore.dll`, add Windows ARM64 stub, and use atomic writes + `FlushInstructionCache`
 - [ ] **OBF-025** _(In Progress)_ Implement Authenticode `CheckSum` & `DataDirectory[4]` exclusion in `AntiTamper` / `AssemblyHashComputer` _(remaining: in-memory IL hashing / `AllowInMemoryLoad`, remove single `_v`, multi-point verification)_
-- [ ] **OBF-026** Replace dead junk loops in `AntiDecompiler` with verifiable live-method decompiler-breaking constructs (`filter`, irreducible loops, `modopt` overloads)
+- [x] **OBF-026** Replace dead junk loops in `AntiDecompiler` with verifiable live-method decompiler-breaking constructs (`ExceptionHandlerType.Filter`, `endfilter`, dead `Switch`, irreducible 2-entry loop, and `ControlFlowFlattener` preamble compatibility)
 - [ ] **OBF-027** Upgrade `MethodEncryption` to per-method CSPRNG stream cipher, encrypted RVA-located metadata table, batched `VirtualProtect`, post-decrypt `_blob` zeroing, and lazy per-type mode
 - [ ] **OBF-028** _(In Progress)_ Harden `Virtualization`: rolling IP-dependent keystream, masked dispatch, `VmOp.Switch`, exact-size frames, and cached `Ldstr` _(remaining: removing static `_opMap`/`_xorKey`, encrypted pools, superoperators, obfuscated resolvers, complexity selection)_
 - [ ] **OBF-029** Harden `NativePacker` / `host.c` / `PackedBootstrap`: encrypt & obfuscate `BOOTSTRAP`, white-box/host-hash key derivation, authenticate `.runtimeconfig.json`, strip `DOTNET_*` hook vars, add native anti-debug, `FILE_SHARE_READ`, pinned `byte[]`, and forward host integrity digest
 - [ ] **OBF-030** _(In Progress)_ Harden `ManagedLauncherPacker`: AES-256-GCM encrypt payload under randomized resource name, self-obfuscate launcher (`StringEncryption` + `ControlFlow` + `SymbolRenaming`), pin & zero memory, and respect `.NET 8+` payload TFMs _(remaining: compression, `ConstantEncryption`/`MetadataRemoval` on launcher, clean/replace raw payload option)_
-- [ ] **OBF-031** _(In Progress)_ Harden `SymbolRenaming` & `MetadataRemoval`: `GenericParam` renaming, granular XAML preservation, and 6 extra removable attributes done _(remaining: `EntryPoint` renaming, closed-set internal virtual/interface renaming, opt-in `StripNullabilityAttributes`/`StripAssemblyMetadata` settings split)_
+- [ ] **OBF-031** _(In Progress)_ Harden `SymbolRenaming` & `MetadataRemoval`: `GenericParam` renaming, granular XAML preservation, 6 extra removable attributes, and opt-in `StripAssemblyMetadata` done _(remaining: `EntryPoint` renaming, closed-set internal virtual/interface renaming, opt-in `StripNullabilityAttributes` settings split)_
 
 ### Wave 3 — Strategic New Obfuscation Methods (`P1`/`P2`)
 
-- [ ] **OBF-032** Implement Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation pass (all 4 profiles)
-- [ ] **OBF-033** Implement reflection-free delegate-dispatch VM unlocking virtualization on `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`
-- [ ] **OBF-034** Implement distributed stack-allocated inline strings (`stackalloc char[]` / `Span<char>`) (all 4 profiles)
+- [x] **OBF-032** Implement Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation pass (verifiable Int32 binary expressions + runtime-opaque inline MBA constants across all 4 profiles)
+- [x] **OBF-033** Implement reflection-free static-dispatch VM unlocking `Virtualization` on `Default`, `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`
+- [x] **OBF-034** Implement distributed inline `char[]` string decoding (`StringEncryption.InlineStrings`) with zero central table or `Aes` across all 4 profiles
 - [ ] **OBF-035** Implement `[NoInlining]` method outlining & encoded call trampolines (all 4 profiles)
-- [ ] **OBF-036** Implement overload induction renaming (signature-scoped name reuse)
+- [x] **OBF-036** Implement overload induction renaming (signature-scoped name reuse across single-module and closed-set pipelines)
 - [ ] **OBF-037** Add native Webcil (`.wasm`) container support + automatic Unity/Blazor exclusions and `link.xml` / `ILLink.Descriptors.xml` generation
 - [ ] **OBF-038** Build polymorphic Approach-B VM generator and expand ISA (EH `try/catch/finally`, `switch`, generics, `byref`/structs)
 - [ ] **OBF-039** Implement full XAML / BAML resource rewriting (WPF / WinUI / MAUI opt-in)

@@ -20,7 +20,7 @@ public class VmPolicyAndHardeningTests
     [InlineData(RuntimeProfile.NativeAot)]
     [InlineData(RuntimeProfile.UnityIl2Cpp)]
     [InlineData(RuntimeProfile.BlazorWasm)]
-    public async Task VirtualizationObfuscator_IsEnabled_IsFalseOnRestrictedProfiles_AndPipelineDoesNotSkipLiteralEncryption(
+    public async Task VirtualizationObfuscator_IsEnabled_IsTrueOnRestrictedProfiles_AndSkipsLiteralEncryptionForSelectedMethods(
         RuntimeProfile profile)
     {
         var logger = new Mock<ILogger<VirtualizationObfuscator>>();
@@ -34,10 +34,8 @@ public class VmPolicyAndHardeningTests
             Virtualization = { Enabled = true }
         };
 
-        vmObfuscator.IsEnabled(settings).ShouldBeFalse();
+        vmObfuscator.IsEnabled(settings).ShouldBeTrue();
 
-        // Direct ObfuscationPipeline run (without RuntimeProfileGating.Apply mutating settings)
-        // must neither run Virtualization nor cause String/Constant encryption to skip methods.
         const string source = """
             public static class Lib
             {
@@ -59,12 +57,19 @@ public class VmPolicyAndHardeningTests
         var result = await pipeline.ExecuteAsync(context);
         result.Success.ShouldBeTrue(result.ErrorMessage);
 
-        module.Types.ShouldNotContain(t => t.Name == "Vm");
+        var vmType = module.Types.Single(t => t.Namespace == "Obfy.Runtime" && t.Name == "Vm");
+        var run = vmType.FindMethod("Run")!;
         var lib = module.Types.Single(t => t.Name == "Lib");
-        lib.FindMethod("Secret")!.Body.Instructions.ShouldNotContain(
-            i => i.OpCode == OpCodes.Ldstr && Equals(i.Operand, "profile-secret"));
-        lib.FindMethod("Number")!.Body.Instructions.ShouldNotContain(
-            i => i.OpCode == OpCodes.Ldc_I4 && Equals(i.Operand, 123456));
+        lib.FindMethod("Secret")!.Body.Instructions.ShouldContain(
+            i => i.OpCode == OpCodes.Call && i.Operand == run);
+        lib.FindMethod("Number")!.Body.Instructions.ShouldContain(
+            i => i.OpCode == OpCodes.Call && i.Operand == run);
+
+        VmExecuteHarness.Invoke(module, asm =>
+        {
+            var t = asm.GetType("Lib")!;
+            return ((string)t.GetMethod("Secret")!.Invoke(null, null)!, (int)t.GetMethod("Number")!.Invoke(null, null)!);
+        }).ShouldBe(("profile-secret", 123456));
     }
 
     [Fact]

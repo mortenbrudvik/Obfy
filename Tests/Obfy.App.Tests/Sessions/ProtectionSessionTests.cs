@@ -1233,12 +1233,16 @@ public class ProtectionSessionTests
 
         var snapshot = session.GetSnapshot();
         snapshot.Level.ShouldBe("Aggressive");
-        foreach (var id in new[] { "methodEncryption", "antiDump", "antiTamper", "dependencyEmbedding", "virtualization" })
+        foreach (var id in new[] { "methodEncryption", "antiDump", "antiTamper", "dependencyEmbedding" })
         {
             var technique = snapshot.Techniques.Single(t => t.Id == id);
             technique.Available.ShouldBeFalse(id);
             technique.UnavailableReason.ShouldBe("Not available for NativeAOT");
         }
+
+        var virtualization = snapshot.Techniques.Single(t => t.Id == "virtualization");
+        virtualization.Available.ShouldBeTrue();
+        virtualization.UnavailableReason.ShouldBeNull();
 
         snapshot.Techniques.Single(t => t.Id == "methodEncryption").Enabled.ShouldBeTrue(); // stored value kept
         snapshot.Techniques.Single(t => t.Id == "antiTamper").Enabled.ShouldBeTrue(); // stored value kept
@@ -1289,7 +1293,7 @@ public class ProtectionSessionTests
             session.UpdateSetting("runtimeProfile", profile);
 
             session.GetSnapshot().Techniques.Where(t => !t.Available).Select(t => t.Id).ShouldBe(
-                new[] { "dependencyEmbedding", "antiDump", "antiTamper", "virtualization", "methodEncryption", "packing" },
+                new[] { "dependencyEmbedding", "antiDump", "antiTamper", "methodEncryption", "packing" },
                 ignoreOrder: true,
                 profile);
         }
@@ -1320,7 +1324,11 @@ public class ProtectionSessionTests
         options["integerThreshold"].ShouldBe(9);
         options["algorithm"].ShouldBe("Xor");
         options.Keys.ShouldBe(
-            new[] { "algorithm", "encryptIntegers", "encryptLongs", "encryptFloats", "encryptDoubles", "integerThreshold", "skipCommonFloats", "skipCommonDoubles" },
+            new[]
+            {
+                "algorithm", "encryptIntegers", "encryptLongs", "encryptFloats", "encryptDoubles",
+                "integerThreshold", "skipCommonFloats", "skipCommonDoubles", "enableMbaExpressions"
+            },
             ignoreOrder: true);
     }
 

@@ -8,7 +8,7 @@ export const hostTechniqueIds = [
 ];
 
 /** The techniques that the runtime profile rules out (GatedByProfile in ProtectionSession). */
-export const gatedIds = ["dependencyEmbedding", "antiDump", "antiTamper", "virtualization", "methodEncryption", "packing"];
+export const gatedIds = ["dependencyEmbedding", "antiDump", "antiTamper", "methodEncryption", "packing"];
 
 const levelOn: Record<string, string[]> = {
   Minimal: ["symbolRenaming", "metadataRemoval"],
@@ -23,10 +23,10 @@ const levelOn: Record<string, string[]> = {
 /** The options each technique carries, with the values the host's defaults give. */
 const options: Record<string, Record<string, unknown>> = {
   dependencyEmbedding: { includePatterns: ["*.dll"], excludePatterns: ["*.resources.dll"] },
-  stringEncryption: { algorithm: "Aes256", minStringLength: 3 },
+  stringEncryption: { algorithm: "Aes256", minStringLength: 3, inlineStrings: false },
   constantEncryption: {
     algorithm: "Xor", encryptIntegers: true, encryptLongs: true, encryptFloats: true, encryptDoubles: true,
-    integerThreshold: 2, skipCommonFloats: true, skipCommonDoubles: true,
+    integerThreshold: 2, skipCommonFloats: true, skipCommonDoubles: true, enableMbaExpressions: false,
   },
   resourceEncryption: { algorithm: "Aes256" },
   antiDecompiler: { injectJunkTypes: true, addSuppressIldasmAttribute: true, addDecoyAttributes: true, junkTypeCount: 5, junkMethodsPerType: 3 },
@@ -37,8 +37,9 @@ const options: Record<string, Record<string, unknown>> = {
   symbolRenaming: {
     mode: "Unreadable", renameTypes: true, renameMethods: true, renameFields: true, renameProperties: true,
     renameParameters: true, renameEvents: true, renameNamespaces: true, preservePublicApi: false, preserveXaml: false,
+    overloadInduction: false,
   },
-  metadataRemoval: { removeDebugInfo: true, removeAttributes: true, stripDocumentation: true },
+  metadataRemoval: { removeDebugInfo: true, removeAttributes: true, stripDocumentation: true, stripAssemblyMetadata: false },
   assemblyMerge: { internalize: true },
   signing: { keyFile: "", passwordEnvironmentVariable: "" },
   packing: { rid: "win-x64" },

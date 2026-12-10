@@ -5,8 +5,9 @@ namespace Obfy.Core.Utilities;
 
 /// <summary>
 /// Disables PE/kernel32 protections (method IL encryption, anti-dump), anti-tamper, AssemblyResolve
-/// embedding, native packing, and the managed VM on NativeAOT, Unity IL2CPP, and Blazor WASM.
-/// Anti-debug stays enabled but omits kernel32 P/Invoke (see <c>AntiDebugObfuscator</c>).
+/// embedding, and native packing on NativeAOT, Unity IL2CPP, and Blazor WASM.
+/// Anti-debug stays enabled but omits kernel32 P/Invoke (see <c>AntiDebugObfuscator</c>), and the
+/// managed VM stays enabled using reflection-free static IL dispatchers.
 /// <see cref="Apply(ObfySettings, ICollection{string})"/> mutates the working clone of <see cref="ObfySettings"/>
 /// (callers are cloned first by <c>SettingsPreparer</c>) and records report warnings.
 /// </summary>
@@ -18,8 +19,7 @@ public static class RuntimeProfileGating
     public static bool AllowsAntiTamper(RuntimeProfile profile) =>
         profile is RuntimeProfile.Default;
 
-    public static bool AllowsManagedVm(RuntimeProfile profile) =>
-        profile is RuntimeProfile.Default;
+    public static bool AllowsManagedVm(RuntimeProfile profile) => true;
 
     public static bool AllowsKernel32PInvoke(RuntimeProfile profile) =>
         profile is RuntimeProfile.Default;
@@ -93,13 +93,6 @@ public static class RuntimeProfileGating
             settings.Packing.Enabled = false;
             warnings.Add(
                 $"Native packing disabled for {label}: it emits a framework-dependent host that is not used on this runtime.");
-        }
-
-        if (!AllowsManagedVm(settings.RuntimeProfile) && settings.Virtualization.Enabled)
-        {
-            settings.Virtualization.Enabled = false;
-            warnings.Add(
-                $"Virtualization disabled for {label}: the managed VM uses MethodBase.Invoke and is not supported on this runtime.");
         }
     }
 }

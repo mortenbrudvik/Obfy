@@ -176,6 +176,7 @@ describe("TechniqueDetail", () => {
       "metadataRemoval.removeDebugInfo": false,
       "metadataRemoval.removeAttributes": false,
       "metadataRemoval.stripDocumentation": false,
+      "metadataRemoval.stripAssemblyMetadata": false,
     });
   });
 

@@ -153,47 +153,53 @@ public class ControlFlowObfuscator : IObfuscator
         if (intensity <= 0)
             return false;
 
-        if (method.Body.HasExceptionHandlers)
+        var startIndex = 0;
+        var hasEh = method.Body.HasExceptionHandlers;
+        if (hasEh && !ControlFlowFlattener.TryGetLeadingEhPreambleEnd(method, out startIndex))
         {
             // Flattening rebuilds the body and would invalidate EH ranges. Opaque predicates
             // still raise the bar for try/catch/using/await methods.
             return ApplyOpaquePredicates(method, intensity, random, predicateRefs);
         }
 
-        if (method.Body.Instructions.Count < 10)
-            return isHelper && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
+        if (method.Body.Instructions.Count - startIndex < 10)
+            return (isHelper || hasEh) && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
 
         if (random.Next(100) >= intensity)
             return false;
 
-        if (ControlFlowFlattener.Flatten(method, random))
+        if (ControlFlowFlattener.Flatten(method, random, startIndex))
             return true;
 
         var instructions = method.Body.Instructions;
         var lastIndex = instructions.Count - 1;
-        for (var i = 0; i < lastIndex; i++)
+        for (var i = startIndex; i < lastIndex; i++)
         {
             if (instructions[i].OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch
                 or FlowControl.Return or FlowControl.Throw ||
                 instructions[i].OpCode.Code == Code.Jmp)
             {
-                return isHelper && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
+                return (isHelper || hasEh) && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
             }
         }
 
-        return FlattenLinearMethod(method, random);
+        if (FlattenLinearMethod(method, random, startIndex))
+            return true;
+
+        return hasEh && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
     }
 
-    private static bool FlattenLinearMethod(MethodDef method, Random random)
+    private static bool FlattenLinearMethod(MethodDef method, Random random, int startIndex = 0)
     {
         var body = method.Body;
         var instructions = body.Instructions;
-        if (instructions.Count < 8)
+        var suffixCount = instructions.Count - startIndex;
+        if (suffixCount < 8)
             return false;
 
-        foreach (var instr in instructions)
+        for (var i = startIndex; i < instructions.Count; i++)
         {
-            if (instr.OpCode.Code is Code.Jmp or Code.Leave or Code.Leave_S)
+            if (instructions[i].OpCode.Code is Code.Jmp or Code.Leave or Code.Leave_S or Code.Endfilter or Code.Endfinally)
                 return false;
         }
 
@@ -202,7 +208,7 @@ public class ControlFlowObfuscator : IObfuscator
             return false;
 
         const int chunkSize = 4;
-        var work = instructions.Take(instructions.Count - 1).ToList();
+        var work = instructions.Skip(startIndex).Take(suffixCount - 1).ToList();
         if (work.Count < 4)
             return false;
 
@@ -263,7 +269,7 @@ public class ControlFlowObfuscator : IObfuscator
                 : new ControlFlowFlattener.BlockExit(ControlFlowFlattener.BlockExitKind.ReturnOrThrow);
         }
 
-        return ControlFlowFlattener.FlattenPreparedBlocks(method, chunks, exits, random);
+        return ControlFlowFlattener.FlattenPreparedBlocks(method, chunks, exits, random, startIndex);
     }
 
     private static bool ApplyOpaquePredicates(
@@ -281,12 +287,21 @@ public class ControlFlowObfuscator : IObfuscator
         if (depthBefore == null)
             return false;
 
+        var startIndex = 0;
+        if (body.HasExceptionHandlers &&
+            body.ExceptionHandlers.All(static eh => eh.HandlerType == ExceptionHandlerType.Filter) &&
+            ControlFlowFlattener.TryGetLeadingEhPreambleEnd(method, out var preambleEnd) &&
+            instructions.Count - preambleEnd > 2)
+        {
+            startIndex = preambleEnd;
+        }
+
         // Insert opaque predicates only at reachable zero-stack-depth points that are neither
         // immediately after a prefix/unconditional transfer, between a tail. call and ret,
         // nor on an EH boundary.
         var clampedIntensity = Math.Clamp(intensity, 1, 100);
         var positions = new List<int>();
-        for (var i = 0; i < instructions.Count - 1; i++)
+        for (var i = startIndex; i < instructions.Count - 1; i++)
         {
             if (depthBefore[i] != 0)
                 continue;

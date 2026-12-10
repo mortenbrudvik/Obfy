@@ -731,7 +731,7 @@ public class EndToEndObfuscationTests
     }
 
     [Fact]
-    public async Task Virtualization_NativeAotProfile_LeavesBody()
+    public async Task Virtualization_NativeAotProfile_VirtualizesAndExecutesWithoutReflection()
     {
         const string source = "public static class Lib { public static int Add(int a, int b) => a + b; }";
         var dir = Path.Combine(Path.GetTempPath(), $"obfy-e2e-vm-aot-{Guid.NewGuid():N}");
@@ -752,9 +752,12 @@ public class EndToEndObfuscationTests
             var result = await CreateService().ObfuscateAsync(input, output, settings);
             result.Success.ShouldBeTrue(result.ErrorMessage);
 
-            using var loaded = ModuleDefMD.Load(File.ReadAllBytes(output));
-            AssertNotVmStub(loaded, "Lib", "Add");
-            loaded.Types.ShouldNotContain(t => t.Name == "Vm");
+            using (var loaded = ModuleDefMD.Load(File.ReadAllBytes(output)))
+            {
+                AssertVmStub(loaded, "Lib", "Add");
+                loaded.Types.ShouldContain(t => t.Namespace == "Obfy.Runtime" && t.Name == "Vm");
+            }
+            LoadAndInvoke(output, "Lib", "Add", 3, 4).ShouldBe(7);
         }
         finally
         {

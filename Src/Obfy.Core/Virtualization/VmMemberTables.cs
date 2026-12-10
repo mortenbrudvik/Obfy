@@ -7,24 +7,49 @@ namespace Obfy.Core.Virtualization;
 /// </summary>
 public sealed class VmMemberTables
 {
+    public const byte CallFlag = 1;
+    public const byte CallvirtFlag = 2;
+    public const byte NewobjFlag = 4;
+
     private readonly Dictionary<string, ushort> _methodKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ushort> _fieldKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ushort> _typeKeys = new(StringComparer.Ordinal);
 
     public List<IMethod> Methods { get; } = new();
+    public List<byte> MethodCallFlags { get; } = new();
     public List<IField> Fields { get; } = new();
+    public List<bool> FieldIsStatic { get; } = new();
     public List<ITypeDefOrRef> Types { get; } = new();
 
-    public ushort AddMethod(IMethod method)
+    internal readonly record struct Checkpoint(int MethodCount, int FieldCount, int TypeCount, byte[] MethodCallFlags);
+
+    public ushort AddMethod(IMethod method) => AddMethod(method, 0);
+
+    public ushort AddMethod(IMethod method, byte callFlags)
     {
         ArgumentNullException.ThrowIfNull(method);
-        return Add(Methods, _methodKeys, method, method.MDToken, ScopeKey(method.DeclaringType), method.FullName);
+        var id = Add(Methods, _methodKeys, method, method.MDToken, ScopeKey(method.DeclaringType), method.FullName);
+        if (id >= MethodCallFlags.Count)
+            MethodCallFlags.Add(callFlags);
+        else if (callFlags != 0)
+            MethodCallFlags[id] |= callFlags;
+        return id;
     }
 
     public ushort AddField(IField field)
     {
         ArgumentNullException.ThrowIfNull(field);
-        return Add(Fields, _fieldKeys, field, field.MDToken, ScopeKey(field.DeclaringType), field.FullName);
+        var isStatic = field.ResolveFieldDef()?.IsStatic ?? false;
+        return AddField(field, isStatic);
+    }
+
+    public ushort AddField(IField field, bool isStatic)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        var id = Add(Fields, _fieldKeys, field, field.MDToken, ScopeKey(field.DeclaringType), field.FullName);
+        if (id >= FieldIsStatic.Count)
+            FieldIsStatic.Add(isStatic);
+        return id;
     }
 
     public ushort AddType(ITypeDefOrRef type)
@@ -33,10 +58,25 @@ public sealed class VmMemberTables
         return Add(Types, _typeKeys, type, type.MDToken, ScopeKey(type), type.FullName);
     }
 
+    internal Checkpoint CaptureCheckpoint() =>
+        new(Methods.Count, Fields.Count, Types.Count, MethodCallFlags.ToArray());
+
+    internal void Rollback(Checkpoint checkpoint)
+    {
+        Rollback(checkpoint.MethodCount, checkpoint.FieldCount, checkpoint.TypeCount);
+        var restoreCount = Math.Min(MethodCallFlags.Count, checkpoint.MethodCallFlags.Length);
+        for (var i = 0; i < restoreCount; i++)
+            MethodCallFlags[i] = checkpoint.MethodCallFlags[i];
+    }
+
     internal void Rollback(int methodCount, int fieldCount, int typeCount)
     {
         Truncate(Methods, _methodKeys, methodCount);
+        if (MethodCallFlags.Count > methodCount)
+            MethodCallFlags.RemoveRange(methodCount, MethodCallFlags.Count - methodCount);
         Truncate(Fields, _fieldKeys, fieldCount);
+        if (FieldIsStatic.Count > fieldCount)
+            FieldIsStatic.RemoveRange(fieldCount, FieldIsStatic.Count - fieldCount);
         Truncate(Types, _typeKeys, typeCount);
     }
 

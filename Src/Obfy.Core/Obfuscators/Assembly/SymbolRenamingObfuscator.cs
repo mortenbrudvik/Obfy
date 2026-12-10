@@ -76,6 +76,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             var fieldRenames = new Dictionary<FieldDef, string>();
             var propertyRenames = new Dictionary<PropertyDef, string>();
             var eventRenames = new Dictionary<EventDef, string>();
+            var genericParamRenames = new Dictionary<GenericParam, string>();
             var namespaceRenames = new Dictionary<string, string>(StringComparer.Ordinal);
             var namespaceTargets = new Dictionary<string, List<TypeDef>>(StringComparer.Ordinal);
             var parameterRenameMethods = new List<MethodDef>();
@@ -84,12 +85,13 @@ public class SymbolRenamingObfuscator : IObfuscator
             var xamlReferencedTypes = settings.PreserveXaml
                 ? XamlAssemblyInspector.CollectReferencedTypes(module)
                 : null;
+            var contextXamlTypes = settings.PreserveXaml ? context.XamlExcludedTypes : null;
             var preservedEnclosingTypes = CollectPreservedEnclosingTypes(
                 module,
                 context.Settings.Exclusions,
                 xamlReferencedTypes,
                 closedSetBamlTypes: null,
-                context.XamlExcludedTypes);
+                contextXamlTypes);
 
             foreach (var type in module.GetTypes())
             {
@@ -99,7 +101,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                     !type.IsGlobalModuleType &&
                     RuntimeInjection.ShouldRename(context, type) &&
                     (IsXamlReferencedType(type, xamlReferencedTypes) ||
-                     IsXamlReferencedType(type, context.XamlExcludedTypes) ||
+                     IsXamlReferencedType(type, contextXamlTypes) ||
                      ObfuscatorHelpers.LooksLikeXamlBindable(type)))
                 {
                     xamlBindableSeen++;
@@ -110,16 +112,20 @@ public class SymbolRenamingObfuscator : IObfuscator
                         context,
                         context.Settings.Exclusions,
                         context.Settings.Inclusions,
-                        context.Warnings,
-                        xamlReferencedTypes))
+                        context.Warnings))
                 {
                     continue;
                 }
 
+                var xamlPreservation = GetXamlPreservation(
+                    type,
+                    xamlReferencedTypes,
+                    closedSetBamlTypes: null,
+                    contextXamlTypes);
                 var effectiveInclusions = IsRenamableInjectedHelper(context, type)
                     ? EmptyInclusions
                     : context.Settings.Inclusions;
-                var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes);
+                var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes, xamlPreservation);
 
                 // Rename type
                 if (settings.RenameTypes && canRenameType)
@@ -134,7 +140,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 {
                     foreach (var method in type.Methods)
                     {
-                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings))
+                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation))
                             continue;
 
                         if (settings.RenameMethods)
@@ -149,12 +155,25 @@ public class SymbolRenamingObfuscator : IObfuscator
                     }
                 }
 
+                CollectGenericParameterRenames(
+                    type,
+                    settings,
+                    context.Settings.Exclusions,
+                    effectiveInclusions,
+                    preservedEnclosingTypes,
+                    xamlPreservation,
+                    xamlReferencedTypes,
+                    closedSetBamlTypes: null,
+                    contextXamlTypes,
+                    context.Warnings,
+                    genericParamRenames);
+
                 // Rename fields
                 if (settings.RenameFields)
                 {
                     foreach (var field in type.Fields)
                     {
-                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings))
+                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation))
                         {
                             var newName = _nameGenerator.Generate(field.Name, settings.Mode);
                             fieldRenames[field] = newName;
@@ -167,14 +186,14 @@ public class SymbolRenamingObfuscator : IObfuscator
                 {
                     CollectPropertyRenames(
                         type, settings, context.Settings.Exclusions, effectiveInclusions,
-                        context, propertyRenames, methodRenames);
+                        context, propertyRenames, methodRenames, xamlPreservation);
                 }
 
                 if (settings.RenameEvents)
                 {
                     CollectEventRenames(
                         type, settings, context.Settings.Exclusions, effectiveInclusions,
-                        context, eventRenames, methodRenames);
+                        context, eventRenames, methodRenames, xamlPreservation);
                 }
 
                 if (settings.RenameNamespaces &&
@@ -226,6 +245,9 @@ public class SymbolRenamingObfuscator : IObfuscator
                 method.Name = newName;
                 stats.MethodsRenamed++;
             }
+
+            foreach (var (gp, newName) in genericParamRenames)
+                gp.Name = newName;
 
             foreach (var (field, newName) in fieldRenames)
             {
@@ -328,12 +350,14 @@ public class SymbolRenamingObfuscator : IObfuscator
         var namespaceRenames = new Dictionary<string, string>(StringComparer.Ordinal);
         var plans = new List<(ModuleDef Module, ObfySettings Settings, PipelineContext Context, ClosedSetRenamePlan Plan)>(modules.Count);
 
+        var anyPreserveXaml = false;
         HashSet<string>? closedSetBamlTypes = null;
         foreach (var (module, settings, _) in modules)
         {
             if (!settings.SymbolRenaming.PreserveXaml)
                 continue;
 
+            anyPreserveXaml = true;
             var bamlTypes = XamlAssemblyInspector.CollectBamlReferencedTypes(module);
             if (bamlTypes.Count > 0)
             {
@@ -355,7 +379,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             ObfuscationAttributeRules.WarnIfInclusionsMatchedNothing(
                 module, settings, moduleContext.Warnings);
             CollectClosedSetRenames(
-                module, settings, moduleContext, plan, namespaceRenames, closedSetBamlTypes, cancellationToken);
+                module, settings, moduleContext, plan, namespaceRenames, closedSetBamlTypes, anyPreserveXaml, cancellationToken);
             plan.Stopwatch.Stop();
         }
 
@@ -450,6 +474,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         ClosedSetRenamePlan plan,
         Dictionary<string, string> namespaceRenames,
         IReadOnlySet<string>? closedSetBamlTypes,
+        bool anyPreserveXaml,
         CancellationToken cancellationToken)
     {
         var settings = moduleSettings.SymbolRenaming;
@@ -457,12 +482,13 @@ public class SymbolRenamingObfuscator : IObfuscator
         var moduleXamlTypes = settings.PreserveXaml
             ? XamlAssemblyInspector.CollectConnectorTypes(module)
             : null;
+        var contextXamlTypes = anyPreserveXaml ? moduleContext.XamlExcludedTypes : null;
         var preservedEnclosingTypes = CollectPreservedEnclosingTypes(
             module,
             moduleSettings.Exclusions,
             moduleXamlTypes,
             closedSetBamlTypes,
-            moduleContext.XamlExcludedTypes);
+            contextXamlTypes);
 
         foreach (var type in module.GetTypes())
         {
@@ -473,7 +499,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 RuntimeInjection.ShouldRename(moduleContext, type) &&
                 (IsXamlReferencedType(type, moduleXamlTypes) ||
                  IsXamlReferencedType(type, closedSetBamlTypes) ||
-                 IsXamlReferencedType(type, moduleContext.XamlExcludedTypes) ||
+                 IsXamlReferencedType(type, contextXamlTypes) ||
                  ObfuscatorHelpers.LooksLikeXamlBindable(type)))
             {
                 plan.XamlBindableSeen++;
@@ -484,17 +510,20 @@ public class SymbolRenamingObfuscator : IObfuscator
                     moduleContext,
                     moduleSettings.Exclusions,
                     moduleSettings.Inclusions,
-                    moduleContext.Warnings,
-                    moduleXamlTypes,
-                    closedSetBamlTypes))
+                    moduleContext.Warnings))
             {
                 continue;
             }
 
+            var xamlPreservation = GetXamlPreservation(
+                type,
+                moduleXamlTypes,
+                closedSetBamlTypes,
+                contextXamlTypes);
             var effectiveInclusions = IsRenamableInjectedHelper(moduleContext, type)
                 ? EmptyInclusions
                 : moduleSettings.Inclusions;
-            var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes);
+            var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes, xamlPreservation);
 
             if (settings.RenameTypes && canRenameType)
             {
@@ -507,7 +536,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 foreach (var method in type.Methods)
                 {
-                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings))
+                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation))
                         continue;
 
                     if (settings.RenameMethods)
@@ -522,11 +551,24 @@ public class SymbolRenamingObfuscator : IObfuscator
                 }
             }
 
+            CollectGenericParameterRenames(
+                type,
+                settings,
+                moduleSettings.Exclusions,
+                effectiveInclusions,
+                preservedEnclosingTypes,
+                xamlPreservation,
+                moduleXamlTypes,
+                closedSetBamlTypes,
+                contextXamlTypes,
+                moduleContext.Warnings,
+                plan.GenericParamRenames);
+
             if (settings.RenameFields)
             {
                 foreach (var field in type.Fields)
                 {
-                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings))
+                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation))
                     {
                         var newName = _nameGenerator.Generate(field.Name, settings.Mode);
                         plan.FieldRenames[field] = newName;
@@ -539,14 +581,14 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 CollectPropertyRenames(
                     type, settings, moduleSettings.Exclusions, effectiveInclusions,
-                    moduleContext, plan.PropertyRenames, plan.MethodRenames);
+                    moduleContext, plan.PropertyRenames, plan.MethodRenames, xamlPreservation);
             }
 
             if (settings.RenameEvents)
             {
                 CollectEventRenames(
                     type, settings, moduleSettings.Exclusions, effectiveInclusions,
-                    moduleContext, plan.EventRenames, plan.MethodRenames);
+                    moduleContext, plan.EventRenames, plan.MethodRenames, xamlPreservation);
             }
 
             if (settings.RenameNamespaces &&
@@ -588,6 +630,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             method.Name = newName;
             stats.MethodsRenamed++;
         }
+
+        foreach (var (gp, newName) in plan.GenericParamRenames)
+            gp.Name = newName;
 
         foreach (var (field, newName) in plan.FieldRenames)
         {
@@ -1735,6 +1780,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         public Dictionary<FieldDef, string> FieldRenames { get; } = new();
         public Dictionary<PropertyDef, string> PropertyRenames { get; } = new();
         public Dictionary<EventDef, string> EventRenames { get; } = new();
+        public Dictionary<GenericParam, string> GenericParamRenames { get; } = new();
         public Dictionary<string, List<TypeDef>> NamespaceTargets { get; } = new(StringComparer.Ordinal);
         public List<MethodDef> ParameterRenameMethods { get; } = new();
         public int XamlBindableSeen { get; set; }
@@ -1754,8 +1800,20 @@ public class SymbolRenamingObfuscator : IObfuscator
                 if (!string.IsNullOrEmpty(type.Name))
                     reserved.Add(type.Name.String);
 
+                foreach (var gp in type.GenericParameters)
+                {
+                    if (!string.IsNullOrEmpty(gp.Name))
+                        reserved.Add(gp.Name.String);
+                }
+
                 foreach (var method in type.Methods)
                 {
+                    foreach (var gp in method.GenericParameters)
+                    {
+                        if (!string.IsNullOrEmpty(gp.Name))
+                            reserved.Add(gp.Name.String);
+                    }
+
                     var name = method.Name.String;
                     if (string.IsNullOrEmpty(name))
                         continue;
@@ -1808,7 +1866,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         InclusionRules inclusions,
         PipelineContext context,
         Dictionary<PropertyDef, string> propertyRenames,
-        Dictionary<MethodDef, string> methodRenames)
+        Dictionary<MethodDef, string> methodRenames,
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
     {
         HashSet<string>? blockedIndexerNames = null;
         Dictionary<string, string>? indexerNames = null;
@@ -1816,7 +1875,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         foreach (var property in type.Properties)
         {
             if (IsIndexer(property) &&
-                !CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings))
+                !CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation))
             {
                 blockedIndexerNames ??= new HashSet<string>(StringComparer.Ordinal);
                 blockedIndexerNames.Add(property.Name.String);
@@ -1825,7 +1884,7 @@ public class SymbolRenamingObfuscator : IObfuscator
 
         foreach (var property in type.Properties)
         {
-            if (!CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings))
+            if (!CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation))
                 continue;
 
             var originalName = property.Name.String;
@@ -1872,11 +1931,12 @@ public class SymbolRenamingObfuscator : IObfuscator
         InclusionRules inclusions,
         PipelineContext context,
         Dictionary<EventDef, string> eventRenames,
-        Dictionary<MethodDef, string> methodRenames)
+        Dictionary<MethodDef, string> methodRenames,
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
     {
         foreach (var evt in type.Events)
         {
-            if (!CanRenameEvent(evt, settings, exclusions, inclusions, context.Warnings))
+            if (!CanRenameEvent(evt, settings, exclusions, inclusions, context.Warnings, xamlPreservation))
                 continue;
 
             var newName = _nameGenerator.Generate(evt.Name, settings.Mode);
@@ -1900,14 +1960,201 @@ public class SymbolRenamingObfuscator : IObfuscator
         RuntimeInjection.IsInjectedHelper(context, type) &&
         RuntimeInjection.ShouldRename(context, type);
 
+    private enum XamlPreservationKind
+    {
+        None = 0,
+        ContextHint = 1,
+        BamlOrConnector = 2
+    }
+
+    private static XamlPreservationKind GetXamlPreservation(
+        TypeDef type,
+        IReadOnlySet<string>? xamlReferencedTypes,
+        IReadOnlySet<string>? closedSetBamlTypes,
+        IReadOnlySet<string>? contextXamlTypes)
+    {
+        var kind = XamlPreservationKind.None;
+        for (var current = type; current != null; current = current.DeclaringType)
+        {
+            if (IsXamlReferencedType(current, xamlReferencedTypes) ||
+                IsXamlReferencedType(current, closedSetBamlTypes))
+            {
+                return XamlPreservationKind.BamlOrConnector;
+            }
+
+            if (IsXamlReferencedType(current, contextXamlTypes))
+                kind = XamlPreservationKind.ContextHint;
+        }
+
+        return kind;
+    }
+
+    private void CollectGenericParameterRenames(
+        TypeDef type,
+        SymbolRenamingSettings settings,
+        ExclusionRules exclusions,
+        InclusionRules inclusions,
+        IReadOnlySet<TypeDef>? preservedEnclosingTypes,
+        XamlPreservationKind xamlPreservation,
+        IReadOnlySet<string>? xamlReferencedTypes,
+        IReadOnlySet<string>? closedSetBamlTypes,
+        IReadOnlySet<string>? contextXamlTypes,
+        ICollection<string> warnings,
+        Dictionary<GenericParam, string> genericParamRenames)
+    {
+        if ((settings.RenameTypes || settings.RenameParameters) &&
+            type.HasGenericParameters &&
+            CanRenameTypeGenericParameters(type, settings, inclusions, preservedEnclosingTypes, xamlPreservation))
+        {
+            var preservedInheritedCount = CountPreservedInheritedGenericParams(
+                type,
+                settings,
+                inclusions,
+                preservedEnclosingTypes,
+                xamlReferencedTypes,
+                closedSetBamlTypes,
+                contextXamlTypes);
+
+            foreach (var gp in type.GenericParameters)
+            {
+                if (gp.Number < preservedInheritedCount || string.IsNullOrEmpty(gp.Name))
+                    continue;
+
+                var inheritedName = TryFindInheritedGenericParamRename(type, gp, genericParamRenames);
+                genericParamRenames[gp] = inheritedName ?? _nameGenerator.Generate(gp.Name, settings.Mode);
+            }
+        }
+
+        if (settings.RenameMethods || settings.RenameParameters)
+        {
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasGenericParameters)
+                    continue;
+
+                if (!CanRenameMethodGenericParameters(method, settings, exclusions, inclusions, warnings, xamlPreservation))
+                    continue;
+
+                foreach (var gp in method.GenericParameters)
+                {
+                    if (!string.IsNullOrEmpty(gp.Name))
+                        genericParamRenames[gp] = _nameGenerator.Generate(gp.Name, settings.Mode);
+                }
+            }
+        }
+    }
+
+    private static string? TryFindInheritedGenericParamRename(
+        TypeDef type,
+        GenericParam gp,
+        IReadOnlyDictionary<GenericParam, string> genericParamRenames)
+    {
+        for (var enclosing = type.DeclaringType; enclosing != null; enclosing = enclosing.DeclaringType)
+        {
+            if (!enclosing.HasGenericParameters)
+                continue;
+
+            foreach (var encGp in enclosing.GenericParameters)
+            {
+                if (encGp.Number == gp.Number && genericParamRenames.TryGetValue(encGp, out var inheritedName))
+                    return inheritedName;
+            }
+        }
+
+        return null;
+    }
+
+    private static int CountPreservedInheritedGenericParams(
+        TypeDef type,
+        SymbolRenamingSettings settings,
+        InclusionRules inclusions,
+        IReadOnlySet<TypeDef>? preservedEnclosingTypes,
+        IReadOnlySet<string>? xamlReferencedTypes,
+        IReadOnlySet<string>? closedSetBamlTypes,
+        IReadOnlySet<string>? contextXamlTypes)
+    {
+        for (var enclosing = type.DeclaringType; enclosing != null; enclosing = enclosing.DeclaringType)
+        {
+            if (!enclosing.HasGenericParameters)
+                continue;
+
+            var encXaml = GetXamlPreservation(enclosing, xamlReferencedTypes, closedSetBamlTypes, contextXamlTypes);
+            if (!CanRenameTypeGenericParameters(enclosing, settings, inclusions, preservedEnclosingTypes, encXaml))
+                return enclosing.GenericParameters.Count;
+        }
+
+        return 0;
+    }
+
+    private static bool CanRenameTypeGenericParameters(
+        TypeDef type,
+        SymbolRenamingSettings settings,
+        InclusionRules inclusions,
+        IReadOnlySet<TypeDef>? preservedEnclosingTypes,
+        XamlPreservationKind xamlPreservation)
+    {
+        if (xamlPreservation != XamlPreservationKind.None)
+            return false;
+
+        if (preservedEnclosingTypes is not null && preservedEnclosingTypes.Contains(type))
+            return false;
+
+        if (settings.PreservePublicApi && IsExternallyVisible(type))
+            return false;
+
+        if (type.IsImport || type.IsRuntimeSpecialName || type.IsSpecialName)
+            return false;
+
+        if (ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.Renaming))
+            return false;
+
+        if (inclusions.HasAny && !TypeMatchedInclusions(type, inclusions))
+            return false;
+
+        return true;
+    }
+
+    private bool CanRenameMethodGenericParameters(
+        MethodDef method,
+        SymbolRenamingSettings settings,
+        ExclusionRules exclusions,
+        InclusionRules inclusions,
+        ICollection<string> warnings,
+        XamlPreservationKind xamlPreservation)
+    {
+        if (method.IsConstructor || method.IsStaticConstructor)
+            return false;
+
+        if (method.DeclaringType.Module.EntryPoint == method)
+            return false;
+
+        if (settings.PreservePublicApi && IsExternallyVisible(method))
+            return false;
+
+        if (method.IsRuntimeSpecialName || method.IsSpecialName)
+            return false;
+
+        if (ObfuscatorHelpers.MethodMatchesExclusion(method, exclusions))
+            return false;
+
+        if (IsMemberProtected(method, exclusions, warnings))
+            return false;
+
+        if (!ObfuscationAttributeRules.MatchesInclusions(method.DeclaringType, method, inclusions))
+            return false;
+
+        if (IsMethodPreservedForXaml(method, settings, xamlPreservation))
+            return false;
+
+        return true;
+    }
+
     private static bool ShouldSkipType(
         TypeDef type,
         PipelineContext context,
         ExclusionRules exclusions,
         InclusionRules inclusions,
-        ICollection<string> warnings,
-        IReadOnlySet<string>? xamlReferencedTypes = null,
-        IReadOnlySet<string>? closedSetBamlTypes = null)
+        ICollection<string> warnings)
     {
         if (!RuntimeInjection.ShouldRename(context, type))
             return true;
@@ -1924,13 +2171,6 @@ public class SymbolRenamingObfuscator : IObfuscator
 
             if (exclusions.Types.Any(t => ObfuscatorHelpers.MatchesTypePattern(current, t)))
                 return true;
-
-            if (IsXamlReferencedType(current, xamlReferencedTypes) ||
-                IsXamlReferencedType(current, closedSetBamlTypes) ||
-                IsXamlReferencedType(current, context.XamlExcludedTypes))
-            {
-                return true;
-            }
 
             if (ObfuscatorHelpers.HasExcludedAttribute(current, exclusions))
                 return true;
@@ -2014,8 +2254,12 @@ public class SymbolRenamingObfuscator : IObfuscator
         TypeDef type,
         SymbolRenamingSettings settings,
         InclusionRules inclusions,
-        IReadOnlySet<TypeDef>? preservedEnclosingTypes = null)
+        IReadOnlySet<TypeDef>? preservedEnclosingTypes = null,
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
     {
+        if (xamlPreservation != XamlPreservationKind.None)
+            return false;
+
         if (preservedEnclosingTypes is not null && preservedEnclosingTypes.Contains(type))
             return false;
 
@@ -2045,7 +2289,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         SymbolRenamingSettings settings,
         ExclusionRules exclusions,
         InclusionRules inclusions,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
     {
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
@@ -2066,6 +2311,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (!ObfuscationAttributeRules.MatchesInclusions(method.DeclaringType, method, inclusions))
+            return false;
+
+        if (IsMethodPreservedForXaml(method, settings, xamlPreservation))
             return false;
 
         if (method.HasOverrides)
@@ -2195,12 +2443,44 @@ public class SymbolRenamingObfuscator : IObfuscator
     private static bool TypeMatchedInclusions(TypeDef type, InclusionRules inclusions) =>
         ObfuscationAttributeRules.MatchesInclusions(type, null, inclusions);
 
+    private static bool IsMethodPreservedForXaml(
+        MethodDef method,
+        SymbolRenamingSettings settings,
+        XamlPreservationKind xamlPreservation)
+    {
+        return xamlPreservation switch
+        {
+            XamlPreservationKind.BamlOrConnector => true,
+            XamlPreservationKind.ContextHint => !method.IsPrivate || IsLikelyXamlEventHandler(method),
+            _ => settings.PreserveXaml &&
+                 IsLikelyXamlEventHandler(method) &&
+                 ObfuscatorHelpers.LooksLikeXamlBindable(method.DeclaringType)
+        };
+    }
+
+    private static bool IsLikelyXamlEventHandler(MethodDef method)
+    {
+        var sig = method.MethodSig;
+        if (sig is null || sig.Params.Count != 2 || sig.RetType.RemovePinnedAndModifiers()?.ElementType != ElementType.Void)
+            return false;
+
+        var first = sig.Params[0].RemovePinnedAndModifiers()?.FullName;
+        if (!string.Equals(first, "System.Object", StringComparison.Ordinal))
+            return false;
+
+        var second = sig.Params[1].RemovePinnedAndModifiers()?.FullName;
+        return second is not null &&
+               (string.Equals(second, "System.EventArgs", StringComparison.Ordinal) ||
+                second.EndsWith("EventArgs", StringComparison.Ordinal));
+    }
+
     private bool CanRenameEvent(
         EventDef evt,
         SymbolRenamingSettings settings,
         ExclusionRules exclusions,
         InclusionRules inclusions,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
     {
         if (settings.PreservePublicApi && (IsExternallyVisible(evt.AddMethod) || IsExternallyVisible(evt.RemoveMethod)))
             return false;
@@ -2214,6 +2494,12 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (inclusions.HasAny && !TypeMatchedInclusions(evt.DeclaringType, inclusions))
             return false;
 
+        if (xamlPreservation != XamlPreservationKind.None &&
+            ((evt.AddMethod is { IsPrivate: false }) || (evt.RemoveMethod is { IsPrivate: false })))
+        {
+            return false;
+        }
+
         if (!AllAccessorsRenamable(EventAccessors(evt), settings, exclusions, inclusions, warnings))
             return false;
 
@@ -2225,9 +2511,13 @@ public class SymbolRenamingObfuscator : IObfuscator
         SymbolRenamingSettings settings,
         ExclusionRules exclusions,
         InclusionRules inclusions,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
     {
         if (settings.PreservePublicApi && IsExternallyVisible(field))
+            return false;
+
+        if (xamlPreservation != XamlPreservationKind.None && !field.IsPrivate)
             return false;
 
         if (field.IsRuntimeSpecialName || field.IsSpecialName)
@@ -2250,7 +2540,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         SymbolRenamingSettings settings,
         ExclusionRules exclusions,
         InclusionRules inclusions,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
     {
         var isPublic = (property.GetMethod?.IsPublic ?? false) || (property.SetMethod?.IsPublic ?? false);
         var isExternallyVisible = IsExternallyVisible(property.GetMethod) || IsExternallyVisible(property.SetMethod);
@@ -2271,6 +2562,12 @@ public class SymbolRenamingObfuscator : IObfuscator
 
         if (inclusions.HasAny && !TypeMatchedInclusions(property.DeclaringType, inclusions))
             return false;
+
+        if (xamlPreservation != XamlPreservationKind.None &&
+            ((property.GetMethod is { IsPrivate: false }) || (property.SetMethod is { IsPrivate: false })))
+        {
+            return false;
+        }
 
         if (settings.PreserveXaml && isPublic &&
             !(property.GetMethod?.IsStatic ?? false) &&

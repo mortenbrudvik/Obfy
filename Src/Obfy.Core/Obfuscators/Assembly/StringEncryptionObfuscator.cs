@@ -54,15 +54,15 @@ public class StringEncryptionObfuscator : IObfuscator
             var cursor = new VariantCursor();
 
             // Build decryptor type with several entry points so a single Decrypt(int) is not a
-            // decompiler signature for every string. Defer adding to module until count > 0.
+            // decompiler signature for every string. Defer .cctor key emission and adding to module
+            // until count > 0 (or fallback registration) so unused runs leave no dead decryptor.
             var decryptorType = CreateDecryptorType(
                 module,
-                key,
                 settings.Algorithm,
                 variantParams,
-                out var decryptVariants,
-                out var cctorPrefixCount,
-                out var cctorPrefixLocalCount);
+                out var keyField,
+                out var indexXorFields,
+                out var decryptVariants);
             if (decryptVariants.Count == 0)
                 throw new InvalidOperationException("String decryptor was not injected.");
 
@@ -110,10 +110,40 @@ public class StringEncryptionObfuscator : IObfuscator
             var encryptedResources = settings.EncryptResourceStrings
                 && EncryptResourceStrings(module, decryptorType, key, settings, stats, context);
 
+            var cctorPrefixCount = 0;
+            var cctorPrefixLocalCount = 0;
+
             if (encryptedStrings.Count > 0 || encryptedResources)
             {
+                var bridgeSecret = context.IntegrityBridgeSecret;
+                var embeddedKey = DecryptorIl.MaskKey(key, bridgeSecret);
+                var cctor = InitializeDecryptorCctor(
+                    module,
+                    decryptorType,
+                    keyField,
+                    embeddedKey,
+                    variantParams,
+                    indexXorFields,
+                    out cctorPrefixCount,
+                    out cctorPrefixLocalCount);
+                if (bridgeSecret is { Length: 32 })
+                    context.IntegrityBoundKeyFields.Add((cctor, keyField));
+
                 RuntimeInjection.AddType(context, decryptorType);
                 StoreEncryptedStrings(module, decryptorType, encryptedStrings, cctorPrefixCount, cctorPrefixLocalCount);
+            }
+            else if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
+            {
+                // Fallback only runs at P24 (after AntiTamper P22), so keep realKey unmasked.
+                InitializeDecryptorCctor(
+                    module,
+                    decryptorType,
+                    keyField,
+                    key,
+                    variantParams,
+                    indexXorFields,
+                    out cctorPrefixCount,
+                    out cctorPrefixLocalCount);
             }
 
             if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
@@ -122,6 +152,7 @@ public class StringEncryptionObfuscator : IObfuscator
                     module,
                     context,
                     decryptorType,
+                    keyField,
                     key,
                     settings,
                     encryptedStrings,
@@ -250,6 +281,7 @@ public class StringEncryptionObfuscator : IObfuscator
         private readonly ModuleDef _module;
         private readonly PipelineContext _context;
         private readonly TypeDef _decryptorType;
+        private readonly FieldDef _keyField;
         private readonly byte[] _key;
         private readonly StringEncryptionSettings _settings;
         private readonly List<byte[]> _encryptedStrings;
@@ -264,6 +296,7 @@ public class StringEncryptionObfuscator : IObfuscator
             ModuleDef module,
             PipelineContext context,
             TypeDef decryptorType,
+            FieldDef keyField,
             byte[] key,
             StringEncryptionSettings settings,
             List<byte[]> encryptedStrings,
@@ -277,6 +310,7 @@ public class StringEncryptionObfuscator : IObfuscator
             _module = module;
             _context = context;
             _decryptorType = decryptorType;
+            _keyField = keyField;
             _key = key;
             _settings = settings;
             _encryptedStrings = encryptedStrings;
@@ -309,9 +343,15 @@ public class StringEncryptionObfuscator : IObfuscator
 
             if (added > 0)
             {
+                var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
+                var trailingUnmask = cctorBody is not null
+                    ? DecryptorIl.ExtractTrailingUnmask(cctorBody, _cctorPrefixCount, _keyField)
+                    : null;
                 if (!_module.Types.Contains(_decryptorType))
                     RuntimeInjection.AddType(_context, _decryptorType);
                 StoreEncryptedStrings(_module, _decryptorType, _encryptedStrings, _cctorPrefixCount, _cctorPrefixLocalCount);
+                if (trailingUnmask is { } unmask && cctorBody is not null)
+                    DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
             }
 
             return added;
@@ -320,12 +360,11 @@ public class StringEncryptionObfuscator : IObfuscator
 
     private static TypeDef CreateDecryptorType(
         ModuleDef module,
-        byte[] key,
         EncryptionAlgorithm algorithm,
         (int XorKey, int Offset)[] variantParams,
-        out IReadOnlyList<DecryptVariant> decryptVariants,
-        out int cctorPrefixCount,
-        out int cctorPrefixLocalCount)
+        out FieldDef keyField,
+        out FieldDef[] indexXorFields,
+        out IReadOnlyList<DecryptVariant> decryptVariants)
     {
         // Create internal static class for decryption
         var typeDef = new TypeDefUser(
@@ -336,7 +375,7 @@ public class StringEncryptionObfuscator : IObfuscator
         typeDef.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract;
 
         // Add key field
-        var keyField = new FieldDefUser(
+        keyField = new FieldDefUser(
             "_k",
             new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
             FieldAttributes.Private | FieldAttributes.Static);
@@ -362,16 +401,8 @@ public class StringEncryptionObfuscator : IObfuscator
         var utf16 = DecryptorIl.CreateUtf16ToString(module);
         typeDef.Methods.Add(utf16);
 
-        var cctor = new MethodDefUser(
-            ".cctor",
-            MethodSig.CreateStatic(module.CorLibTypes.Void),
-            MethodAttributes.Private | MethodAttributes.Static |
-            MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
-        var body = new CilBody { InitLocals = true };
-        cctor.Body = body;
-        DecryptorIl.EmitEncodedKey(body, module, keyField, key);
-
         var variants = new List<DecryptVariant>(variantParams.Length);
+        indexXorFields = new FieldDef[variantParams.Length];
         for (var v = 0; v < variantParams.Length; v++)
         {
             var xorFieldName = v == 0 ? "_x" : "_x" + (v + 1);
@@ -380,11 +411,9 @@ public class StringEncryptionObfuscator : IObfuscator
                 new FieldSig(module.CorLibTypes.Int32),
                 FieldAttributes.Private | FieldAttributes.Static);
             typeDef.Fields.Add(indexXorField);
+            indexXorFields[v] = indexXorField;
 
             var (xorKey, offset) = variantParams[v];
-            body.Instructions.Add(Instruction.CreateLdcI4(xorKey));
-            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
-
             var methodName = v == 0 ? "Decrypt" : "Decrypt" + (v + 1);
             var decryptMethod = DecryptorIl.CreateStringDecrypt(
                 module, keyField, stringsField, cacheField, indexXorField, bytesDecrypt, utf16, methodName, offset);
@@ -393,13 +422,40 @@ public class StringEncryptionObfuscator : IObfuscator
         }
 
         decryptVariants = variants;
+        return typeDef;
+    }
+
+    private static MethodDef InitializeDecryptorCctor(
+        ModuleDef module,
+        TypeDef typeDef,
+        FieldDef keyField,
+        byte[] embeddedKey,
+        (int XorKey, int Offset)[] variantParams,
+        FieldDef[] indexXorFields,
+        out int cctorPrefixCount,
+        out int cctorPrefixLocalCount)
+    {
+        var cctor = new MethodDefUser(
+            ".cctor",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Private | MethodAttributes.Static |
+            MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
+        var body = new CilBody { InitLocals = true };
+        cctor.Body = body;
+        DecryptorIl.EmitEncodedKey(body, module, keyField, embeddedKey);
+
+        for (var v = 0; v < variantParams.Length; v++)
+        {
+            body.Instructions.Add(Instruction.CreateLdcI4(variantParams[v].XorKey));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorFields[v]));
+        }
+
         cctorPrefixCount = body.Instructions.Count;
         cctorPrefixLocalCount = body.Variables.Count;
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
-
-        return typeDef;
+        return cctor;
     }
 
     private static void StoreEncryptedStrings(

@@ -86,12 +86,12 @@ public class ClosedSetProcessor : IClosedSetProcessor
             if (protectedMembers.Count > 0)
             {
                 _logger.LogWarning(
-                    "{Count} closed-set member(s) already contain Obfy runtime helper types; run refused",
+                    "{Count} closed-set member(s) already contain Obfy runtime helper types or structural protection markers; run refused",
                     protectedMembers.Count);
                 return ClosedSetResult.Failed(
                     $"Closed-set obfuscation stopped: {string.Join(", ", protectedMembers)} "
                     + (protectedMembers.Count == 1 ? "is" : "are")
-                    + " already protected (Obfy runtime helper types are present). Running Obfy on its own output "
+                    + " already protected (Obfy runtime helper types or structural protection markers are present). Running Obfy on its own output "
                     + "would inject them twice and can corrupt the result. Protect the original builds instead.",
                     loadFailures);
             }

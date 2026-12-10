@@ -130,6 +130,34 @@ public class PipelineContext
 
     internal ConstantEncryptionObfuscator.PendingFallback? ConstantEncryptionFallback { get; set; }
 
+    private byte[]? _integrityBridgeSecret;
+
+    /// <summary>
+    /// 32-byte CSPRNG bridge secret shared between key-emitting encryption passes (P10/P11/P15) and
+    /// <see cref="AntiTamperObfuscator"/> (P22). Lazily created only when anti-tamper is active for
+    /// the current runtime profile.
+    /// </summary>
+    internal byte[]? IntegrityBridgeSecret
+    {
+        get
+        {
+            if (_integrityBridgeSecret is null &&
+                Settings.Protection.AntiTamper.Enabled &&
+                !Utilities.RuntimeProfileGating.BlocksAntiTamper(Settings.RuntimeProfile))
+            {
+                _integrityBridgeSecret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            }
+
+            return _integrityBridgeSecret;
+        }
+    }
+
+    /// <summary>
+    /// Decryptor <c>(.cctor, keyField)</c> pairs created before P22 whose keys were masked with
+    /// <see cref="IntegrityBridgeSecret"/> and must be wired to <c>&lt;AntiTamper&gt;::UnmaskKey</c>.
+    /// </summary>
+    internal List<(MethodDef Cctor, FieldDef KeyField)> IntegrityBoundKeyFields { get; } = new();
+
     /// <summary>
     /// Tracks injected <c>&lt;ResourceDecryptor&gt;..cctor</c> per module so symbol renaming
     /// can inspect or update the decryptor table for derived <c>.resources</c> names.

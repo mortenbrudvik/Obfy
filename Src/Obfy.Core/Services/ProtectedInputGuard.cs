@@ -1,24 +1,26 @@
 using dnlib.DotNet;
+using Obfy.Core.Models;
+using Obfy.Core.Obfuscators.Assembly;
 using Obfy.Core.Pipeline;
 using Obfy.Core.Utilities;
 
 namespace Obfy.Core.Services;
 
 /// <summary>
-/// Spots an assembly that already carries Obfy's injected runtime helpers (<c>Obfy.Runtime.*</c>).
+/// Spots an assembly that already carries Obfy's injected runtime helpers (<c>Obfy.Runtime.*</c>)
+/// or structural protection markers left after symbol renaming.
 /// Every injector adds a hard-coded-name helper type unconditionally, so a second run would duplicate
 /// those types and, for resource strings, encrypt twice, which corrupts values at runtime. The guard stops
 /// the run before anything is written.
 /// Benign metadata attributes (<c>Obfy.Runtime.WatermarkAttribute</c>) are ignored so re-obfuscating a
 /// watermarked assembly triggers watermark replacement rather than failing.
-/// Helper types that symbol renaming already renamed away are not recognisable and do not collide with the
-/// next run's hard-coded names. The repo's own self-obfuscation inputs (obfy, Obfy.Core, Logging.Core, etc.)
-/// define no <c>Obfy.Runtime</c> types: Obfy.VmRuntime travels as an embedded resource.
+/// The repo's own self-obfuscation inputs (obfy, Obfy.Core, Logging.Core, etc.) define no blocking
+/// <c>Obfy.Runtime</c> types or protection blobs: Obfy.VmRuntime travels as an embedded resource.
 /// </summary>
 internal static class ProtectedInputGuard
 {
     public static bool ContainsInjectedHelpers(ModuleDef module) =>
-        module.GetTypes().Any(IsBlockingRuntimeHelper);
+        module.GetTypes().Any(IsBlockingRuntimeHelper) || HasProtectedStructuralMarker(module);
 
     /// <summary>
     /// Scans non-excluded input files before merging and returns the path of the first input that
@@ -52,6 +54,208 @@ internal static class ProtectedInputGuard
         return null;
     }
 
+    private static bool HasProtectedStructuralMarker(ModuleDef module)
+    {
+        if (ResourceEncryptionObfuscator.ContainsObfyResourceLoader(module))
+            return true;
+
+        foreach (var resource in module.Resources)
+        {
+            if (resource is EmbeddedResource &&
+                resource.Name.String.StartsWith(DependencyEmbeddingObfuscator.ResourcePrefix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        foreach (var type in module.GetTypes())
+        {
+            if (!type.IsAbstract || !type.IsSealed)
+                continue;
+
+            var typeName = type.Name?.String;
+            if (!string.IsNullOrEmpty(typeName) &&
+                typeName.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (HasProtectedHelperShape(type))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasProtectedHelperShape(TypeDef type)
+    {
+        var byteArrayCount = 0;
+        var byteArrayArrayCount = 0;
+        var stringArrayCount = 0;
+        var int32Count = 0;
+        var intArrayCount = 0;
+        var longArrayCount = 0;
+        var floatArrayCount = 0;
+        var doubleArrayCount = 0;
+
+        foreach (var field in type.Fields)
+        {
+            if (!field.IsStatic)
+                continue;
+
+            if (field.HasFieldRVA && field.InitialValue is { Length: > 0 } init &&
+                (IsAntiTamperBlob(init) || IsMethodEncryptionBlob(init)))
+            {
+                return true;
+            }
+
+            var sig = field.FieldSig?.Type?.RemovePinnedAndModifiers();
+            if (sig is null)
+                continue;
+
+            if (sig.ElementType == ElementType.I4)
+            {
+                int32Count++;
+                continue;
+            }
+
+            if (sig is not SZArraySig arraySig)
+                continue;
+
+            var elemSig = arraySig.Next?.RemovePinnedAndModifiers();
+            if (elemSig is null)
+                continue;
+
+            switch (elemSig.ElementType)
+            {
+                case ElementType.U1:
+                    byteArrayCount++;
+                    break;
+                case ElementType.String:
+                    stringArrayCount++;
+                    break;
+                case ElementType.I4:
+                    intArrayCount++;
+                    break;
+                case ElementType.I8:
+                    longArrayCount++;
+                    break;
+                case ElementType.R4:
+                    floatArrayCount++;
+                    break;
+                case ElementType.R8:
+                    doubleArrayCount++;
+                    break;
+                case ElementType.SZArray when IsByteArraySig(elemSig):
+                    byteArrayArrayCount++;
+                    break;
+            }
+        }
+
+        var hasIntToString = false;
+        var hasBytesToString = false;
+        var hasIntToInt = false;
+        var hasIntToLong = false;
+        var hasIntToFloat = false;
+        var hasIntToDouble = false;
+        var hasVmRun = false;
+
+        foreach (var method in type.Methods)
+        {
+            if (!method.IsStatic || method.MethodSig is not { HasThis: false } sig)
+                continue;
+
+            var ret = sig.RetType?.RemovePinnedAndModifiers();
+            if (ret is null)
+                continue;
+
+            if (sig.Params.Count == 1)
+            {
+                var p0 = sig.Params[0]?.RemovePinnedAndModifiers();
+                if (p0 is null)
+                    continue;
+
+                if (p0.ElementType == ElementType.I4)
+                {
+                    switch (ret.ElementType)
+                    {
+                        case ElementType.String:
+                            hasIntToString = true;
+                            break;
+                        case ElementType.I4:
+                            hasIntToInt = true;
+                            break;
+                        case ElementType.I8:
+                            hasIntToLong = true;
+                            break;
+                        case ElementType.R4:
+                            hasIntToFloat = true;
+                            break;
+                        case ElementType.R8:
+                            hasIntToDouble = true;
+                            break;
+                    }
+                }
+                else if (IsByteArraySig(p0) && ret.ElementType == ElementType.String)
+                {
+                    hasBytesToString = true;
+                }
+            }
+            else if (sig.Params.Count == 2 &&
+                     sig.Params[0]?.RemovePinnedAndModifiers()?.ElementType == ElementType.I4 &&
+                     IsArrayOf(sig.Params[1], ElementType.Object) &&
+                     ret.ElementType == ElementType.Object)
+            {
+                hasVmRun = true;
+            }
+        }
+
+        var isStringDecryptor =
+            byteArrayCount >= 1 &&
+            byteArrayArrayCount >= 1 &&
+            stringArrayCount >= 1 &&
+            int32Count >= 3 &&
+            hasIntToString &&
+            hasBytesToString;
+
+        var isConstantDecryptor =
+            byteArrayCount >= 2 &&
+            byteArrayArrayCount >= 1 &&
+            intArrayCount >= 1 &&
+            longArrayCount >= 1 &&
+            floatArrayCount >= 1 &&
+            doubleArrayCount >= 1 &&
+            hasIntToInt &&
+            hasIntToLong &&
+            hasIntToFloat &&
+            hasIntToDouble;
+
+        var isVirtualizationVm =
+            byteArrayCount >= 3 &&
+            intArrayCount >= 1 &&
+            hasVmRun;
+
+        return isStringDecryptor || isConstantDecryptor || isVirtualizationVm;
+    }
+
+    private static bool IsByteArraySig(TypeSig? sig) => IsArrayOf(sig, ElementType.U1);
+
+    private static bool IsArrayOf(TypeSig? sig, ElementType elementType) =>
+        sig?.RemovePinnedAndModifiers() is SZArraySig { Next: var next } &&
+        next?.RemovePinnedAndModifiers()?.ElementType == elementType;
+
+    private static bool IsAntiTamperBlob(byte[] init) =>
+        (init.Length == AssemblyHashComputer.BlobSize &&
+         init.AsSpan(0, AssemblyHashComputer.Magic.Length).SequenceEqual(AssemblyHashComputer.Magic)) ||
+        (init.Length == AssemblyHashComputer.BridgeBlobSize &&
+         init.AsSpan(0, AssemblyHashComputer.BridgeMagic.Length).SequenceEqual(AssemblyHashComputer.BridgeMagic));
+
+    private static bool IsMethodEncryptionBlob(byte[] init) =>
+        init.Length >= MethodEncryptionMetadata.BlobSize(1) &&
+        (init.Length - MethodEncryptionMetadata.MagicLength - MethodEncryptionMetadata.HeaderBytes) %
+        MethodEncryptionMetadata.EntryBytes == 0 &&
+        init.AsSpan(0, MethodEncryptionMetadata.MagicLength).SequenceEqual(MethodEncryptionMetadata.Magic);
+
     private static bool IsBlockingRuntimeHelper(TypeDef type) =>
         RuntimeInjection.IsRuntimeHelperFamily(type) && !IsBenignWatermarkAttribute(type);
 
@@ -71,6 +275,6 @@ internal static class ProtectedInputGuard
     /// <summary>The user-facing refusal. It names the file, never the full path.</summary>
     public static string Refusal(string inputPath) =>
         $"'{Path.GetFileName(inputPath)}' is already protected: it contains Obfy runtime helper types " +
-        "(Obfy.Runtime.*). Running Obfy on its own output would inject them twice and can corrupt the result. " +
-        "Protect the original build instead.";
+        "(Obfy.Runtime.*) or structural protection markers. Running Obfy on its own output would inject " +
+        "them twice and can corrupt the result. Protect the original build instead.";
 }

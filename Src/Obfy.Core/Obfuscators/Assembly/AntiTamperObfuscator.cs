@@ -44,7 +44,12 @@ public class AntiTamperObfuscator : IObfuscator
 
         try
         {
-            var antiTamperType = InjectAntiTamperType(module);
+            var bridgeSecret = context.IntegrityBoundKeyFields.Count > 0
+                ? context.IntegrityBridgeSecret
+                : null;
+            var hasBridge = bridgeSecret is { Length: 32 };
+
+            var antiTamperType = InjectAntiTamperType(module, bridgeSecret, out var unmaskMethod);
             RuntimeInjection.Register(context, antiTamperType);
 
             context.AntiTamperMetadata = AntiTamperMetadata.Injected;
@@ -73,6 +78,12 @@ public class AntiTamperObfuscator : IObfuscator
                     "Anti-tamper is enabled but no verification call was injected (no entry point and no module initializer).";
                 _logger.LogError("{Message}", noneInjected);
                 return Task.FromResult(ObfuscationResult.Failed(noneInjected));
+            }
+
+            if (hasBridge && unmaskMethod is not null)
+            {
+                foreach (var (cctor, keyField) in context.IntegrityBoundKeyFields)
+                    InjectUnmaskCall(cctor, keyField, unmaskMethod);
             }
 
             _logger.LogInformation("Applied {Count} anti-tamper protections", stats.ProtectionsApplied);
@@ -105,8 +116,15 @@ public class AntiTamperObfuscator : IObfuscator
         }
     }
 
-    private TypeDef InjectAntiTamperType(ModuleDef module)
+    private static TypeDef InjectAntiTamperType(
+        ModuleDef module,
+        byte[]? bridgeSecret,
+        out MethodDef? unmaskMethod)
     {
+        var hasBridge = bridgeSecret is { Length: 32 };
+        var blobSize = hasBridge ? AssemblyHashComputer.BridgeBlobSize : AssemblyHashComputer.BlobSize;
+        var magic = hasBridge ? AssemblyHashComputer.BridgeMagic : AssemblyHashComputer.Magic;
+
         // Create internal static class for anti-tamper
         var typeDef = new TypeDefUser(
             "Obfy.Runtime",
@@ -118,11 +136,13 @@ public class AntiTamperObfuscator : IObfuscator
         var blobType = new TypeDefUser("Obfy.Runtime", "<AntiTamperBlob>",
             FrameworkReferences.Type(module, "System", "ValueType"));
         blobType.Attributes = TypeAttributes.NestedPrivate | TypeAttributes.ExplicitLayout | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
-        blobType.ClassLayout = new ClassLayoutUser(1, (uint)AssemblyHashComputer.BlobSize);
+        blobType.ClassLayout = new ClassLayoutUser(1, (uint)blobSize);
         typeDef.NestedTypes.Add(blobType);
 
-        var blob = new byte[AssemblyHashComputer.BlobSize];
-        Buffer.BlockCopy(AssemblyHashComputer.Magic, 0, blob, 0, AssemblyHashComputer.Magic.Length);
+        var blob = new byte[blobSize];
+        Buffer.BlockCopy(magic, 0, blob, 0, magic.Length);
+        if (hasBridge)
+            Buffer.BlockCopy(bridgeSecret!, 0, blob, AssemblyHashComputer.BridgeSecretOffset, AssemblyHashComputer.BridgeSecretSize);
 
         var blobField = new FieldDefUser(
             "_blob",
@@ -139,7 +159,18 @@ public class AntiTamperObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(verifiedField);
 
-        var findOffset = CreateFindHashOffsetMethod(module);
+        FieldDef? bridgeField = null;
+        unmaskMethod = null;
+        if (hasBridge)
+        {
+            bridgeField = new FieldDefUser(
+                "_bridge",
+                new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
+                FieldAttributes.Private | FieldAttributes.Static);
+            typeDef.Fields.Add(bridgeField);
+        }
+
+        var findOffset = CreateFindHashOffsetMethod(module, hasBridge);
         typeDef.Methods.Add(findOffset);
 
         var readUInt16 = CreateReadUInt16Method(module);
@@ -154,12 +185,114 @@ public class AntiTamperObfuscator : IObfuscator
         var resolveStrongNameRange = CreateResolveStrongNameRangeMethod(module, readUInt16, readUInt32, tryRvaToOffset);
         typeDef.Methods.Add(resolveStrongNameRange);
 
-        var verifyMethod = CreateVerifyMethod(module, verifiedField, findOffset, resolveStrongNameRange);
+        var verifyMethod = CreateVerifyMethod(
+            module, verifiedField, blobField, bridgeField, findOffset, resolveStrongNameRange, hasBridge);
         typeDef.Methods.Add(verifyMethod);
+
+        if (hasBridge && bridgeField is not null)
+        {
+            unmaskMethod = CreateUnmaskKeyMethod(module, bridgeField, verifyMethod);
+            typeDef.Methods.Add(unmaskMethod);
+        }
 
         module.Types.Add(typeDef);
 
         return typeDef;
+    }
+
+    private static MethodDef CreateUnmaskKeyMethod(ModuleDef module, FieldDef bridgeField, MethodDef verifyMethod)
+    {
+        var method = new MethodDefUser(
+            "UnmaskKey",
+            MethodSig.CreateStatic(module.CorLibTypes.Void, new SZArraySig(module.CorLibTypes.Byte)),
+            MethodAttributes.Assembly | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var bridgeLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var iLocal = new Local(module.CorLibTypes.Int32);
+        body.Variables.Add(bridgeLocal);
+        body.Variables.Add(iLocal);
+
+        var retLabel = Instruction.Create(OpCodes.Ret);
+        var haveBridge = Instruction.Create(OpCodes.Ldloc, bridgeLocal);
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var loopBody = Instruction.Create(OpCodes.Ldarg_0);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retLabel));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bridgeField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveBridge));
+
+        // If a .cctor ran before Main() (CheckEntryPoint = true, CheckModuleInitializer = false),
+        // run Verify() now; if Verify() was patched to `ret`, _bridge remains null and key stays masked.
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, verifyMethod));
+        body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bridgeField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retLabel));
+
+        body.Instructions.Add(haveBridge);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retLabel));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Rem_Un));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+
+        body.Instructions.Add(retLabel);
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static void InjectUnmaskCall(MethodDef cctor, FieldDef keyField, MethodDef unmaskMethod)
+    {
+        if (cctor.Body is not { } body || body.Instructions.Count == 0)
+            throw new InvalidOperationException("Decryptor static constructor has no IL body.");
+
+        var lastIndex = body.Instructions.Count - 1;
+        if (body.Instructions[lastIndex].OpCode != OpCodes.Ret)
+            throw new InvalidOperationException("Decryptor static constructor does not end with ret.");
+
+        body.Instructions.Insert(lastIndex, Instruction.Create(OpCodes.Ldsfld, keyField));
+        body.Instructions.Insert(lastIndex + 1, Instruction.Create(OpCodes.Call, unmaskMethod));
+        if (body.MaxStack < 8)
+            body.MaxStack = 8;
+        body.UpdateInstructionOffsets();
     }
 
     private static MethodDef CreateReadUInt16Method(ModuleDef module)
@@ -869,7 +1002,7 @@ public class AntiTamperObfuscator : IObfuscator
         return method;
     }
 
-    private static MethodDef CreateFindHashOffsetMethod(ModuleDef module)
+    private static MethodDef CreateFindHashOffsetMethod(ModuleDef module, bool hasBridge)
     {
         var method = new MethodDefUser(
             "FindHashOffset",
@@ -890,7 +1023,8 @@ public class AntiTamperObfuscator : IObfuscator
         body.Variables.Add(maxLocal);
         body.Variables.Add(foundOffsetLocal);
 
-        var magic = AssemblyHashComputer.Magic;
+        var magic = hasBridge ? AssemblyHashComputer.BridgeMagic : AssemblyHashComputer.Magic;
+        var blobSize = hasBridge ? AssemblyHashComputer.BridgeBlobSize : AssemblyHashComputer.BlobSize;
         body.Instructions.Add(Instruction.CreateLdcI4(magic.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
         for (var m = 0; m < magic.Length; m++)
@@ -905,7 +1039,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.BlobSize));
+        body.Instructions.Add(Instruction.CreateLdcI4(blobSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Sub));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, maxLocal));
 
@@ -975,8 +1109,11 @@ public class AntiTamperObfuscator : IObfuscator
     private static MethodDef CreateVerifyMethod(
         ModuleDef module,
         FieldDef verifiedField,
+        FieldDef blobField,
+        FieldDef? bridgeField,
         MethodDef findOffset,
-        MethodDef resolveStrongNameRange)
+        MethodDef resolveStrongNameRange,
+        bool hasBridge)
     {
         var method = new MethodDefUser(
             "Verify",
@@ -985,6 +1122,10 @@ public class AntiTamperObfuscator : IObfuscator
 
         var body = new CilBody { InitLocals = true };
         method.Body = body;
+
+        var slotSize = hasBridge
+            ? AssemblyHashComputer.HashSize + AssemblyHashComputer.BridgeSecretSize
+            : AssemblyHashComputer.HashSize;
 
         var assemblyType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
         var environmentType = FrameworkReferences.Type(module, "System", "Environment");
@@ -1016,6 +1157,30 @@ public class AntiTamperObfuscator : IObfuscator
                  })
         {
             body.Variables.Add(local);
+        }
+
+        Local? maskedSecretLocal = null;
+        Local? bridgeLocal = null;
+        Local? rawBlobLocal = null;
+        MemberRef? initArray = null;
+        if (hasBridge)
+        {
+            maskedSecretLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+            bridgeLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+            rawBlobLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+            body.Variables.Add(maskedSecretLocal);
+            body.Variables.Add(bridgeLocal);
+            body.Variables.Add(rawBlobLocal);
+
+            var runtimeHelpers = FrameworkReferences.Type(module, "System.Runtime.CompilerServices", "RuntimeHelpers");
+            initArray = new MemberRefUser(
+                module,
+                "InitializeArray",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.Void,
+                    new ClassSig(FrameworkReferences.Type(module, "System", "Array")),
+                    new ValueTypeSig(FrameworkReferences.Type(module, "System", "RuntimeFieldHandle"))),
+                runtimeHelpers);
         }
 
         var getExecutingAssembly = new MemberRefUser(module, "GetExecutingAssembly",
@@ -1056,9 +1221,11 @@ public class AntiTamperObfuscator : IObfuscator
             bufferType);
 
         var skipLabel = Instruction.Create(OpCodes.Ret);
-        var markVerified = Instruction.Create(OpCodes.Ldc_I4_1);
+        var setVerified = Instruction.Create(OpCodes.Ldc_I4_1);
+        var markVerifiedFromMemory = hasBridge ? Instruction.Create(OpCodes.Volatile) : setVerified;
         var exitLabel = Instruction.Create(OpCodes.Ldstr, "Obfy anti-tamper: assembly integrity check failed");
 
+        body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, verifiedField));
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, skipLabel));
 
@@ -1085,7 +1252,7 @@ public class AntiTamperObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Call, getExecutingAssembly));
             var processPath = Instruction.Create(OpCodes.Call, getProcessPath);
             body.Instructions.Add(Instruction.Create(OpCodes.Beq, processPath));
-            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerified));
+            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerifiedFromMemory));
 
             body.Instructions.Add(processPath);
             body.Instructions.Add(Instruction.Create(OpCodes.Stloc, pathLocal));
@@ -1094,15 +1261,15 @@ public class AntiTamperObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, pathLocal));
             body.Instructions.Add(Instruction.Create(OpCodes.Call, isNullOrEmpty));
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, havePath));
-            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerified));
+            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerifiedFromMemory));
             body.Instructions.Add(skipPop);
-            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerified));
+            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerifiedFromMemory));
         }
         else
         {
             // No ProcessPath on this target (.NET Framework, netstandard, before .NET 6): an empty Location
             // is a single-file or in-memory load, which is documented as skipped.
-            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerified));
+            body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerifiedFromMemory));
         }
 
         body.Instructions.Add(havePath);
@@ -1128,7 +1295,7 @@ public class AntiTamperObfuscator : IObfuscator
         // status == 1 (comRva == 0 or non-PE host): skip only on ProcessPath fallback (single-file bundle host),
         // otherwise fail closed because a loaded managed PE must have a valid CLR header.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fromProcessPathLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, markVerified));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, markVerifiedFromMemory));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, exitLabel));
 
         body.Instructions.Add(findBlobLabel);
@@ -1142,7 +1309,7 @@ public class AntiTamperObfuscator : IObfuscator
         // Missing hash blob: skip if we fell back to ProcessPath (e.g. compressed single-file bundle),
         // otherwise FailFast because the on-disk assembly was tampered with.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fromProcessPathLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, markVerified));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, markVerifiedFromMemory));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, exitLabel));
 
         body.Instructions.Add(checkSnRange);
@@ -1166,10 +1333,10 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, hashLenLocal));
 
-        // Reject Authenticode boundary if it precedes the anti-tamper hash slot or exceeds file length.
+        // Reject Authenticode boundary if it precedes the anti-tamper hash (and bridge) slot or exceeds file length.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hashLenLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
+        body.Instructions.Add(Instruction.CreateLdcI4(slotSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, exitLabel));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hashLenLocal));
@@ -1184,11 +1351,11 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ble, copyStoredHash));
 
-        // Reject StrongName range overlapping the anti-tamper magic+hash blob [offset - 16, offset + 32).
+        // Reject StrongName range overlapping the anti-tamper magic+hash(+bridge) blob [offset - 16, offset + slotSize).
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, snOffLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
+        body.Instructions.Add(Instruction.CreateLdcI4(slotSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
         body.Instructions.Add(Instruction.Create(OpCodes.Bge, doZeroSn));
@@ -1232,8 +1399,23 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, blockCopy));
 
-        // Zero hash slot, PE OptionalHeader CheckSum (4 bytes), and DataDirectory[4] (8 bytes).
-        EmitZeroFixedRange(body, bytesLocal, iLocal, offsetLocal, AssemblyHashComputer.HashSize);
+        if (hasBridge)
+        {
+            body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.BridgeSecretSize));
+            body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, maskedSecretLocal!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bytesLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+            body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
+            body.Instructions.Add(Instruction.Create(OpCodes.Add));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, maskedSecretLocal!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.BridgeSecretSize));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, blockCopy));
+        }
+
+        // Zero hash (+ bridge) slot, PE OptionalHeader CheckSum (4 bytes), and DataDirectory[4] (8 bytes).
+        EmitZeroFixedRange(body, bytesLocal, iLocal, offsetLocal, slotSize);
         EmitZeroFixedRange(body, bytesLocal, iLocal, checkSumOffLocal, 4);
         EmitZeroFixedRange(body, bytesLocal, iLocal, certDirOffLocal, 8);
 
@@ -1277,7 +1459,33 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.HashSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, cmpBody));
 
-        body.Instructions.Add(markVerified);
+        if (hasBridge)
+        {
+            // Disk path: reconstruct _bridge using the LIVE computed SHA-256 (computedLocal) so
+            // patching the hash-check branch on a tampered binary still produces a broken key.
+            EmitBridgeXorLoop(
+                body, module, bridgeLocal!, iLocal, bridgeField!,
+                maskedSecretLocal!, 0, computedLocal, 0);
+            body.Instructions.Add(Instruction.Create(OpCodes.Br, setVerified));
+
+            // In-memory / single-file fallback path: reconstruct _bridge from in-memory _blob.
+            body.Instructions.Add(markVerifiedFromMemory);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bridgeField!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, setVerified));
+            body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.BridgeBlobSize));
+            body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, rawBlobLocal!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, rawBlobLocal!));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, blobField));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, initArray!));
+            EmitBridgeXorLoop(
+                body, module, bridgeLocal!, iLocal, bridgeField!,
+                rawBlobLocal!, AssemblyHashComputer.BridgeSecretOffset,
+                rawBlobLocal!, AssemblyHashComputer.BridgeMagic.Length);
+        }
+
+        body.Instructions.Add(setVerified);
+        body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
         body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, verifiedField));
         body.Instructions.Add(Instruction.Create(OpCodes.Leave, skipLabel));
 
@@ -1310,6 +1518,59 @@ public class AntiTamperObfuscator : IObfuscator
 
         body.UpdateInstructionOffsets();
         return method;
+    }
+
+    private static void EmitBridgeXorLoop(
+        CilBody body,
+        ModuleDef module,
+        Local bridgeLocal,
+        Local iLocal,
+        FieldDef bridgeField,
+        Local leftLocal,
+        int leftOffset,
+        Local rightLocal,
+        int rightOffset)
+    {
+        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.BridgeSecretSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var loopBody = Instruction.Create(OpCodes.Ldloc, bridgeLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        EmitLoadOffsetByte(body, leftLocal, iLocal, leftOffset);
+        EmitLoadOffsetByte(body, rightLocal, iLocal, rightOffset);
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.BridgeSecretSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, bridgeField));
+    }
+
+    private static void EmitLoadOffsetByte(CilBody body, Local arrayLocal, Local indexLocal, int offset)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, arrayLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
+        if (offset != 0)
+        {
+            body.Instructions.Add(Instruction.CreateLdcI4(offset));
+            body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        }
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
     }
 
     private static void EmitZeroFixedRange(

@@ -344,7 +344,9 @@ public class ResourceEncryptionObfuscator : IObfuscator
             MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
         var cctorBody = new CilBody { InitLocals = true };
         cctor.Body = cctorBody;
-        DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, key);
+        var bridgeSecret = context.IntegrityBridgeSecret;
+        var embeddedKey = DecryptorIl.MaskKey(key, bridgeSecret);
+        DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, embeddedKey);
 
         cctorBody.Instructions.Add(Instruction.CreateLdcI4(nameHashes.Length));
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Int64.TypeDefOrRef));
@@ -368,6 +370,9 @@ public class ResourceEncryptionObfuscator : IObfuscator
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
         cctorBody.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
+
+        if (bridgeSecret is { Length: 32 })
+            context.IntegrityBoundKeyFields.Add((cctor, keyField));
 
         context.ResourceDecryptorCctors[module] = cctor;
         context.ResourceRenameCallbacks[module] = (oldName, newName) =>

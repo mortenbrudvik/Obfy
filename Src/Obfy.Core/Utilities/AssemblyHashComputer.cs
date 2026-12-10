@@ -19,35 +19,69 @@ public static class AssemblyHashComputer
     /// </summary>
     public static readonly byte[] Magic = BuildMagic();
 
+    /// <summary>
+    /// 16-byte marker that precedes an integrity-bound bridge blob
+    /// (<c>[16B BridgeMagic][32B ExpectedHash][32B MaskedSecret]</c>) in the PE image.
+    /// </summary>
+    public static readonly byte[] BridgeMagic = BuildBridgeMagic();
+
     public const int HashSize = 32;
     public const int BlobSize = 16 + HashSize;
+    public const int BridgeSecretSize = 32;
+    public const int BridgeSecretOffset = 16 + HashSize;
+    public const int BridgeBlobSize = 16 + HashSize + BridgeSecretSize;
 
-    private static byte[] BuildMagic()
+    private static byte[] BuildMagic() =>
+        DecodeMagic(
+            0x5A,
+            17,
+            [
+                unchecked((byte)(0xA7 ^ (byte)(0x5A + 0 * 17))),
+                unchecked((byte)(0x3C ^ (byte)(0x5A + 1 * 17))),
+                unchecked((byte)(0x91 ^ (byte)(0x5A + 2 * 17))),
+                unchecked((byte)(0xD4 ^ (byte)(0x5A + 3 * 17))),
+                unchecked((byte)(0x5E ^ (byte)(0x5A + 4 * 17))),
+                unchecked((byte)(0xB2 ^ (byte)(0x5A + 5 * 17))),
+                unchecked((byte)(0x88 ^ (byte)(0x5A + 6 * 17))),
+                unchecked((byte)(0xE2 ^ (byte)(0x5A + 7 * 17))),
+                unchecked((byte)(0x9C ^ (byte)(0x5A + 8 * 17))),
+                unchecked((byte)(0xA8 ^ (byte)(0x5A + 9 * 17))),
+                unchecked((byte)(0x01 ^ (byte)(0x5A + 10 * 17))),
+                unchecked((byte)(0xF3 ^ (byte)(0x5A + 11 * 17))),
+                unchecked((byte)(0x6D ^ (byte)(0x5A + 12 * 17))),
+                unchecked((byte)(0x4A ^ (byte)(0x5A + 13 * 17))),
+                unchecked((byte)(0xC1 ^ (byte)(0x5A + 14 * 17))),
+                unchecked((byte)(0x7B ^ (byte)(0x5A + 15 * 17)))
+            ]);
+
+    private static byte[] BuildBridgeMagic() =>
+        DecodeMagic(
+            0xA3,
+            29,
+            [
+                unchecked((byte)(0xC9 ^ (byte)(0xA3 + 0 * 29))),
+                unchecked((byte)(0x82 ^ (byte)(0xA3 + 1 * 29))),
+                unchecked((byte)(0x4F ^ (byte)(0xA3 + 2 * 29))),
+                unchecked((byte)(0xE5 ^ (byte)(0xA3 + 3 * 29))),
+                unchecked((byte)(0x1B ^ (byte)(0xA3 + 4 * 29))),
+                unchecked((byte)(0x97 ^ (byte)(0xA3 + 5 * 29))),
+                unchecked((byte)(0xD0 ^ (byte)(0xA3 + 6 * 29))),
+                unchecked((byte)(0x3A ^ (byte)(0xA3 + 7 * 29))),
+                unchecked((byte)(0xF6 ^ (byte)(0xA3 + 8 * 29))),
+                unchecked((byte)(0x64 ^ (byte)(0xA3 + 9 * 29))),
+                unchecked((byte)(0xBD ^ (byte)(0xA3 + 10 * 29))),
+                unchecked((byte)(0x28 ^ (byte)(0xA3 + 11 * 29))),
+                unchecked((byte)(0x8E ^ (byte)(0xA3 + 12 * 29))),
+                unchecked((byte)(0x53 ^ (byte)(0xA3 + 13 * 29))),
+                unchecked((byte)(0xDA ^ (byte)(0xA3 + 14 * 29))),
+                unchecked((byte)(0x91 ^ (byte)(0xA3 + 15 * 29)))
+            ]);
+
+    private static byte[] DecodeMagic(byte mask, byte step, ReadOnlySpan<byte> encoded)
     {
-        const byte mask = 0x5A;
-        ReadOnlySpan<byte> encoded =
-        [
-            unchecked((byte)(0xA7 ^ (byte)(mask + 0 * 17))),
-            unchecked((byte)(0x3C ^ (byte)(mask + 1 * 17))),
-            unchecked((byte)(0x91 ^ (byte)(mask + 2 * 17))),
-            unchecked((byte)(0xD4 ^ (byte)(mask + 3 * 17))),
-            unchecked((byte)(0x5E ^ (byte)(mask + 4 * 17))),
-            unchecked((byte)(0xB2 ^ (byte)(mask + 5 * 17))),
-            unchecked((byte)(0x88 ^ (byte)(mask + 6 * 17))),
-            unchecked((byte)(0xE2 ^ (byte)(mask + 7 * 17))),
-            unchecked((byte)(0x9C ^ (byte)(mask + 8 * 17))),
-            unchecked((byte)(0xA8 ^ (byte)(mask + 9 * 17))),
-            unchecked((byte)(0x01 ^ (byte)(mask + 10 * 17))),
-            unchecked((byte)(0xF3 ^ (byte)(mask + 11 * 17))),
-            unchecked((byte)(0x6D ^ (byte)(mask + 12 * 17))),
-            unchecked((byte)(0x4A ^ (byte)(mask + 13 * 17))),
-            unchecked((byte)(0xC1 ^ (byte)(mask + 14 * 17))),
-            unchecked((byte)(0x7B ^ (byte)(mask + 15 * 17)))
-        ];
-
         var magic = new byte[encoded.Length];
         for (var i = 0; i < encoded.Length; i++)
-            magic[i] = (byte)(encoded[i] ^ (byte)(mask + i * 17));
+            magic[i] = (byte)(encoded[i] ^ (byte)(mask + i * step));
         return magic;
     }
 
@@ -55,15 +89,29 @@ public static class AssemblyHashComputer
     /// Finds the unique magic marker and returns the file offset of the 32-byte hash slot.
     /// Throws <see cref="InvalidOperationException"/> if the marker occurs more than once.
     /// </summary>
-    public static int FindHashOffset(byte[] fileBytes)
+    public static int FindHashOffset(byte[] fileBytes) => FindHashOffset(fileBytes, out _);
+
+    /// <summary>
+    /// Finds the unique standard or bridge magic marker and returns the file offset of the 32-byte
+    /// hash slot, setting <paramref name="hasBridge"/> when the 80-byte bridge blob is present.
+    /// Throws <see cref="InvalidOperationException"/> if a marker occurs more than once.
+    /// </summary>
+    public static int FindHashOffset(byte[] fileBytes, out bool hasBridge)
     {
         ArgumentNullException.ThrowIfNull(fileBytes);
         var magic = Magic;
-        var max = fileBytes.Length - BlobSize;
+        var bridgeMagic = BridgeMagic;
+        var maxStandard = fileBytes.Length - BlobSize;
+        var maxBridge = fileBytes.Length - BridgeBlobSize;
         var foundOffset = -1;
-        for (var i = 0; i <= max; i++)
+        hasBridge = false;
+
+        for (var i = 0; i <= maxStandard; i++)
         {
-            if (!fileBytes.AsSpan(i, magic.Length).SequenceEqual(magic))
+            var window = fileBytes.AsSpan(i, magic.Length);
+            var matchedStandard = window.SequenceEqual(magic);
+            var matchedBridge = !matchedStandard && i <= maxBridge && window.SequenceEqual(bridgeMagic);
+            if (!matchedStandard && !matchedBridge)
                 continue;
 
             if (foundOffset >= 0)
@@ -73,6 +121,7 @@ public static class AssemblyHashComputer
             }
 
             foundOffset = i + magic.Length;
+            hasBridge = matchedBridge;
         }
 
         return foundOffset;
@@ -82,28 +131,44 @@ public static class AssemblyHashComputer
     /// SHA-256 of <paramref name="fileBytes"/> with the hash slot, strong-name signature,
     /// PE CheckSum, Authenticode DataDirectory[4], and any trailing Authenticode signature excluded.
     /// </summary>
-    public static byte[] ComputeIntegrityHash(byte[] fileBytes, int hashOffset)
+    public static byte[] ComputeIntegrityHash(byte[] fileBytes, int hashOffset) =>
+        ComputeIntegrityHash(fileBytes, hashOffset, hasBridge: false);
+
+    /// <summary>
+    /// SHA-256 of <paramref name="fileBytes"/> with the hash (and optional 32-byte bridge secret) slot,
+    /// strong-name signature, PE CheckSum, Authenticode DataDirectory[4], and trailing Authenticode
+    /// signature excluded.
+    /// </summary>
+    public static byte[] ComputeIntegrityHash(byte[] fileBytes, int hashOffset, bool hasBridge)
     {
         var copy = (byte[])fileBytes.Clone();
-        Array.Clear(copy, hashOffset, HashSize);
+        var slotSize = hasBridge ? HashSize + BridgeSecretSize : HashSize;
+        Array.Clear(copy, hashOffset, slotSize);
         ZeroStrongNameSignature(copy);
-        var hashLength = ZeroAuthenticodeAndCheckSum(copy, hashOffset);
+        var hashLength = ZeroAuthenticodeAndCheckSum(copy, hashOffset, hasBridge);
         return SHA256.HashData(copy.AsSpan(0, hashLength));
     }
 
     /// <summary>
-    /// Locates the magic blob, hashes the file with the hash slot and strong-name
-    /// signature blob zeroed, and writes the digest into the slot.
+    /// Locates the magic blob, hashes the file with the hash slot (and optional bridge secret) and
+    /// strong-name signature blob zeroed, writes the digest into the slot, and masks the bridge secret
+    /// with the computed digest when present.
     /// </summary>
     public static void PatchIntegrityHash(string assemblyPath)
     {
         var bytes = File.ReadAllBytes(assemblyPath);
-        var hashOffset = FindHashOffset(bytes);
+        var hashOffset = FindHashOffset(bytes, out var hasBridge);
         if (hashOffset < 0)
             throw new InvalidOperationException("Anti-tamper magic blob was not found; cannot patch integrity hash.");
 
-        var hash = ComputeIntegrityHash(bytes, hashOffset);
+        var hash = ComputeIntegrityHash(bytes, hashOffset, hasBridge);
         Buffer.BlockCopy(hash, 0, bytes, hashOffset, HashSize);
+        if (hasBridge)
+        {
+            for (var i = 0; i < BridgeSecretSize; i++)
+                bytes[hashOffset + HashSize + i] ^= hash[i];
+        }
+
         File.WriteAllBytes(assemblyPath, bytes);
     }
 
@@ -119,7 +184,7 @@ public static class AssemblyHashComputer
     /// in <paramref name="pe"/>, and returns the byte length to hash (excluding a valid appended
     /// Authenticode trailer at EOF, or <c>pe.Length</c> when none is present).
     /// </summary>
-    public static int ZeroAuthenticodeAndCheckSum(byte[] pe, int hashOffset = -1)
+    public static int ZeroAuthenticodeAndCheckSum(byte[] pe, int hashOffset = -1, bool hasBridge = false)
     {
         ArgumentNullException.ThrowIfNull(pe);
         if (!TryReadPeHeader(pe, out var numberOfSections, out var sizeOfOptional, out var opt, out var sectionStart, out var dd, out var numDirs))
@@ -140,8 +205,9 @@ public static class AssemblyHashComputer
             if (!TryComputePeImageEndOffset(pe, (int)sectionStart, numberOfSections, out var minCertOffset))
                 return pe.Length;
 
+            var slotSize = hasBridge ? HashSize + BridgeSecretSize : HashSize;
             if (certOffset >= minCertOffset &&
-                (hashOffset < 0 || certOffset >= (long)hashOffset + HashSize) &&
+                (hashOffset < 0 || certOffset >= (long)hashOffset + slotSize) &&
                 certOffset <= int.MaxValue)
             {
                 return (int)certOffset;

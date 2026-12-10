@@ -26,6 +26,8 @@ public static class RuntimeProfileGating
 
     public static bool BlocksPeProtections(RuntimeProfile profile) => !AllowsPeMutation(profile);
 
+    public static bool BlocksAntiTamper(RuntimeProfile profile) => !AllowsAntiTamper(profile);
+
     public static bool BlocksAssemblyResolve(RuntimeProfile profile) => !AllowsPeMutation(profile);
 
     public static string Describe(RuntimeProfile profile) => profile switch

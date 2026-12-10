@@ -52,10 +52,10 @@ public class ConstantEncryptionObfuscator : IObfuscator
             // Store encrypted constants
             var encryptedConstants = new List<byte[]>();
 
-            // Build decryptor type with methods for each constant type; defer adding to module
-            // until at least one constant is encrypted so 0-item runs leave no dead decryptor.
+            // Build decryptor type with methods for each constant type; defer .cctor key emission
+            // and adding to module until at least one constant is encrypted so 0-item runs leave no dead decryptor.
             var decryptorType = CreateDecryptorType(
-                module, key, settings.Algorithm, indexXor, saltSeed, out var cctorPrefixCount, out var cctorPrefixLocalCount);
+                module, settings.Algorithm, saltSeed, out var keyField, out var indexXorField);
             var decryptInt32 = decryptorType.FindMethod("DecryptInt32")
                 ?? throw new InvalidOperationException("Constant decryptor DecryptInt32 missing.");
             var decryptInt64 = decryptorType.FindMethod("DecryptInt64")
@@ -107,10 +107,28 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 }
             }
 
+            var cctorPrefixCount = 0;
+            var cctorPrefixLocalCount = 0;
+
             if (encryptedConstants.Count > 0)
             {
+                var bridgeSecret = context.IntegrityBridgeSecret;
+                var embeddedKey = DecryptorIl.MaskKey(key, bridgeSecret);
+                var cctor = InitializeDecryptorCctor(
+                    module, decryptorType, keyField, indexXorField, embeddedKey, indexXor,
+                    out cctorPrefixCount, out cctorPrefixLocalCount);
+                if (bridgeSecret is { Length: 32 })
+                    context.IntegrityBoundKeyFields.Add((cctor, keyField));
+
                 RuntimeInjection.AddType(context, decryptorType);
                 StoreEncryptedConstants(module, decryptorType, encryptedConstants, cctorPrefixCount, cctorPrefixLocalCount);
+            }
+            else if (skippedForVm is { Count: > 0 })
+            {
+                // Fallback only runs at P24 (after AntiTamper P22), so keep realKey unmasked.
+                InitializeDecryptorCctor(
+                    module, decryptorType, keyField, indexXorField, key, indexXor,
+                    out cctorPrefixCount, out cctorPrefixLocalCount);
             }
 
             if (skippedForVm is { Count: > 0 })
@@ -119,6 +137,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     module,
                     context,
                     decryptorType,
+                    keyField,
                     key,
                     settings,
                     indexXor,
@@ -292,6 +311,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         private readonly ModuleDef _module;
         private readonly PipelineContext _context;
         private readonly TypeDef _decryptorType;
+        private readonly FieldDef _keyField;
         private readonly byte[] _key;
         private readonly ConstantEncryptionSettings _settings;
         private readonly int _indexXor;
@@ -309,6 +329,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             ModuleDef module,
             PipelineContext context,
             TypeDef decryptorType,
+            FieldDef keyField,
             byte[] key,
             ConstantEncryptionSettings settings,
             int indexXor,
@@ -325,6 +346,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             _module = module;
             _context = context;
             _decryptorType = decryptorType;
+            _keyField = keyField;
             _key = key;
             _settings = settings;
             _indexXor = indexXor;
@@ -364,10 +386,16 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
             if (added > 0)
             {
+                var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
+                var trailingUnmask = cctorBody is not null
+                    ? DecryptorIl.ExtractTrailingUnmask(cctorBody, _cctorPrefixCount, _keyField)
+                    : null;
                 if (!_module.Types.Contains(_decryptorType))
                     RuntimeInjection.AddType(_context, _decryptorType);
                 StoreEncryptedConstants(
                     _module, _decryptorType, _encryptedConstants, _cctorPrefixCount, _cctorPrefixLocalCount);
+                if (trailingUnmask is { } unmask && cctorBody is not null)
+                    DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
             }
 
             return added;
@@ -551,12 +579,10 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
     private static TypeDef CreateDecryptorType(
         ModuleDef module,
-        byte[] key,
         EncryptionAlgorithm algorithm,
-        int indexXor,
         int saltSeed,
-        out int cctorPrefixCount,
-        out int cctorPrefixLocalCount)
+        out FieldDef keyField,
+        out FieldDef indexXorField)
     {
         // Create internal static class for decryption
         var typeDef = new TypeDefUser(
@@ -567,13 +593,13 @@ public class ConstantEncryptionObfuscator : IObfuscator
         typeDef.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract;
 
         // Add key field
-        var keyField = new FieldDefUser(
+        keyField = new FieldDefUser(
             "_k",
             new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(keyField);
 
-        var indexXorField = new FieldDefUser(
+        indexXorField = new FieldDefUser(
             "_x",
             new FieldSig(module.CorLibTypes.Int32),
             FieldAttributes.Private | FieldAttributes.Static);
@@ -636,6 +662,19 @@ public class ConstantEncryptionObfuscator : IObfuscator
             module, "DecryptDouble", module.CorLibTypes.Double, "ToDouble",
             keyField, indexXorField, dataField, doubleCacheField, maskField, OpCodes.Ldelem_R8, OpCodes.Stelem_R8, bytesDecrypt, passIndex: !isAes));
 
+        return typeDef;
+    }
+
+    private static MethodDef InitializeDecryptorCctor(
+        ModuleDef module,
+        TypeDef typeDef,
+        FieldDef keyField,
+        FieldDef indexXorField,
+        byte[] embeddedKey,
+        int indexXor,
+        out int cctorPrefixCount,
+        out int cctorPrefixLocalCount)
+    {
         var cctor = new MethodDefUser(
             ".cctor",
             MethodSig.CreateStatic(module.CorLibTypes.Void),
@@ -643,7 +682,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
         var cctorBody = new CilBody { InitLocals = true };
         cctor.Body = cctorBody;
-        DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, key);
+        DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, embeddedKey);
         cctorBody.Instructions.Add(Instruction.CreateLdcI4(indexXor));
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
         cctorPrefixCount = cctorBody.Instructions.Count;
@@ -651,8 +690,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
         cctorBody.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
-
-        return typeDef;
+        return cctor;
     }
 
     /// <summary>

@@ -113,6 +113,9 @@ public class MetadataRemovalObfuscator : IObfuscator
     private static readonly HashSet<string> RemovableAttributes = new(StringComparer.Ordinal)
     {
         "System.Runtime.CompilerServices.CompilerGeneratedAttribute",
+        "System.Runtime.CompilerServices.AsyncStateMachineAttribute",
+        "System.Runtime.CompilerServices.AsyncIteratorStateMachineAttribute",
+        "System.Runtime.CompilerServices.IteratorStateMachineAttribute",
         "System.Runtime.CompilerServices.NullableAttribute",
         "System.Runtime.CompilerServices.NullableContextAttribute",
         "System.Runtime.CompilerServices.TupleElementNamesAttribute",
@@ -121,7 +124,10 @@ public class MetadataRemovalObfuscator : IObfuscator
         "System.Diagnostics.DebuggerHiddenAttribute",
         "System.Diagnostics.DebuggerDisplayAttribute",
         "System.Diagnostics.DebuggerBrowsableAttribute",
-        "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute"
+        "System.Diagnostics.DebuggerTypeProxyAttribute",
+        "System.Diagnostics.DebuggerVisualizerAttribute",
+        "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute",
+        "System.CodeDom.Compiler.GeneratedCodeAttribute"
     };
 
     private int RemoveAttributes(ModuleDef module, PipelineContext context)

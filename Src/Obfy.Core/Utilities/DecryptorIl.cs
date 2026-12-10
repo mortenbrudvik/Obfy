@@ -723,6 +723,55 @@ internal static class DecryptorIl
         body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, keyField));
     }
 
+    internal static byte[] MaskKey(byte[] key, byte[]? bridgeSecret)
+    {
+        if (bridgeSecret is not { Length: > 0 })
+            return key;
+
+        var masked = new byte[key.Length];
+        for (var i = 0; i < key.Length; i++)
+            masked[i] = (byte)(key[i] ^ bridgeSecret[i % bridgeSecret.Length]);
+        return masked;
+    }
+
+    internal static (Instruction LoadKey, Instruction CallUnmask)? ExtractTrailingUnmask(
+        CilBody body,
+        int prefixCount,
+        FieldDef keyField)
+    {
+        var ins = body.Instructions;
+        if (ins.Count < prefixCount + 3)
+            return null;
+
+        var loadKey = ins[^3];
+        var callUnmask = ins[^2];
+        var ret = ins[^1];
+        if (loadKey.OpCode != OpCodes.Ldsfld ||
+            !ReferenceEquals(loadKey.Operand, keyField) ||
+            callUnmask.OpCode != OpCodes.Call ||
+            callUnmask.Operand is not IMethod ||
+            ret.OpCode != OpCodes.Ret)
+        {
+            return null;
+        }
+
+        return (loadKey, callUnmask);
+    }
+
+    internal static void AppendUnmaskBeforeRet(CilBody body, Instruction loadKey, Instruction callUnmask)
+    {
+        var ins = body.Instructions;
+        if (ins.Count == 0 || ins[^1].OpCode != OpCodes.Ret)
+            return;
+
+        var retIndex = ins.Count - 1;
+        ins.Insert(retIndex, loadKey);
+        ins.Insert(retIndex + 1, callUnmask);
+        if (body.MaxStack < 8)
+            body.MaxStack = 8;
+        body.UpdateInstructionOffsets();
+    }
+
     /// <summary>
     /// Emits IL that builds a <c>byte[][]</c> from <paramref name="blobs"/> and stores it in
     /// <paramref name="field"/>. The bytes live in one RVA field with XOR-masked count and entry

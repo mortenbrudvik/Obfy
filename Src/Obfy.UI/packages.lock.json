@@ -4,18 +4,18 @@
     "net10.0-windows10.0.26100": {
       "Autofac": {
         "type": "Direct",
-        "requested": "[9.3.4, )",
-        "resolved": "9.3.4",
-        "contentHash": "sKldkrIDjhic/BtE6KBl50VjwnuVVOXMnJgh9CsG5uHa8IsGR1BkvjyF6UifPfXPfnkauPqJrAF0QF+JhhRTsw=="
+        "requested": "[9.3.5, )",
+        "resolved": "9.3.5",
+        "contentHash": "4CyvRSCZPlaA+82m4fJfow3VI1EknbiYT2IWj6QC9wypWBo7n4SPFFxOrNWVbI8JUzFfy/S0K1FjA/5yuGawXw=="
       },
       "Autofac.Extensions.DependencyInjection": {
         "type": "Direct",
-        "requested": "[11.0.2, )",
-        "resolved": "11.0.2",
-        "contentHash": "i2wSkhnmhl3pUMOVfV7+bpurjIutz9yp8pilDRzUgPtUcRR+FdV7jZ/JLMPpUvoND2JMduN0prDtlNfkUVjkTw==",
+        "requested": "[11.0.3, )",
+        "resolved": "11.0.3",
+        "contentHash": "r9yAb1bfQwpq3ZbOyAGsFuzZjBzYPVS6kpCFZ1MJG7KeBXnHw9TWPSJexhvq2qAnBm5v+9iheuOVjTAw0ZePdA==",
         "dependencies": {
-          "Autofac": "9.3.1",
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.9"
+          "Autofac": "9.3.5",
+          "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15"
         }
       },
       "CommunityToolkit.Mvvm": {
@@ -179,8 +179,8 @@
       },
       "Microsoft.Extensions.DependencyInjection.Abstractions": {
         "type": "Transitive",
-        "resolved": "10.0.12",
-        "contentHash": "9/qymSh7hVDMGTGwrLz8MRp5zRyXy9adGDOs4HwRdnLil3oZGYuWeZjbmHgCQ9BL1qBroVfgUK3U/nb61617Cw=="
+        "resolved": "10.0.15",
+        "contentHash": "KczR2nV7ooeimtZxAawPht/FJUHnX+uoWy7y4pba+iaRQBwUM2NwtiqZg+/FpZDHUf2RkkzveGkhMTWDNzmDUA=="
       },
       "Microsoft.Extensions.Diagnostics": {
         "type": "Transitive",
@@ -330,7 +330,7 @@
       "logging.core": {
         "type": "Project",
         "dependencies": {
-          "Autofac": "[9.3.4, )",
+          "Autofac": "[9.3.5, )",
           "Microsoft.Extensions.Logging": "[10.0.12, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.12, )",
           "NLog": "[6.2.2, )",
@@ -352,7 +352,7 @@
       "obfy.core": {
         "type": "Project",
         "dependencies": {
-          "Autofac": "[9.3.4, )",
+          "Autofac": "[9.3.5, )",
           "ICSharpCode.Decompiler": "[11.2.0.10050, )",
           "ILRepack.Lib": "[2.0.48, )",
           "Microsoft.CodeAnalysis.CSharp": "[5.12.0, )",

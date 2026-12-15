@@ -89,7 +89,8 @@ internal static class SourceRvTestSupport
         Level = ObfuscationLevel.Custom,
         StringEncryption = { Enabled = strings, MinStringLength = 3 },
         ControlFlow = { Enabled = controlFlow, Mode = ControlFlowMode.Switch, Intensity = 100 },
-        SymbolRenaming = { Enabled = renaming, Mode = NamingMode.Sequential }
+        SymbolRenaming = { Enabled = renaming, Mode = NamingMode.Sequential },
+        Metadata = { RemoveDebugInfo = false, RemoveAttributes = false, StripDocumentation = false }
     };
 
     public static string NewTempDirectory()

@@ -196,6 +196,10 @@
         {
           "key": "intensity", "type": "range", "label": "Intensity", "min": 0, "max": 100,
           "help": "How much of each method is rearranged. Higher is harder to read and slower."
+        },
+        {
+          "key": "outlineMethods", "type": "check", "label": "Outline basic blocks",
+          "help": "Extracts eligible self-contained blocks into NoInlining helper methods with XOR-encoded integer arguments."
         }
       ]
     },
@@ -456,7 +460,11 @@
       "options": [
         {
           "key": "id", "type": "text", "label": "Id", "required": true, "placeholder": "for example: acme-2025-03",
-          "help": "A customer name or build number. Anyone who inspects the assembly can read it."
+          "help": "A customer name or build number. Anyone who inspects the assembly can read it unless steganographic mode is on."
+        },
+        {
+          "key": "steganographic", "type": "check", "label": "Steganographic watermark",
+          "help": "Omits WatermarkAttribute and embeds an HMAC-SHA256-authenticated, encrypted binary blob instead."
         }
       ]
     },

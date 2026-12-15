@@ -97,21 +97,27 @@ public class CoreServicesWarningsTests : IDisposable
         await File.WriteAllTextAsync(input, "public class Widget { public string Name() => \"widget name\"; }");
         var settings = CoreServicesTestSupport.AllOff();
         settings.StringEncryption.Enabled = true;
-        settings.SymbolRenaming.Enabled = true;
-        settings.ControlFlow.Enabled = true;
+        settings.ConstantEncryption.Enabled = true;
         settings.Protection.AntiDebug = true;
+        settings.ControlFlow.Enabled = true;
+        settings.SymbolRenaming.Enabled = true;
+        settings.Metadata.RemoveDebugInfo = true;
+        settings.Protection.AntiDump = true;
         settings.Protection.ReferenceProxy = true;
         settings.ResourceEncryption.Enabled = true;
 
         var result = await service.ObfuscateAsync(input, Path.Combine(_dir, "Output.cs"), settings);
 
         result.Success.ShouldBeTrue(result.ErrorMessage);
-        result.Warnings.ShouldContain(w => w.Contains("AntiDebug"));
+        result.Warnings.ShouldContain(w => w.Contains("AntiDump"));
         result.Warnings.ShouldContain(w => w.Contains("ReferenceProxy"));
         result.Warnings.ShouldContain(w => w.Contains("ResourceEncryption"));
         result.Warnings.ShouldNotContain(w => w.Contains("StringEncryption"));
-        result.Warnings.ShouldNotContain(w => w.Contains("SymbolRenaming"));
+        result.Warnings.ShouldNotContain(w => w.Contains("ConstantEncryption"));
+        result.Warnings.ShouldNotContain(w => w.Contains("AntiDebug"));
         result.Warnings.ShouldNotContain(w => w.Contains("ControlFlow"));
+        result.Warnings.ShouldNotContain(w => w.Contains("SymbolRenaming"));
+        result.Warnings.ShouldNotContain(w => w.Contains("MetadataRemoval"));
     }
 
     [Fact]

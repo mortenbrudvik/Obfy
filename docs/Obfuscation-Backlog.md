@@ -71,7 +71,7 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-032](#obf-032--mixed-boolean-arithmetic-mba--arithmetic-expression-obfuscation) | Wave 3 | P1 | New Technique | IL / AOT | Done | Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation |
 | [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm) | Wave 3 | P1 | New Technique | AOT / Unity / Blazor | Done | Reflection-free delegate-dispatch VM (unlocks NativeAOT, IL2CPP, Blazor WASM) |
 | [OBF-034](#obf-034--distributed-stack-allocated-inline-strings-stackalloc-char) | Wave 3 | P1 | New Technique | IL / AOT | Done | Distributed stack-allocated inline strings (`stackalloc char[]`) |
-| [OBF-035](#obf-035--noinlining-method-outlining--encoded-call-trampolines) | Wave 3 | P1 | New Technique | IL / AOT | Open | `[NoInlining]` method outlining & encoded call trampolines |
+| [OBF-035](#obf-035--noinlining-method-outlining--encoded-call-trampolines) | Wave 3 | P1 | New Technique | IL / AOT | Done | `[NoInlining]` method outlining & encoded call trampolines |
 | [OBF-036](#obf-036--overload-induction-renaming) | Wave 3 | P1 | New Technique | IL | Done | Overload induction renaming |
 | [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Wave 3 | P1 | New Technique | AOT / Blazor / Unity | Open | Native Webcil (`.wasm`) container support + Unity/Blazor exclusions & `link.xml` generation |
 | [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | Open | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
@@ -79,9 +79,9 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | Wave 3 | P2 | New Technique | Native / JIT | Open | On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` |
 | [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Open | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
 | [OBF-042](#obf-042--unmanagedstring-sbyte-rva--opt-in-pecli-metadata-stream-hardening) | Wave 3 | P2 | New Technique | Metadata | Open | `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening |
-| [OBF-043](#obf-043--steganographic--tamper-resistant-watermarking) | Wave 3 | P2 | New Technique | Metadata | Open | Steganographic / tamper-resistant watermarking |
+| [OBF-043](#obf-043--steganographic--tamper-resistant-watermarking) | Wave 3 | P2 | New Technique | Metadata | Done | Steganographic / tamper-resistant watermarking |
 | [OBF-044](#obf-044--paramdef-name-stripping--reachability-based-dead-code-metadata-pruning) | Wave 3 | P2 | New Technique | IL / Metadata | Open | `ParamDef` name stripping & reachability-based dead-code metadata pruning |
-| [OBF-045](#obf-045--source-parity--hardening-suite) | Wave 3 | P1 | New Technique | Source | Open | Source parity & hardening suite (constants, metadata, anti-debug, CFG, `.csproj`/MSBuild) |
+| [OBF-045](#obf-045--source-parity--hardening-suite) | Wave 3 | P1 | New Technique | Source | In Progress | Source parity & hardening suite (constants, metadata, anti-debug, CFG, `.csproj`/MSBuild) |
 
 ---
 
@@ -557,6 +557,7 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 - **Wave:** Wave 1 · **Priority:** P1 · **Category:** Bug · **Area:** `SourceControlFlow` / `SourceStringEncryptor` · **Status:** In Progress
 - **Progress (Wave 1):** Updated `SourceStringEncryptor` to skip `Expression<...>` lambdas and `IQueryable` query syntax, cache decrypted strings, emit C# 7.3-compatible `using` blocks, support `u8` literals (skipping `u8 + u8` concatenations), and avoid duplicate helper names; updated `SourceControlFlowObfuscator` with `OpaquePredicate` fallback in `Switch` mode, semantic `MethodNeedsReturnValue`, and non-quadratic `Intensity` gating. Remaining: local-variable hoisting in `SourceControlFlowObfuscator`, eliminating `CS0162` unreachable `throw` after terminal switch returns, and assembly-unique/IVT-safe helper naming in `SourceStringEncryptor`.
+- **Progress (Wave 3C):** Local-variable hoisting (with `#nullable enable` reassigned-`var` and guarded-flow preservation), Fisher-Yates shuffled switch cases with XOR-delta transitions, and CSPRNG masked key reconstruction (`SourceRuntimeHelper.GenerateMaskedKeyMethod`) in `SourceStringEncryptor` are now completed. Remaining: eliminating `CS0162` unreachable `throw` after terminal switch returns and assembly-unique/IVT-safe helper naming in `SourceStringEncryptor`.
 - **Where:**
   - [SourceStringEncryptor.cs:349-361](../Src/Obfy.Core/Obfuscators/Source/SourceStringEncryptor.cs#L349-L361) (uncached `Aes.Create()` + C# 8+ `using var`)
   - [SourceStringEncryptor.cs:414-455](../Src/Obfy.Core/Obfuscators/Source/SourceStringEncryptor.cs#L414-L455) (rewrites inside `Expression<Func<...>>` lambda trees; ignores C# 11 `u8` literals; `InternalsVisibleTo` collision on `Obfy.Runtime.__ObfyStringDecryptor`)
@@ -1180,7 +1181,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-035 — `[NoInlining]` method outlining & encoded call trampolines
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL / AOT · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** IL / AOT · **Status:** Done
+- **Progress (Wave 3D):** Implemented `ControlFlowSettings.OutlineMethods` in `ControlFlowObfuscator`, extracting zero-stack-depth slices into `private static` `[NoInlining]` helpers with CSPRNG XOR-encoded `Int32` arguments, `ByRef` writes for mutated locals, and safety guards for `base.VirtualMethod()` calls, stack-sensitive calls/constructors (`StackTrace`/`StackFrame`), and `ref struct` storage types across all 4 runtime profiles.
 - **Threat Addressed:** Even after `ControlFlow`, `ConstantEncryption`, and `MBA` obfuscation, JIT/ILC/LLVM optimizing compilers can inline small helpers and fold away wrappers; conversely, exposing an entire algorithm in one large method makes human reverse engineering and symbolic analysis straightforward.
 - **Architecture Fit:** Post-encryption, pre-`ControlFlow`/`SymbolRenaming` IL pass (`MethodOutliningObfuscator` at priority ~27): extract coherent zero-stack-depth slices or sensitive constants/expressions into `[MethodImpl(MethodImplOptions.NoInlining)]` helper methods distributed across types, optionally chaining through encoded state-passing trampolines.
 - **Profile Compatibility:**
@@ -1347,7 +1349,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-043 — Steganographic / tamper-resistant watermarking
 
-- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Metadata (`Watermark`) · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Metadata (`Watermark`) · **Status:** Done
+- **Progress (Wave 3D):** Implemented `WatermarkSettings.Steganographic` in `WatermarkObfuscator` using Encrypt-then-MAC (`HMACSHA256` with domain-separated SHA-256 keys and salted stream cipher) inside an opaque `HasFieldRVA` static field in the global namespace (leaving zero `WatermarkAttribute` or `Obfy.Runtime` strings in metadata and preserving re-obfuscation via `ProtectedInputGuard`), with `TryReadSteganographicWatermark` extraction across all 4 runtime profiles.
 - **Threat Addressed:** Current `WatermarkObfuscator` emits a pinned plaintext `[assembly: Obfy.Runtime.WatermarkAttribute("customer-id")]` with a public `Id` field ([WatermarkObfuscator.cs](../Src/Obfy.Core/Obfuscators/Assembly/WatermarkObfuscator.cs#L13-L16)). Anyone opening the assembly sees the watermark immediately and removes/edits it in 5 seconds.
 - **Architecture Fit:** Add `WatermarkMode` (`Attribute` [legacy], `Steganographic`, `Both`) in `WatermarkSettings` + a `verify-watermark` CLI/API decoder:
 - **Profile Compatibility:**
@@ -1390,7 +1393,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-045 — Source parity & hardening suite
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** Source (`Src/Obfy.Core/Obfuscators/Source`, `SourceProcessor`) · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** Source (`Src/Obfy.Core/Obfuscators/Source`, `SourceProcessor`) · **Status:** In Progress
+- **Progress (Wave 3C):** Completed `SourceConstantEncryptor`, `SourceMetadataRemoval`, `SourceAntiDebug`, variable-hoisted shuffled `SourceControlFlow`, and masked `SourceStringEncryptor` with full source parity tests (`Wave3SourceParityTests`); remaining: `.csproj`/MSBuild workspace loader (`MSBuildWorkspace`).
 - **Threat Addressed:** Currently Source Mode (`TargetType.SourceCode`) supports only 3 passes (`SourceStringEncryptor`, `SourceControlFlowObfuscator`, `SourceSymbolRenamer`) and `SourceProcessor` only loads raw `.cs` files with default framework assemblies ([SourceProcessor.cs:26-100](../Src/Obfy.Core/Services/SourceProcessor.cs#L26-L100)) — making source obfuscation unusable for real `.csproj`/NuGet/multi-file SDK solutions and vastly weaker than assembly mode.
 - **Architecture Fit:** Comprehensive parity & hardening upgrade across `SourceProcessor` and `Obfy.Core.Obfuscators.Source`:
   1. **`.csproj` / MSBuild-aware `SourceProcessor`:** Integrate `Microsoft.CodeAnalysis.Workspaces.MSBuild` (`MSBuildWorkspace`) so `TargetType.SourceCode` can load real `.csproj` / `.sln` projects with NuGet `PackageReference`s, `ProjectReference`s, `<LangVersion>`, `<AllowUnsafeBlocks>`, implicit usings, and source-generated trees intact!
@@ -1421,7 +1425,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [ ] **OBF-011** _(In Progress)_ Fix `Inclusions` skipping `Obfy.Runtime.*`, seed `NameGenerator` with unrenamed symbols, decouple XAML preservation from `Exclusions.Types`, update `ResourceManager` `ldstr`s, isolate closed-set TFM resolvers, handle nested `ExportedType`, `[ComImport]`, `OtherMethods`, and overloaded indexers _(remaining: per-TFM `AssemblyResolver` isolation)_
 - [ ] **OBF-012** _(In Progress)_ Walk return-param & `GenericParameters` attributes, honor exclusions, move `Nullable*` stripping out of default presets, and match `WatermarkAttribute` by full namespace + `.ctor(string)` _(remaining: `StripNullabilityAttributes` opt-in split & metadata granularity)_
 - [x] **OBF-013** Fix `NamingMode.Unreadable` Unicode `Cf` Roslyn collisions, `ILocalSymbol` visibility under `PreservePublicApi`, `RenameNamespaces`, missing C# declaration forms, `SymbolKind.Local` stats, and indirect interface implementation `CS0535`
-- [ ] **OBF-014** _(In Progress)_ Skip `Expression<Func<...>>` trees, add caching & C# 7.3 / `u8` / IVT safety in `SourceStringEncryptor`; fix `CanFlatten` local rejection, `CS0162`, semantic `MethodNeedsReturnValue`, and quadratic intensity in `SourceControlFlow` _(remaining: local hoisting, `CS0162` elimination, and IVT-safe helper names)_
+- [ ] **OBF-014** _(In Progress)_ Skip `Expression<Func<...>>` trees, add caching & C# 7.3 / `u8` / IVT safety in `SourceStringEncryptor`; fix `CanFlatten` local rejection, `CS0162`, semantic `MethodNeedsReturnValue`, and quadratic intensity in `SourceControlFlow` _(Wave 3C completed local-variable hoisting & masked key; remaining: `CS0162` elimination and IVT-safe helper names)_
 - [x] **OBF-015** Fix `AddNamedDecoy` `.ctor(string)` & decoy name dedup in `AntiDecompiler`, atomic prologue patch + `FlushInstructionCache` + DebugDir size in `AntiDump`, and structural renamed-output detection in `ProtectedInputGuard`
 
 ### Wave 2 — High-ROI Hardening (`P0`/`P1`)
@@ -1448,7 +1452,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [x] **OBF-032** Implement Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation pass (verifiable Int32 binary expressions + runtime-opaque inline MBA constants across all 4 profiles)
 - [x] **OBF-033** Implement reflection-free static-dispatch VM unlocking `Virtualization` on `Default`, `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`
 - [x] **OBF-034** Implement distributed inline `char[]` string decoding (`StringEncryption.InlineStrings`) with zero central table or `Aes` across all 4 profiles
-- [ ] **OBF-035** Implement `[NoInlining]` method outlining & encoded call trampolines (all 4 profiles)
+- [x] **OBF-035** Implement `[NoInlining]` method outlining & encoded call trampolines (all 4 profiles)
 - [x] **OBF-036** Implement overload induction renaming (signature-scoped name reuse across single-module and closed-set pipelines)
 - [ ] **OBF-037** Add native Webcil (`.wasm`) container support + automatic Unity/Blazor exclusions and `link.xml` / `ILLink.Descriptors.xml` generation
 - [ ] **OBF-038** Build polymorphic Approach-B VM generator and expand ISA (EH `try/catch/finally`, `switch`, generics, `byref`/structs)
@@ -1456,6 +1460,6 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [ ] **OBF-040** Implement on-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` (Windows x64)
 - [ ] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`
 - [ ] **OBF-042** Add opt-in `UnmanagedString` (`sbyte*` RVA) & PE/CLI metadata stream hardening (`Default` profile)
-- [ ] **OBF-043** Implement steganographic / tamper-resistant watermarking with keyed HMAC & redundant extraction
+- [x] **OBF-043** Implement steganographic / tamper-resistant watermarking with keyed HMAC & redundant extraction
 - [ ] **OBF-044** Implement `ParamDef` name stripping & opt-in reachability-based dead-code metadata pruning
-- [ ] **OBF-045** Build Source Parity & Hardening Suite (`MSBuildWorkspace` `.csproj` support, `SourceConstantEncryptor`, `SourceMetadataRemoval`, `SourceAntiDebug`, variable-hoisted `SourceControlFlow`, cached/portable `SourceStringEncryptor`)
+- [ ] **OBF-045** _(In Progress)_ Build Source Parity & Hardening Suite (`SourceConstantEncryptor`, `SourceMetadataRemoval`, `SourceAntiDebug`, variable-hoisted shuffled `SourceControlFlow`, and masked `SourceStringEncryptor` completed in Wave 3C; remaining: `MSBuildWorkspace` `.csproj` support)

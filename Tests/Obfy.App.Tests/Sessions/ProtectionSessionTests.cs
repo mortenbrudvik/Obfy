@@ -1330,6 +1330,29 @@ public class ProtectionSessionTests
                 "integerThreshold", "skipCommonFloats", "skipCommonDoubles", "enableMbaExpressions"
             },
             ignoreOrder: true);
+
+        var cfOptions = session.GetSnapshot().Techniques.Single(t => t.Id == "controlFlow").Options;
+        cfOptions.Keys.ShouldBe(["mode", "intensity", "outlineMethods"], ignoreOrder: true);
+        cfOptions["outlineMethods"].ShouldBe(false);
+
+        var wmOptions = session.GetSnapshot().Techniques.Single(t => t.Id == "watermark").Options;
+        wmOptions.Keys.ShouldBe(["id", "steganographic"], ignoreOrder: true);
+        wmOptions["steganographic"].ShouldBe(false);
+    }
+
+    [Fact]
+    public void Wave3DOptions_OutlineMethodsIsGovernedByLevel_AndSteganographicWatermarkIsLevelIndependent()
+    {
+        var session = new ProtectionSession();
+        session.UpdateSetting("watermark.steganographic", true);
+        session.Level.ShouldBe(ObfuscationLevel.Standard);
+        session.GetSnapshot().Techniques.Single(t => t.Id == "watermark").DiffersFromLevel.ShouldBeFalse();
+        session.GetSnapshot().Techniques.Single(t => t.Id == "watermark").Options["steganographic"].ShouldBe(true);
+
+        session.UpdateSetting("controlFlow.outlineMethods", true);
+        session.Level.ShouldBe(ObfuscationLevel.Custom);
+        session.GetSnapshot().Techniques.Single(t => t.Id == "controlFlow").DiffersFromLevel.ShouldBeTrue();
+        session.GetSnapshot().Techniques.Single(t => t.Id == "controlFlow").Options["outlineMethods"].ShouldBe(true);
     }
 
     [Fact]

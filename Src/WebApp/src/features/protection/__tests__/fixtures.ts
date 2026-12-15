@@ -30,9 +30,9 @@ const options: Record<string, Record<string, unknown>> = {
   },
   resourceEncryption: { algorithm: "Aes256" },
   antiDecompiler: { injectJunkTypes: true, addSuppressIldasmAttribute: true, addDecoyAttributes: true, junkTypeCount: 5, junkMethodsPerType: 3 },
-  watermark: { id: "" },
+  watermark: { id: "", steganographic: false },
   antiTamper: { checkEntryPoint: true, checkModuleInitializer: true },
-  controlFlow: { mode: "Switch", intensity: 50 },
+  controlFlow: { mode: "Switch", intensity: 50, outlineMethods: false },
   referenceProxy: { proxyExternalCalls: false },
   symbolRenaming: {
     mode: "Unreadable", renameTypes: true, renameMethods: true, renameFields: true, renameProperties: true,

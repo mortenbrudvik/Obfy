@@ -296,6 +296,7 @@ public class ConfigurationWizard
         || a.ControlFlow.Enabled != b.ControlFlow.Enabled
         || a.ControlFlow.Mode != b.ControlFlow.Mode
         || a.ControlFlow.Intensity != b.ControlFlow.Intensity
+        || a.ControlFlow.OutlineMethods != b.ControlFlow.OutlineMethods
         || a.SymbolRenaming.Enabled != b.SymbolRenaming.Enabled
         || a.SymbolRenaming.Mode != b.SymbolRenaming.Mode
         || a.SymbolRenaming.RenameTypes != b.SymbolRenaming.RenameTypes

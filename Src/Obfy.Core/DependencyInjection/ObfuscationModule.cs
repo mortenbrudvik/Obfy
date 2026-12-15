@@ -100,11 +100,23 @@ public class ObfuscationModule : Module
             .As<IObfuscator>()
             .InstancePerLifetimeScope();
 
+        builder.RegisterType<SourceConstantEncryptor>()
+            .As<IObfuscator>()
+            .InstancePerLifetimeScope();
+
+        builder.RegisterType<SourceAntiDebug>()
+            .As<IObfuscator>()
+            .InstancePerLifetimeScope();
+
         builder.RegisterType<SourceSymbolRenamer>()
             .As<IObfuscator>()
             .InstancePerLifetimeScope();
 
         builder.RegisterType<SourceControlFlowObfuscator>()
+            .As<IObfuscator>()
+            .InstancePerLifetimeScope();
+
+        builder.RegisterType<SourceMetadataRemoval>()
             .As<IObfuscator>()
             .InstancePerLifetimeScope();
 

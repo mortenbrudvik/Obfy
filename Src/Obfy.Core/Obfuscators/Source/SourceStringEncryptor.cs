@@ -45,7 +45,6 @@ public class SourceStringEncryptor : IObfuscator
         {
             // Generate encryption key
             var key = EncryptionHelper.GenerateKey(settings.Algorithm);
-            var keyBase64 = Convert.ToBase64String(key);
 
             var newTrees = new List<SyntaxTree>();
             var encryptedStrings = new List<(string Original, string Encrypted)>();
@@ -53,7 +52,7 @@ public class SourceStringEncryptor : IObfuscator
 
             // A second run over already obfuscated source finds the first run's helper. The new helper
             // gets a free name so the two never collide (CS0101) and each keeps its own key.
-            var helperName = ChooseHelperName(compilation);
+            var helperName = SourceRuntimeHelper.ChooseHelperName(compilation, HelperBaseName);
             var scope = new SourceScope(context.Settings, context.Warnings);
             scope.WarnIfInclusionsMatchedNothing(compilation, context.Warnings);
 
@@ -79,19 +78,8 @@ public class SourceStringEncryptor : IObfuscator
             // Add decryption helper class if any strings were encrypted
             if (stats.StringsEncrypted > 0)
             {
-                var helperOptions = compilation.SyntaxTrees.FirstOrDefault()?.Options as CSharpParseOptions;
-                var helperClass = GenerateDecryptionHelper(helperName, keyBase64, settings.Algorithm, hasUtf8Span);
-                var helperRoot = SyntaxFactory.ParseCompilationUnit(helperClass, options: helperOptions);
-                if (newTrees.Count == 1)
-                {
-                    // One input file stays one output file: the helper goes into the same file.
-                    newTrees[0] = AppendToTree(newTrees[0], helperRoot.Members[0]);
-                }
-                else
-                {
-                    // A fixed per-name path, so a re-run overwrites the helper instead of adding another.
-                    newTrees.Add(CSharpSyntaxTree.Create(helperRoot, options: helperOptions, path: helperName + ".cs"));
-                }
+                var helperClass = GenerateDecryptionHelper(helperName, key, settings.Algorithm, hasUtf8Span);
+                SourceRuntimeHelper.AttachHelper(newTrees, compilation, helperName, helperClass);
             }
 
             var newCompilation = compilation
@@ -119,215 +107,17 @@ public class SourceStringEncryptor : IObfuscator
     private const string HelperBaseName = "__ObfyStringDecryptor";
 
     /// <summary>
-    /// First helper name that no type or file in the compilation uses yet: the plain name on a first
-    /// run, then a numbered one when the input already carries a helper.
-    /// </summary>
-    private static string ChooseHelperName(CSharpCompilation compilation)
-    {
-        var taken = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var tree in compilation.SyntaxTrees)
-        {
-            foreach (var declaration in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
-            {
-                if (declaration.Identifier.ValueText.StartsWith(HelperBaseName, StringComparison.Ordinal))
-                    taken.Add(declaration.Identifier.ValueText);
-            }
-
-            if (!string.IsNullOrEmpty(tree.FilePath))
-                taken.Add(Path.GetFileNameWithoutExtension(tree.FilePath));
-        }
-
-        var name = HelperBaseName;
-        for (var n = 2; taken.Contains(name); n++)
-            name = HelperBaseName + n;
-
-        return name;
-    }
-
-    /// <summary>
-    /// Appends a namespace to the end of a file. A file-scoped namespace cannot share a file with a
-    /// second namespace, so it becomes the equivalent block-scoped one first.
-    /// </summary>
-    private static SyntaxTree AppendToTree(SyntaxTree tree, MemberDeclarationSyntax member)
-    {
-        var root = (CompilationUnitSyntax)tree.GetRoot();
-        var newLine = SyntaxFactory.EndOfLine("\n");
-        var members = root.Members;
-        var eof = root.EndOfFileToken;
-
-        if (members.OfType<FileScopedNamespaceDeclarationSyntax>().FirstOrDefault() is { } scoped)
-        {
-            var (leadingCloseTrivia, trailingCloseTrivia, remainingEofTrivia) =
-                SplitFileScopedEofTrivia(root, scoped, eof.LeadingTrivia, newLine);
-
-            var block = SyntaxFactory.NamespaceDeclaration(
-                scoped.AttributeLists,
-                scoped.Modifiers,
-                scoped.NamespaceKeyword,
-                scoped.Name,
-                SyntaxFactory.Token(SyntaxKind.OpenBraceToken)
-                    .WithLeadingTrivia(newLine)
-                    .WithTrailingTrivia(scoped.SemicolonToken.TrailingTrivia),
-                scoped.Externs,
-                scoped.Usings,
-                scoped.Members,
-                SyntaxFactory.Token(SyntaxKind.CloseBraceToken)
-                    .WithLeadingTrivia(leadingCloseTrivia)
-                    .WithTrailingTrivia(trailingCloseTrivia),
-                default);
-            members = members.Replace(scoped, block);
-            eof = eof.WithLeadingTrivia(remainingEofTrivia);
-        }
-
-        var newRoot = root
-            .WithMembers(members.Add(member.WithLeadingTrivia(newLine, newLine)))
-            .WithEndOfFileToken(eof);
-        return CSharpSyntaxTree.Create(
-            newRoot,
-            options: tree.Options as CSharpParseOptions,
-            path: tree.FilePath,
-            encoding: tree.Encoding);
-    }
-
-    private static (SyntaxTriviaList LeadingClose, SyntaxTriviaList TrailingClose, SyntaxTriviaList RemainingEof)
-        SplitFileScopedEofTrivia(
-            CompilationUnitSyntax root,
-            FileScopedNamespaceDeclarationSyntax scoped,
-            SyntaxTriviaList eofTrivia,
-            SyntaxTrivia newLine)
-    {
-        var outerDepth = 0;
-        foreach (var trivia in root.DescendantTrivia(descendIntoTrivia: true))
-        {
-            if (trivia.SpanStart >= scoped.SemicolonToken.SpanStart)
-                break;
-            UpdateDirectiveDepth(trivia, ref outerDepth);
-        }
-
-        var innerDepth = 0;
-        foreach (var trivia in scoped.DescendantTrivia(descendIntoTrivia: true))
-        {
-            if (trivia.SpanStart < scoped.SemicolonToken.Span.End)
-                continue;
-            UpdateDirectiveDepth(trivia, ref innerDepth, ref outerDepth);
-        }
-
-        if (innerDepth == 0 && !eofTrivia.Any(static t => t.IsDirective))
-        {
-            return (SyntaxFactory.TriviaList(newLine), SyntaxFactory.TriviaList(newLine), eofTrivia);
-        }
-
-        var beforeClose = new List<SyntaxTrivia>();
-        var afterClose = new List<SyntaxTrivia>();
-        var index = 0;
-
-        // Directives opened inside the file-scoped namespace (e.g. `#if ...` before a type) must close
-        // inside the converted block namespace before its closing `}`.
-        while (index < eofTrivia.Count && innerDepth > 0)
-        {
-            var trivia = eofTrivia[index++];
-            beforeClose.Add(trivia);
-            UpdateDirectiveDepth(trivia, ref innerDepth);
-        }
-
-        // Remaining directives close an `#if` opened before the namespace (go after `}` so the appended
-        // helper stays outside the conditional) or belong to a trailing block after the last member.
-        var lastRemainingDirective = -1;
-        for (var i = index; i < eofTrivia.Count; i++)
-        {
-            if (eofTrivia[i].IsDirective)
-                lastRemainingDirective = i;
-        }
-
-        if (lastRemainingDirective >= index)
-        {
-            if (outerDepth > 0)
-            {
-                var localDepth = 0;
-                while (index <= lastRemainingDirective && (outerDepth > 0 || localDepth > 0))
-                {
-                    var trivia = eofTrivia[index++];
-                    afterClose.Add(trivia);
-                    UpdateDirectiveDepth(trivia, ref localDepth, ref outerDepth);
-                }
-            }
-            else
-            {
-                while (index <= lastRemainingDirective)
-                    beforeClose.Add(eofTrivia[index++]);
-            }
-        }
-
-        var remaining = new List<SyntaxTrivia>(eofTrivia.Count - index);
-        for (var i = index; i < eofTrivia.Count; i++)
-            remaining.Add(eofTrivia[i]);
-
-        if (beforeClose.Count == 0 || !EndsWithNewLine(beforeClose[^1]))
-            beforeClose.Add(newLine);
-
-        if (afterClose.Count > 0)
-        {
-            if (!afterClose[0].IsKind(SyntaxKind.EndOfLineTrivia))
-                afterClose.Insert(0, newLine);
-            if (!EndsWithNewLine(afterClose[^1]))
-                afterClose.Add(newLine);
-        }
-        else
-        {
-            afterClose.Add(newLine);
-        }
-
-        return (SyntaxFactory.TriviaList(beforeClose), SyntaxFactory.TriviaList(afterClose), SyntaxFactory.TriviaList(remaining));
-    }
-
-    private static bool IsDirectiveOpen(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.IfDirectiveTrivia) || trivia.IsKind(SyntaxKind.RegionDirectiveTrivia);
-
-    private static bool IsDirectiveClose(SyntaxTrivia trivia) =>
-        trivia.IsKind(SyntaxKind.EndIfDirectiveTrivia) || trivia.IsKind(SyntaxKind.EndRegionDirectiveTrivia);
-
-    private static void UpdateDirectiveDepth(SyntaxTrivia trivia, ref int depth)
-    {
-        if (IsDirectiveOpen(trivia))
-            depth++;
-        else if (IsDirectiveClose(trivia) && depth > 0)
-            depth--;
-    }
-
-    private static void UpdateDirectiveDepth(SyntaxTrivia trivia, ref int innerDepth, ref int outerDepth)
-    {
-        if (IsDirectiveOpen(trivia))
-        {
-            innerDepth++;
-        }
-        else if (IsDirectiveClose(trivia))
-        {
-            if (innerDepth > 0)
-                innerDepth--;
-            else if (outerDepth > 0)
-                outerDepth--;
-        }
-    }
-
-    private static bool EndsWithNewLine(SyntaxTrivia trivia)
-    {
-        if (trivia.IsKind(SyntaxKind.EndOfLineTrivia))
-            return true;
-        var text = trivia.ToFullString();
-        return text.EndsWith('\n') || text.EndsWith('\r');
-    }
-
-    /// <summary>
     /// The helper is a self-contained namespace: every framework name is global-qualified and it has no
     /// usings, so it can sit in its own file or at the end of a user's file without clashing with user
     /// types (a type called Convert or Buffer, a namespace called System).
     /// </summary>
     private static string GenerateDecryptionHelper(
         string helperName,
-        string keyBase64,
+        byte[] key,
         EncryptionAlgorithm algorithm,
         bool includeUtf8Span)
     {
+        var maskedKeyMethod = SourceRuntimeHelper.GenerateMaskedKeyMethod(key);
         var algorithmCode = algorithm == EncryptionAlgorithm.Aes256
             ? GenerateAesDecryptor()
             : GenerateXorDecryptor();
@@ -349,9 +139,11 @@ public class SourceStringEncryptor : IObfuscator
             {
                 internal static class {{helperName}}
                 {
-                    private static readonly byte[] _key = global::System.Convert.FromBase64String("{{keyBase64}}");
+                    private static readonly byte[] _key = InitKey();
                     private static readonly global::System.Collections.Generic.Dictionary<string, string> _cache = new global::System.Collections.Generic.Dictionary<string, string>(global::System.StringComparer.Ordinal);
                     private static readonly object _cacheLock = new object();
+
+            {{maskedKeyMethod}}
 
                     internal static string Decrypt(string encrypted)
                     {
@@ -442,121 +234,6 @@ public class SourceStringEncryptor : IObfuscator
             _scope = scope;
         }
 
-        /// <summary>
-        /// A decryptor helper from an earlier run (input that was already obfuscated) must stay as it is:
-        /// encrypting its own key literal would make the helper decrypt itself.
-        /// </summary>
-        private static bool IsInsideDecryptorHelper(SyntaxNode node) =>
-            node.Ancestors().OfType<TypeDeclarationSyntax>()
-                .Any(t => t.Identifier.ValueText.StartsWith(HelperBaseName, StringComparison.Ordinal));
-
-        private bool IsInsideExpressionTree(SyntaxNode node)
-        {
-            SyntaxNode? child = node;
-            for (var current = node.Parent; current != null; child = current, current = current.Parent)
-            {
-                if (current is AnonymousFunctionExpressionSyntax lambda)
-                {
-                    var converted = _model.GetTypeInfo(lambda).ConvertedType;
-                    if (IsExpressionType(converted))
-                        return true;
-                }
-                else if (current is QueryClauseSyntax clause)
-                {
-                    var isInitialFromSource =
-                        clause is FromClauseSyntax fromClause &&
-                        child == fromClause.Expression &&
-                        fromClause.Parent is QueryExpressionSyntax;
-                    var isJoinInSource =
-                        clause is JoinClauseSyntax joinClause &&
-                        child == joinClause.InExpression;
-
-                    if (!isInitialFromSource && !isJoinInSource && IsQueryableQueryClause(clause))
-                        return true;
-                }
-                else if (current is SelectOrGroupClauseSyntax or OrderingSyntax)
-                {
-                    if (_model.GetSymbolInfo(current).Symbol is IMethodSymbol method &&
-                        TakesExpressionParameter(method))
-                    {
-                        return true;
-                    }
-                }
-                else if (current is QueryBodySyntax body &&
-                         FindEnclosingQueryExpression(body) is { } query &&
-                         IsQueryableExpression(query.FromClause.Expression))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        private bool IsQueryableQueryClause(QueryClauseSyntax clause)
-        {
-            var info = _model.GetQueryClauseInfo(clause);
-            return (info.OperationInfo.Symbol is IMethodSymbol op && TakesExpressionParameter(op)) ||
-                   (info.CastInfo.Symbol is IMethodSymbol cast && TakesExpressionParameter(cast));
-        }
-
-        private bool IsQueryableExpression(ExpressionSyntax expr)
-        {
-            var typeInfo = _model.GetTypeInfo(expr);
-            return IsQueryableType(typeInfo.Type) || IsQueryableType(typeInfo.ConvertedType);
-        }
-
-        private static QueryExpressionSyntax? FindEnclosingQueryExpression(QueryBodySyntax body)
-        {
-            SyntaxNode? current = body.Parent;
-            while (current != null)
-            {
-                switch (current)
-                {
-                    case QueryExpressionSyntax query:
-                        return query;
-                    case QueryContinuationSyntax or QueryBodySyntax:
-                        current = current.Parent;
-                        break;
-                    default:
-                        return null;
-                }
-            }
-
-            return null;
-        }
-
-        private static bool TakesExpressionParameter(IMethodSymbol method) =>
-            method.Parameters.Any(p => IsExpressionType(p.Type));
-
-        private static bool IsQueryableType(ITypeSymbol? type)
-        {
-            if (type == null)
-                return false;
-            if (IsSystemLinqIQueryable(type))
-                return true;
-            return type.AllInterfaces.Any(IsSystemLinqIQueryable);
-
-            static bool IsSystemLinqIQueryable(ITypeSymbol t) =>
-                t is INamedTypeSymbol { Name: "IQueryable" } named &&
-                named.ContainingNamespace?.ToDisplayString() == "System.Linq";
-        }
-
-        private static bool IsExpressionType(ITypeSymbol? type)
-        {
-            for (var current = type; current != null; current = current.BaseType)
-            {
-                if (current is INamedTypeSymbol named &&
-                    named.Name is "Expression" or "LambdaExpression" &&
-                    named.ContainingNamespace?.ToDisplayString() == "System.Linq.Expressions")
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
         private static bool IsInsideUtf8Concatenation(SyntaxNode node)
         {
             SyntaxNode current = node;
@@ -579,10 +256,10 @@ public class SourceStringEncryptor : IObfuscator
             if (node.Ancestors().Any(a => a is AttributeArgumentSyntax or AttributeSyntax))
                 return base.VisitLiteralExpression(node);
 
-            if (IsInsideDecryptorHelper(node))
+            if (SourceRuntimeHelper.IsInsideObfyHelper(node))
                 return base.VisitLiteralExpression(node);
 
-            if (IsInsideExpressionTree(node))
+            if (SourceRuntimeHelper.IsInsideExpressionTree(node, _model))
                 return base.VisitLiteralExpression(node);
 
             var enclosing = _model.GetEnclosingSymbol(node.SpanStart);
@@ -645,7 +322,7 @@ public class SourceStringEncryptor : IObfuscator
 
         public override SyntaxNode? VisitInterpolatedStringExpression(InterpolatedStringExpressionSyntax node)
         {
-            if (IsInsideExpressionTree(node))
+            if (SourceRuntimeHelper.IsInsideExpressionTree(node, _model))
                 return node;
 
             // Visit the holes first: string literals nested in them (and nested interpolated strings)
@@ -658,7 +335,7 @@ public class SourceStringEncryptor : IObfuscator
             if (node.Ancestors().Any(a => a is AttributeArgumentSyntax or AttributeSyntax))
                 return visited;
 
-            if (IsInsideDecryptorHelper(node))
+            if (SourceRuntimeHelper.IsInsideObfyHelper(node))
                 return visited;
 
             var enclosing = _model.GetEnclosingSymbol(node.SpanStart);

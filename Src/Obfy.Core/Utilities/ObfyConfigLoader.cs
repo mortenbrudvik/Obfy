@@ -140,6 +140,7 @@ public static class ObfyConfigLoader
             || normalized.ControlFlow.Enabled != preset.ControlFlow.Enabled
             || normalized.ControlFlow.Mode != preset.ControlFlow.Mode
             || normalized.ControlFlow.Intensity != preset.ControlFlow.Intensity
+            || normalized.ControlFlow.OutlineMethods != preset.ControlFlow.OutlineMethods
             || normalized.SymbolRenaming.Enabled != preset.SymbolRenaming.Enabled
             || normalized.SymbolRenaming.OverloadInduction != preset.SymbolRenaming.OverloadInduction
             || normalized.Protection.AntiDebug != preset.Protection.AntiDebug

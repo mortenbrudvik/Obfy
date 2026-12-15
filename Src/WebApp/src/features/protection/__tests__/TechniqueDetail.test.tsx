@@ -83,6 +83,18 @@ describe("TechniqueDetail", () => {
     expect(onUpdate).toHaveBeenLastCalledWith({ "symbolRenaming.mode": "Random" });
   });
 
+  it("sendsWave3DCheckboxes_outlineMethodsAndSteganographicWatermark", () => {
+    const onUpdate = vi.fn();
+    const { unmount } = renderDetail("controlFlow", protectionSnapshot(), { onUpdate });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Outline basic blocks" }));
+    expect(onUpdate).toHaveBeenLastCalledWith({ "controlFlow.outlineMethods": true });
+    unmount();
+
+    renderDetail("watermark", protectionSnapshot(), { onUpdate });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Steganographic watermark" }));
+    expect(onUpdate).toHaveBeenLastCalledWith({ "watermark.steganographic": true });
+  });
+
   it("sendsNumbersAndRanges_asNumbers", () => {
     const onUpdate = vi.fn();
     const { unmount } = renderDetail("stringEncryption", protectionSnapshot(), { onUpdate });

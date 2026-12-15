@@ -164,6 +164,7 @@ internal static class SettingFields
         Bool("controlFlow", "enabled", false, s => s.ControlFlow.Enabled, (s, v) => s.ControlFlow.Enabled = v),
         Choice("controlFlow", "mode", false, s => s.ControlFlow.Mode, (s, v) => s.ControlFlow.Mode = v),
         Int("controlFlow", "intensity", false, 0, 100, s => s.ControlFlow.Intensity, (s, v) => s.ControlFlow.Intensity = v),
+        Bool("controlFlow", "outlineMethods", false, s => s.ControlFlow.OutlineMethods, (s, v) => s.ControlFlow.OutlineMethods = v),
 
         Bool("symbolRenaming", "enabled", false, s => s.SymbolRenaming.Enabled, (s, v) => s.SymbolRenaming.Enabled = v),
         Choice("symbolRenaming", "mode", false, s => s.SymbolRenaming.Mode, (s, v) => s.SymbolRenaming.Mode = v),
@@ -216,6 +217,7 @@ internal static class SettingFields
 
         Bool("watermark", "enabled", true, s => s.Watermark.Enabled, (s, v) => s.Watermark.Enabled = v),
         Text("watermark", "id", true, s => s.Watermark.Id ?? "", (s, v) => s.Watermark.Id = v),
+        Bool("watermark", "steganographic", true, s => s.Watermark.Steganographic, (s, v) => s.Watermark.Steganographic = v),
 
         Bool("signing", "enabled", true, s => s.Signing.Enabled, (s, v) => s.Signing.Enabled = v),
         Text("signing", "keyFile", true, s => s.Signing.KeyFile ?? "", (s, v) => s.Signing.KeyFile = string.IsNullOrWhiteSpace(v) ? null : v),

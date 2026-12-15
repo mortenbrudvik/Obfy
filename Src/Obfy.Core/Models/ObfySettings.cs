@@ -246,6 +246,7 @@ public class ObfySettings
         ControlFlow.Enabled = controlFlow;
         ControlFlow.Mode = ControlFlowMode.Switch;
         ControlFlow.Intensity = intensity;
+        ControlFlow.OutlineMethods = false;
         SymbolRenaming.Enabled = true;
         SymbolRenaming.OverloadInduction = false;
         Protection.AntiDebug = antiDebug;
@@ -459,11 +460,18 @@ public class ControlFlowSettings
     [Range(0, 100)]
     public int Intensity { get; set; } = 50;
 
+    /// <summary>
+    /// Whether to outline eligible self-contained basic-block slices into <c>[NoInlining]</c>
+    /// helper methods with XOR-encoded <c>Int32</c> call trampolines.
+    /// </summary>
+    public bool OutlineMethods { get; set; } = false;
+
     public ControlFlowSettings Clone() => new()
     {
         Enabled = Enabled,
         Mode = Mode,
-        Intensity = Intensity
+        Intensity = Intensity,
+        OutlineMethods = OutlineMethods
     };
 }
 
@@ -925,8 +933,14 @@ public class WatermarkSettings : IValidatableObject
 {
     public bool Enabled { get; set; }
 
-    /// <summary>Plaintext identifier written into the custom assembly attribute. Required when <see cref="Enabled"/> is true.</summary>
+    /// <summary>Plaintext identifier written into the custom assembly attribute or encrypted inside the steganographic RVA blob. Required when <see cref="Enabled"/> is true.</summary>
     public string Id { get; set; } = "";
+
+    /// <summary>
+    /// When true, omit the plaintext <c>WatermarkAttribute</c> and embed an HMAC-SHA256-authenticated,
+    /// salted-XOR-encrypted payload inside an opaque <c>HasFieldRVA</c> static field instead.
+    /// </summary>
+    public bool Steganographic { get; set; }
 
     public IEnumerable<ValidationResult> Validate(ValidationContext validationContext)
     {
@@ -941,7 +955,8 @@ public class WatermarkSettings : IValidatableObject
     public WatermarkSettings Clone() => new()
     {
         Enabled = Enabled,
-        Id = Id
+        Id = Id,
+        Steganographic = Steganographic
     };
 }
 

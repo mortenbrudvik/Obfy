@@ -48,7 +48,12 @@
           "enum": ["Switch", "OpaquePredicate", "Combined", "switch", "opaquePredicate", "combined"],
           "default": "Switch"
         },
-        "intensity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 50 }
+        "intensity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 50 },
+        "outlineMethods": {
+          "type": "boolean",
+          "default": false,
+          "description": "Outline eligible self-contained basic-block slices into [NoInlining] helper methods with XOR-encoded Int32 call trampolines."
+        }
       }
     },
     "symbolRenaming": {
@@ -309,7 +314,12 @@
       "properties": {
         "$comment": { "type": "string" },
         "enabled": { "type": "boolean", "default": false, "description": "Must be true together with a non-whitespace id; enabled with a blank id fails validation." },
-        "id": { "type": "string", "description": "Plaintext identifier stored as the WatermarkAttribute constructor argument and Id field." }
+        "id": { "type": "string", "description": "Identifier stored as the WatermarkAttribute constructor argument and Id field, or encrypted in the steganographic payload." },
+        "steganographic": {
+          "type": "boolean",
+          "default": false,
+          "description": "Omit WatermarkAttribute and embed an HMAC-SHA256-authenticated, salted-XOR-encrypted payload inside an opaque HasFieldRVA static field."
+        }
       }
     },
     "dependencyEmbedding": {

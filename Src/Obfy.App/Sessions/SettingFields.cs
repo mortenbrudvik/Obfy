@@ -178,12 +178,15 @@ internal static class SettingFields
         Bool("symbolRenaming", "preservePublicApi", false, s => s.SymbolRenaming.PreservePublicApi, (s, v) => s.SymbolRenaming.PreservePublicApi = v),
         Bool("symbolRenaming", "preserveXaml", false, s => s.SymbolRenaming.PreserveXaml, (s, v) => s.SymbolRenaming.PreserveXaml = v),
         Bool("symbolRenaming", "overloadInduction", false, s => s.SymbolRenaming.OverloadInduction, (s, v) => s.SymbolRenaming.OverloadInduction = v),
+        Bool("symbolRenaming", "renameEntryPoint", false, s => s.SymbolRenaming.RenameEntryPoint, (s, v) => s.SymbolRenaming.RenameEntryPoint = v),
+        Bool("symbolRenaming", "renameInternalVirtuals", false, s => s.SymbolRenaming.RenameInternalVirtuals, (s, v) => s.SymbolRenaming.RenameInternalVirtuals = v),
 
         Bool("antiDebug", "enabled", false, s => s.Protection.AntiDebug, (s, v) => s.Protection.AntiDebug = v),
 
         Bool("antiTamper", "enabled", false, s => s.Protection.AntiTamper.Enabled, (s, v) => s.Protection.AntiTamper.Enabled = v),
         Bool("antiTamper", "checkEntryPoint", false, s => s.Protection.AntiTamper.CheckEntryPoint, (s, v) => s.Protection.AntiTamper.CheckEntryPoint = v),
         Bool("antiTamper", "checkModuleInitializer", false, s => s.Protection.AntiTamper.CheckModuleInitializer, (s, v) => s.Protection.AntiTamper.CheckModuleInitializer = v),
+        Bool("antiTamper", "verifyInMemoryIl", false, s => s.Protection.AntiTamper.VerifyInMemoryIl, (s, v) => s.Protection.AntiTamper.VerifyInMemoryIl = v),
 
         Bool("antiDump", "enabled", false, s => s.Protection.AntiDump, (s, v) => s.Protection.AntiDump = v),
 
@@ -205,6 +208,9 @@ internal static class SettingFields
         Bool("metadataRemoval", "removeAttributes", false, s => s.Metadata.RemoveAttributes, (s, v) => s.Metadata.RemoveAttributes = v),
         Bool("metadataRemoval", "stripDocumentation", false, s => s.Metadata.StripDocumentation, (s, v) => s.Metadata.StripDocumentation = v),
         Bool("metadataRemoval", "stripAssemblyMetadata", false, s => s.Metadata.StripAssemblyMetadata, (s, v) => s.Metadata.StripAssemblyMetadata = v),
+        Bool("metadataRemoval", "stripParameterNames", false, s => s.Metadata.StripParameterNames, (s, v) => s.Metadata.StripParameterNames = v),
+        Bool("metadataRemoval", "pruneUnusedMetadata", false, s => s.Metadata.PruneUnusedMetadata, (s, v) => s.Metadata.PruneUnusedMetadata = v),
+        Bool("metadataRemoval", "stripNullabilityAttributes", false, s => s.Metadata.StripNullabilityAttributes, (s, v) => s.Metadata.StripNullabilityAttributes = v),
 
         // Independent of the level: presets do not own these, so editing them never makes the level Custom.
         // (packing.enabled and incremental.enabled below are the exception: governed, see SettingField.LevelIndependent.)

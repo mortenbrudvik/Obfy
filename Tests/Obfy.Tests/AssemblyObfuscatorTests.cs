@@ -3941,8 +3941,10 @@ public class AssemblyObfuscatorTests
             i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "NeutralizeDumpers").ShouldBeTrue();
 
         var neutralize = dump.FindMethod("NeutralizeDumpers")!;
-        neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "dbghelp.dll").ShouldBeTrue();
-        neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "MiniDumpWriteDump").ShouldBeTrue();
+        InlineStringTestHelper.AssertZeroLdstrInType(dump);
+        var decoded = InlineStringTestHelper.GetDecodedStrings(neutralize);
+        decoded.ShouldContain("dbghelp.dll");
+        decoded.ShouldContain("MiniDumpWriteDump");
         neutralize.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 0x00C3C031).ShouldBeTrue();
         neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_I8 && i.Operand is long v && v == 0x001CC2C031L).ShouldBeTrue();
         neutralize.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_I8 && i.Operand is long v && v == unchecked((long)0xD65F03C052800000UL)).ShouldBeTrue();
@@ -3980,7 +3982,8 @@ public class AssemblyObfuscatorTests
         (dump.FindMethod("LoadLibraryExW")!.ImplMap!.Attributes & charset).ShouldBe(PInvokeAttributes.CharSetUnicode);
         (dump.FindMethod("GetProcAddress")!.ImplMap!.Attributes & charset).ShouldBe(PInvokeAttributes.CharSetAnsi);
 
-        wipe.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 0x20B).ShouldBeTrue();
+        wipe.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 0x20B).ShouldBeFalse();
+        InlineStringTestHelper.FindSplitInt32XorIndex(wipe.Body.Instructions, 0x20B).ShouldBeGreaterThan(0);
         wipe.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 96).ShouldBeTrue();
         wipe.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 112).ShouldBeTrue();
         context.Warnings.ShouldContain(w => w.Contains("Windows-only", StringComparison.OrdinalIgnoreCase));
@@ -4000,17 +4003,18 @@ public class AssemblyObfuscatorTests
 
         var wipe = module.Types.First(t => t.Name == "<AntiDump>").FindMethod("Wipe")!;
         var ins = wipe.Body.Instructions.ToList();
-        var magicIdx = ins.FindIndex(i => i.IsLdcI4() && i.GetLdcI4Value() == 0x20B);
-        magicIdx.ShouldBeGreaterThan(0);
-        ins[magicIdx + 1].OpCode.ShouldBe(OpCodes.Bne_Un);
+        ins.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 0x20B).ShouldBeFalse();
+        var magicXorIdx = InlineStringTestHelper.FindSplitInt32XorIndex(ins, 0x20B);
+        magicXorIdx.ShouldBeGreaterThan(1);
+        ins[magicXorIdx + 1].OpCode.ShouldBe(OpCodes.Bne_Un);
 
-        var before = ins.Take(magicIdx).ToList();
+        var before = ins.Take(magicXorIdx - 2).ToList();
         var ldc96Idx = before.FindLastIndex(i => i.IsLdcI4() && i.GetLdcI4Value() == 96);
         ldc96Idx.ShouldBeGreaterThanOrEqualTo(0);
         before[ldc96Idx + 1].OpCode.ShouldBe(OpCodes.Stloc);
 
-        var ldc112Idx = ins.FindIndex(magicIdx + 2, i => i.IsLdcI4() && i.GetLdcI4Value() == 112);
-        ldc112Idx.ShouldBeGreaterThan(magicIdx);
+        var ldc112Idx = ins.FindIndex(magicXorIdx + 2, i => i.IsLdcI4() && i.GetLdcI4Value() == 112);
+        ldc112Idx.ShouldBeGreaterThan(magicXorIdx);
         ins[ldc112Idx + 1].OpCode.ShouldBe(OpCodes.Stloc);
 
         ins.ShouldContain(i => i.IsLdcI4() && i.GetLdcI4Value() == 88);

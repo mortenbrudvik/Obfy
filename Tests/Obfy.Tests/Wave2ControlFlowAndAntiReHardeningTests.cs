@@ -845,6 +845,7 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
             result.Success.ShouldBeTrue(result.ErrorMessage);
 
             var anti = module.Types.Single(t => t.Name == "<AntiDebug>");
+            InlineStringTestHelper.AssertZeroLdstrInType(anti);
             var ntQuery = anti.FindMethod("NtQueryInformationProcess");
             ntQuery.ShouldNotBeNull();
             ntQuery!.IsPinvokeImpl.ShouldBeTrue();
@@ -854,9 +855,9 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
 
             var isUnixTraced = anti.FindMethod("IsUnixTraced");
             isUnixTraced.ShouldNotBeNull();
-            var unixIns = isUnixTraced!.Body.Instructions;
-            unixIns.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "/proc/self/status").ShouldBeTrue();
-            unixIns.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "TracerPid:").ShouldBeTrue();
+            var unixDecoded = InlineStringTestHelper.GetDecodedStrings(isUnixTraced!);
+            unixDecoded.ShouldContain("/proc/self/status");
+            unixDecoded.ShouldContain("TracerPid:");
 
             var check = anti.FindMethod("Check")!;
             var ins = check.Body.Instructions;
@@ -900,8 +901,9 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
             }
             ntQueryClassArgs.ShouldBe([7, 30, 31]);
 
-            ins.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "CORECLR_ENABLE_PROFILING").ShouldBeTrue();
-            ins.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "COR_ENABLE_PROFILING").ShouldBeTrue();
+            var checkDecoded = InlineStringTestHelper.GetDecodedStrings(check);
+            checkDecoded.ShouldContain("CORECLR_ENABLE_PROFILING");
+            checkDecoded.ShouldContain("COR_ENABLE_PROFILING");
 
             module.Write(outputPath);
         }
@@ -1066,13 +1068,14 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
         result.Success.ShouldBeTrue(result.ErrorMessage);
 
         var anti = module.Types.Single(t => t.Name == "<AntiDebug>");
+        InlineStringTestHelper.AssertZeroLdstrInType(anti);
         anti.Methods.ShouldNotContain(m => m.IsPinvokeImpl);
         anti.FindMethod("NtQueryInformationProcess").ShouldBeNull();
         anti.FindMethod("IsUnixTraced").ShouldNotBeNull();
 
         var check = anti.FindMethod("Check")!;
         check.Body.ExceptionHandlers.ShouldBeEmpty();
-        check.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "CORECLR_ENABLE_PROFILING").ShouldBeTrue();
+        InlineStringTestHelper.GetDecodedStrings(check).ShouldContain("CORECLR_ENABLE_PROFILING");
     }
 
     #endregion
@@ -1091,6 +1094,7 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
         result.Success.ShouldBeTrue(result.ErrorMessage);
 
         var dump = module.Types.Single(t => t.Name == "<AntiDump>");
+        InlineStringTestHelper.AssertZeroLdstrInType(dump);
 
         // Uses GetModuleHandleW for both DLLs and LoadLibraryExW fallback for dbghelp.dll only.
         dump.FindMethod("GetModuleHandleW").ShouldNotBeNull();
@@ -1124,8 +1128,9 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
         var nIns = neutralize.Body.Instructions;
         nIns.Count(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "LoadLibraryExW").ShouldBe(1);
         nIns.Any(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "GetModuleHandleW").ShouldBeTrue();
-        nIns.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "dbghelp.dll").ShouldBeTrue();
-        nIns.Any(i => i.OpCode == OpCodes.Ldstr && i.Operand?.ToString() == "dbgcore.dll").ShouldBeTrue();
+        var nDecoded = InlineStringTestHelper.GetDecodedStrings(neutralize);
+        nDecoded.ShouldContain("dbghelp.dll");
+        nDecoded.ShouldContain("dbgcore.dll");
         nIns.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == (int)Architecture.X86).ShouldBeTrue();
         nIns.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == (int)Architecture.X64).ShouldBeTrue();
         nIns.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == (int)Architecture.Arm64).ShouldBeTrue();

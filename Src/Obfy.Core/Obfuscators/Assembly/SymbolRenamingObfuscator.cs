@@ -69,6 +69,9 @@ public class SymbolRenamingObfuscator : IObfuscator
                 module, context.Settings, context.Warnings);
 
             var xamlBindableSeen = 0;
+            var virtualGraph = settings.RenameMethods && settings.RenameInternalVirtuals
+                ? VirtualSlotGraph.Build([module])
+                : null;
 
             // Collect all renamable symbols first
             var typeRenames = new Dictionary<TypeDef, string>();
@@ -142,7 +145,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                     List<MethodDef>? typeOverloadCandidates = null;
                     foreach (var method in type.Methods)
                     {
-                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation))
+                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, virtualGraph))
                             continue;
 
                         if (settings.RenameMethods)
@@ -231,6 +234,23 @@ public class SymbolRenamingObfuscator : IObfuscator
                             namespaceRenames[originalNs] = _nameGenerator.Generate(originalNs, settings.Mode);
                     }
                 }
+            }
+
+            if (virtualGraph is not null)
+            {
+                AssignInternalVirtualMethodNames(
+                    [
+                        new VirtualRenameScope(
+                            module,
+                            context.Settings,
+                            context,
+                            methodRenames,
+                            parameterRenameMethods,
+                            xamlReferencedTypes,
+                            ClosedSetBamlTypes: null,
+                            contextXamlTypes)
+                    ],
+                    virtualGraph);
             }
 
             if (overloadMethodCandidates is { Count: > 0 })
@@ -384,9 +404,17 @@ public class SymbolRenamingObfuscator : IObfuscator
         var plans = new List<(ModuleDef Module, ObfySettings Settings, PipelineContext Context, ClosedSetRenamePlan Plan)>(modules.Count);
 
         var anyPreserveXaml = false;
+        var anyRenameInternalVirtuals = false;
         HashSet<string>? closedSetBamlTypes = null;
         foreach (var (module, settings, _) in modules)
         {
+            if (settings.SymbolRenaming.Enabled &&
+                settings.SymbolRenaming.RenameMethods &&
+                settings.SymbolRenaming.RenameInternalVirtuals)
+            {
+                anyRenameInternalVirtuals = true;
+            }
+
             if (!settings.SymbolRenaming.PreserveXaml)
                 continue;
 
@@ -398,6 +426,10 @@ public class SymbolRenamingObfuscator : IObfuscator
                 closedSetBamlTypes.UnionWith(bamlTypes);
             }
         }
+
+        var virtualGraph = anyRenameInternalVirtuals
+            ? VirtualSlotGraph.Build(modules.Select(static m => m.Module).ToList())
+            : null;
 
         foreach (var (module, settings, moduleContext) in modules)
         {
@@ -412,13 +444,39 @@ public class SymbolRenamingObfuscator : IObfuscator
             ObfuscationAttributeRules.WarnIfInclusionsMatchedNothing(
                 module, settings, moduleContext.Warnings);
             CollectClosedSetRenames(
-                module, settings, moduleContext, plan, namespaceRenames, closedSetBamlTypes, anyPreserveXaml, cancellationToken);
+                module, settings, moduleContext, plan, namespaceRenames, closedSetBamlTypes, anyPreserveXaml, virtualGraph, cancellationToken);
             plan.Stopwatch.Stop();
         }
 
         // Resolve while original names still match; apply mutates defs that the resolver keys on.
         // Match in-set refs by assembly name + TFM path so two TFMs of the same identity
         // do not steal each other's TypeRefs via the shared AssemblyResolver cache.
+        if (virtualGraph is not null)
+        {
+            var virtualScopes = plans.ConvertAll(p => new VirtualRenameScope(
+                p.Module,
+                p.Settings,
+                p.Context,
+                p.Plan.MethodRenames,
+                p.Plan.ParameterRenameMethods,
+                p.Plan.ModuleXamlTypes,
+                closedSetBamlTypes,
+                anyPreserveXaml ? p.Context.XamlExcludedTypes : null));
+            foreach (var (_, settings, _, plan) in plans)
+            {
+                if (settings.SymbolRenaming.Enabled)
+                    plan.Stopwatch.Start();
+            }
+
+            AssignInternalVirtualMethodNames(virtualScopes, virtualGraph);
+
+            foreach (var (_, settings, _, plan) in plans)
+            {
+                if (settings.SymbolRenaming.Enabled)
+                    plan.Stopwatch.Stop();
+            }
+        }
+
         if (plans.Any(static p => p.Plan.OverloadMethodCandidates.Count > 0))
         {
             var scopes = plans.ConvertAll(static p => new ModuleRenameScope(
@@ -523,6 +581,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         Dictionary<string, string> namespaceRenames,
         IReadOnlySet<string>? closedSetBamlTypes,
         bool anyPreserveXaml,
+        VirtualSlotGraph? virtualGraph,
         CancellationToken cancellationToken)
     {
         var settings = moduleSettings.SymbolRenaming;
@@ -530,6 +589,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         var moduleXamlTypes = settings.PreserveXaml
             ? XamlAssemblyInspector.CollectConnectorTypes(module)
             : null;
+        plan.ModuleXamlTypes = moduleXamlTypes;
         var contextXamlTypes = anyPreserveXaml ? moduleContext.XamlExcludedTypes : null;
         var preservedEnclosingTypes = CollectPreservedEnclosingTypes(
             module,
@@ -585,7 +645,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 List<MethodDef>? typeOverloadCandidates = null;
                 foreach (var method in type.Methods)
                 {
-                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation))
+                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, virtualGraph))
                         continue;
 
                     if (settings.RenameMethods)
@@ -1066,43 +1126,11 @@ public class SymbolRenamingObfuscator : IObfuscator
     /// written for a derived type, <c>int32 ()</c> for <c>IntBox : Box&lt;int&gt;</c>. Method generic parameters
     /// (<c>!!0</c>) stay. (dnlib has the same helper, but not public.)
     /// </summary>
-    private static TypeSig? Substitute(TypeSig? sig, IList<TypeSig> typeArguments)
-    {
-        switch (sig)
-        {
-            case null:
-                return null;
-            case GenericVar variable:
-                return variable.Number < typeArguments.Count ? typeArguments[(int)variable.Number] : sig;
-            case GenericInstSig generic:
-                return new GenericInstSig(
-                    generic.GenericType,
-                    generic.GenericArguments.Select(argument => Substitute(argument, typeArguments)!).ToArray());
-            case SZArraySig array:
-                return new SZArraySig(Substitute(array.Next, typeArguments));
-            case ArraySig array:
-                return new ArraySig(Substitute(array.Next, typeArguments), array.Rank, array.Sizes, array.LowerBounds);
-            case PtrSig pointer:
-                return new PtrSig(Substitute(pointer.Next, typeArguments));
-            case ByRefSig byRef:
-                return new ByRefSig(Substitute(byRef.Next, typeArguments));
-            case PinnedSig pinned:
-                return new PinnedSig(Substitute(pinned.Next, typeArguments));
-            case CModReqdSig required:
-                return new CModReqdSig(required.Modifier, Substitute(required.Next, typeArguments));
-            case CModOptSig optional:
-                return new CModOptSig(optional.Modifier, Substitute(optional.Next, typeArguments));
-            default:
-                return sig;
-        }
-    }
+    private static TypeSig? Substitute(TypeSig? sig, IList<TypeSig> typeArguments) =>
+        ObfuscatorHelpers.SubstituteTypeArgs(sig, typeArguments);
 
     private static MethodSig Substitute(MethodSig sig, IList<TypeSig> typeArguments) =>
-        new(
-            sig.CallingConvention,
-            sig.GenParamCount,
-            Substitute(sig.RetType, typeArguments),
-            sig.Params.Select(parameter => Substitute(parameter, typeArguments)!).ToList());
+        ObfuscatorHelpers.SubstituteMethodArgs(sig, typeArguments);
 
     /// <summary>
     /// The definition a type reference, a definition or an instantiation of a generic type
@@ -1844,6 +1872,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         public Dictionary<string, List<TypeDef>> NamespaceTargets { get; } = new(StringComparer.Ordinal);
         public List<MethodDef> ParameterRenameMethods { get; } = new();
         public List<(TypeDef Type, List<MethodDef> Methods)> OverloadMethodCandidates { get; } = new();
+        public IReadOnlySet<string>? ModuleXamlTypes { get; set; }
         public int XamlBindableSeen { get; set; }
     }
 
@@ -1857,6 +1886,579 @@ public class SymbolRenamingObfuscator : IObfuscator
         Dictionary<PropertyDef, string> PropertyRenames,
         Dictionary<EventDef, string> EventRenames,
         List<(TypeDef Type, List<MethodDef> Methods)> OverloadMethodCandidates);
+
+    private sealed record VirtualRenameScope(
+        ModuleDef Module,
+        ObfySettings Settings,
+        PipelineContext Context,
+        Dictionary<MethodDef, string> MethodRenames,
+        List<MethodDef> ParameterRenameMethods,
+        IReadOnlySet<string>? ModuleXamlTypes,
+        IReadOnlySet<string>? ClosedSetBamlTypes,
+        IReadOnlySet<string>? ContextXamlTypes);
+
+    private void AssignInternalVirtualMethodNames(
+        IReadOnlyList<VirtualRenameScope> scopes,
+        VirtualSlotGraph virtualGraph)
+    {
+        var scopeByModule = new Dictionary<ModuleDef, VirtualRenameScope>(scopes.Count);
+        foreach (var scope in scopes)
+            scopeByModule[scope.Module] = scope;
+
+        var sigComparer = new SigComparer();
+        foreach (var family in virtualGraph.GetFamilies())
+        {
+            if (family.IsBlocked || family.Members.Count == 0)
+                continue;
+
+            var allEligible = true;
+            foreach (var member in family.Members)
+            {
+                if (member.Module is null ||
+                    !scopeByModule.TryGetValue(member.Module, out var scope) ||
+                    !scope.Settings.SymbolRenaming.Enabled ||
+                    !scope.Settings.SymbolRenaming.RenameMethods ||
+                    !scope.Settings.SymbolRenaming.RenameInternalVirtuals ||
+                    !CanRenameVirtualFamilyMember(member, scope))
+                {
+                    allEligible = false;
+                    break;
+                }
+            }
+
+            if (!allEligible)
+                continue;
+
+            var representative = family.Members[0];
+            var mode = scopeByModule[representative.Module].Settings.SymbolRenaming.Mode;
+            var sharedName = _nameGenerator.Generate(representative.Name, mode);
+
+            // Detect any rare same-type same-signature collision when two explicit overrides on one
+            // type were unified transitively through another type's implicit implementation.
+            var assignedNames = new Dictionary<MethodDef, string>(family.Members.Count);
+            var collisionAborted = false;
+            foreach (var byType in family.Members.GroupBy(static m => m.DeclaringType))
+            {
+                var seenSigs = new List<MethodSig?>();
+                foreach (var member in byType.OrderBy(static m => m.HasOverrides ? 1 : 0))
+                {
+                    var collides = seenSigs.Any(s => sigComparer.Equals(s, member.MethodSig));
+                    if (!collides)
+                    {
+                        seenSigs.Add(member.MethodSig);
+                        assignedNames[member] = sharedName;
+                    }
+                    else if (member.HasOverrides && member.IsPrivate && member.IsFinal)
+                    {
+                        // True C# explicit interface implementations are private + final and bind by metadata token.
+                        assignedNames[member] = _nameGenerator.Generate(member.Name, mode);
+                    }
+                    else
+                    {
+                        collisionAborted = true;
+                        break;
+                    }
+                }
+
+                if (collisionAborted)
+                    break;
+            }
+
+            if (collisionAborted)
+                continue;
+
+            foreach (var member in family.Members)
+            {
+                var scope = scopeByModule[member.Module];
+                var newName = assignedNames[member];
+                scope.MethodRenames[member] = newName;
+                scope.Context.SymbolMap[MethodSymbolKey(member.DeclaringType, member)] = newName;
+                if (scope.Settings.SymbolRenaming.RenameParameters)
+                    scope.ParameterRenameMethods.Add(member);
+            }
+        }
+    }
+
+    private static bool CanRenameVirtualFamilyMember(MethodDef member, VirtualRenameScope scope)
+    {
+        var type = member.DeclaringType;
+        if (type is null)
+            return false;
+
+        if (ObfuscatorHelpers.IsDelegateType(type))
+            return false;
+
+        if (ShouldSkipType(
+                type,
+                scope.Context,
+                scope.Settings.Exclusions,
+                scope.Settings.Inclusions,
+                scope.Context.Warnings))
+        {
+            return false;
+        }
+
+        if (member.IsConstructor || member.IsStaticConstructor ||
+            member.IsRuntimeSpecialName || member.IsSpecialName ||
+            member.IsPinvokeImpl)
+        {
+            return false;
+        }
+
+        var settings = scope.Settings.SymbolRenaming;
+        if (!settings.RenameEntryPoint && type.Module.EntryPoint == member)
+            return false;
+
+        if (settings.PreservePublicApi && IsExternallyVisible(member))
+            return false;
+
+        if (ObfuscatorHelpers.MethodMatchesExclusion(member, scope.Settings.Exclusions))
+            return false;
+
+        if (IsMemberProtected(member, scope.Settings.Exclusions, scope.Context.Warnings))
+            return false;
+
+        var effectiveInclusions = IsRenamableInjectedHelper(scope.Context, type)
+            ? EmptyInclusions
+            : scope.Settings.Inclusions;
+        if (!ObfuscationAttributeRules.MatchesInclusions(type, member, effectiveInclusions))
+            return false;
+
+        var xamlPreservation = GetXamlPreservation(
+            type,
+            scope.ModuleXamlTypes,
+            scope.ClosedSetBamlTypes,
+            scope.ContextXamlTypes);
+        if (IsMethodPreservedForXaml(member, settings, xamlPreservation))
+            return false;
+
+        if (scope.MethodRenames.ContainsKey(member))
+            return false;
+
+        return true;
+    }
+
+    private sealed class VirtualSlotGraph
+    {
+        private readonly IReadOnlyList<ModuleDef> _set;
+        private readonly HashSet<ModuleDef> _inSetModules;
+        private readonly Dictionary<MethodDef, MethodDef> _parent = new();
+        private readonly HashSet<MethodDef> _blockedMethods = new();
+        private readonly HashSet<TypeDef> _unresolvedAncestorTypes = new();
+        private readonly HashSet<TypeDef> _unresolvedInterfaceTypes = new();
+
+        private VirtualSlotGraph(IReadOnlyList<ModuleDef> set)
+        {
+            _set = set;
+            _inSetModules = new HashSet<ModuleDef>(set);
+        }
+
+        public bool Contains(MethodDef method) => _parent.ContainsKey(method);
+
+        public static VirtualSlotGraph Build(IReadOnlyList<ModuleDef> set)
+        {
+            var graph = new VirtualSlotGraph(set);
+            graph.BuildCore();
+            return graph;
+        }
+
+        public List<(List<MethodDef> Members, bool IsBlocked)> GetFamilies()
+        {
+            var groups = new Dictionary<MethodDef, List<MethodDef>>();
+            var blockedRoots = new HashSet<MethodDef>();
+
+            foreach (var member in _parent.Keys)
+            {
+                var root = Find(member);
+                if (!groups.TryGetValue(root, out var list))
+                {
+                    list = new List<MethodDef>();
+                    groups[root] = list;
+                }
+
+                list.Add(member);
+                if (_blockedMethods.Contains(member))
+                    blockedRoots.Add(root);
+            }
+
+            var families = new List<(List<MethodDef>, bool)>(groups.Count);
+            foreach (var (root, members) in groups)
+                families.Add((members, blockedRoots.Contains(root)));
+            return families;
+        }
+
+        private void BuildCore()
+        {
+            var comparer = new SigComparer();
+
+            foreach (var module in _set)
+            {
+                foreach (var type in module.GetTypes())
+                {
+                    CheckUnresolvedAncestors(type);
+                    CheckUnresolvedInterfaces(type);
+                }
+            }
+
+            foreach (var module in _set)
+            {
+                foreach (var type in module.GetTypes())
+                {
+                    var typeHasUnresolved = _unresolvedAncestorTypes.Contains(type) ||
+                                            _unresolvedInterfaceTypes.Contains(type);
+
+                    foreach (var method in type.Methods)
+                    {
+                        if (!method.IsVirtual && !method.HasOverrides)
+                            continue;
+
+                        EnsureNode(method);
+                        if (typeHasUnresolved)
+                            MarkBlocked(method);
+                    }
+
+                    if (_unresolvedInterfaceTypes.Contains(type))
+                    {
+                        foreach (var (ancType, _) in TypeAndBases(type, _set, resolveOutsideSet: true))
+                        {
+                            if (ancType.Module is null || !_inSetModules.Contains(ancType.Module))
+                                continue;
+
+                            foreach (var candidate in ancType.Methods)
+                            {
+                                if (candidate.IsPublic && (candidate.IsVirtual || candidate.IsStatic))
+                                    MarkBlocked(candidate);
+                            }
+                        }
+                    }
+
+                    HashSet<MethodDef>? explicitDeclsForType = null;
+                    foreach (var method in type.Methods)
+                    {
+                        if (!method.HasOverrides)
+                            continue;
+
+                        EnsureNode(method);
+                        foreach (var ov in method.Overrides)
+                        {
+                            if (ov.MethodBody is MethodDef bodyDef)
+                            {
+                                if (IsInSet(bodyDef))
+                                    Union(method, bodyDef);
+                                else
+                                    MarkBlocked(method);
+                            }
+                            else if (ov.MethodBody is MemberRef bodyRef)
+                            {
+                                var resolvedBody = FindMemberDefInSet(bodyRef, module, _set, resolveOutsideSet: true) as MethodDef;
+                                if (resolvedBody is not null && IsInSet(resolvedBody))
+                                    Union(method, resolvedBody);
+                                else
+                                    MarkBlocked(method);
+                            }
+                            else if (ov.MethodBody is not null)
+                            {
+                                MarkBlocked(method);
+                            }
+
+                            if (ov.MethodDeclaration is MethodDef declDef)
+                            {
+                                explicitDeclsForType ??= new HashSet<MethodDef>();
+                                explicitDeclsForType.Add(declDef);
+                                if (IsInSet(declDef))
+                                    Union(method, declDef);
+                                else
+                                    MarkBlocked(method);
+                            }
+                            else if (ov.MethodDeclaration is MemberRef declRef)
+                            {
+                                var resolvedDecl = FindMemberDefInSet(declRef, module, _set, resolveOutsideSet: true) as MethodDef;
+                                if (resolvedDecl is not null)
+                                {
+                                    explicitDeclsForType ??= new HashSet<MethodDef>();
+                                    explicitDeclsForType.Add(resolvedDecl);
+                                    if (IsInSet(resolvedDecl))
+                                        Union(method, resolvedDecl);
+                                    else
+                                        MarkBlocked(method);
+                                }
+                                else
+                                {
+                                    MarkBlocked(method);
+                                }
+                            }
+                            else if (ov.MethodDeclaration is not null)
+                            {
+                                MarkBlocked(method);
+                            }
+                        }
+                    }
+
+                    if (!type.IsInterface)
+                    {
+                        foreach (var method in type.Methods)
+                        {
+                            if (!method.IsVirtual || method.IsNewSlot)
+                                continue;
+
+                            if (method.MethodSig is null)
+                            {
+                                MarkBlocked(method);
+                                continue;
+                            }
+
+                            var matchedBase = false;
+                            foreach (var (ancType, ancArgs) in TypeAndBases(type, _set, resolveOutsideSet: true).Skip(1))
+                            {
+                                foreach (var baseMethod in ancType.Methods)
+                                {
+                                    if (!baseMethod.IsVirtual ||
+                                        baseMethod.IsPrivate ||
+                                        baseMethod.Name != method.Name ||
+                                        baseMethod.MethodSig is null)
+                                    {
+                                        continue;
+                                    }
+
+                                    var baseSig = ancArgs is null
+                                        ? baseMethod.MethodSig
+                                        : Substitute(baseMethod.MethodSig, ancArgs);
+                                    if (!comparer.Equals(baseSig, method.MethodSig))
+                                        continue;
+
+                                    if (IsInSet(baseMethod))
+                                        Union(method, baseMethod);
+                                    else
+                                        MarkBlocked(method);
+
+                                    matchedBase = true;
+                                }
+
+                                if (matchedBase)
+                                    break;
+                            }
+
+                            if (!matchedBase)
+                                MarkBlocked(method);
+                        }
+                    }
+
+                    if (type.Interfaces.Count > 0 && !type.IsInterface)
+                    {
+                        foreach (var (ifaceType, ifaceArgs) in CollectTypeInterfaces(type))
+                        {
+                            foreach (var ifaceMethod in ifaceType.Methods)
+                            {
+                                if (ifaceMethod.MethodSig is null)
+                                    continue;
+
+                                if (explicitDeclsForType is not null && explicitDeclsForType.Contains(ifaceMethod))
+                                    continue;
+
+                                var targetSig = ifaceArgs is null
+                                    ? ifaceMethod.MethodSig
+                                    : Substitute(ifaceMethod.MethodSig, ifaceArgs);
+
+                                var matchedImpl = false;
+                                foreach (var (ancType, ancArgs) in TypeAndBases(type, _set, resolveOutsideSet: true))
+                                {
+                                    foreach (var candidate in ancType.Methods)
+                                    {
+                                        if (!candidate.IsPublic ||
+                                            (!ifaceMethod.IsStatic && !candidate.IsVirtual) ||
+                                            candidate.IsStatic != ifaceMethod.IsStatic ||
+                                            candidate.Name != ifaceMethod.Name ||
+                                            candidate.MethodSig is null)
+                                        {
+                                            continue;
+                                        }
+
+                                        var candidateSig = ancArgs is null
+                                            ? candidate.MethodSig
+                                            : Substitute(candidate.MethodSig, ancArgs);
+                                        if (!comparer.Equals(candidateSig, targetSig))
+                                            continue;
+
+                                        if (IsInSet(candidate) && IsInSet(ifaceMethod))
+                                        {
+                                            Union(candidate, ifaceMethod);
+                                        }
+                                        else
+                                        {
+                                            if (IsInSet(candidate))
+                                                MarkBlocked(candidate);
+                                            if (IsInSet(ifaceMethod))
+                                                MarkBlocked(ifaceMethod);
+                                        }
+
+                                        matchedImpl = true;
+                                    }
+
+                                    if (matchedImpl)
+                                        break;
+                                }
+
+                                if (!matchedImpl && _unresolvedAncestorTypes.Contains(type) && IsInSet(ifaceMethod))
+                                    MarkBlocked(ifaceMethod);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private void CheckUnresolvedAncestors(TypeDef type)
+        {
+            var seen = new HashSet<TypeDef> { type };
+            var current = type;
+            while (current.BaseType is { } baseRef)
+            {
+                var unwrapped = baseRef switch
+                {
+                    TypeSpec { TypeSig: GenericInstSig { GenericType: { } generic } } => generic.TypeDefOrRef,
+                    TypeSpec { TypeSig: ClassOrValueTypeSig plain } => plain.TypeDefOrRef,
+                    _ => baseRef
+                };
+
+                var fullName = unwrapped?.FullName;
+                if (fullName is "System.Object" or "System.ValueType" or "System.Enum" or "System.Delegate" or "System.MulticastDelegate")
+                    return;
+
+                var resolved = ResolveTypeInSet(baseRef, current.Module, _set, resolveOutsideSet: true);
+                if (resolved is null)
+                {
+                    _unresolvedAncestorTypes.Add(type);
+                    return;
+                }
+
+                if (!seen.Add(resolved))
+                    return;
+
+                current = resolved;
+            }
+        }
+
+        private void CheckUnresolvedInterfaces(TypeDef type)
+        {
+            if (type.Interfaces.Count == 0)
+                return;
+
+            var queue = new Queue<(ITypeDefOrRef Interface, ModuleDef Referring)>();
+            foreach (var iface in type.Interfaces)
+            {
+                if (iface.Interface is not null)
+                    queue.Enqueue((iface.Interface, type.Module));
+            }
+
+            var seen = new HashSet<TypeDef>();
+            while (queue.Count > 0)
+            {
+                var (ifaceRef, referring) = queue.Dequeue();
+                var resolved = ResolveTypeInSet(ifaceRef, referring, _set, resolveOutsideSet: true);
+                if (resolved is null)
+                {
+                    _unresolvedInterfaceTypes.Add(type);
+                    return;
+                }
+
+                if (!seen.Add(resolved))
+                    continue;
+
+                foreach (var baseIface in resolved.Interfaces)
+                {
+                    if (baseIface.Interface is not null)
+                        queue.Enqueue((baseIface.Interface, resolved.Module));
+                }
+            }
+        }
+
+        private IEnumerable<(TypeDef Type, IList<TypeSig>? Arguments)> CollectTypeInterfaces(TypeDef type)
+        {
+            var queue = new Queue<(ITypeDefOrRef Interface, ModuleDef Referring, IList<TypeSig>? ParentArguments)>();
+            foreach (var iface in type.Interfaces)
+            {
+                if (iface.Interface is not null)
+                    queue.Enqueue((iface.Interface, type.Module, null));
+            }
+
+            var visited = new HashSet<(TypeDef Type, IList<TypeSig>? Arguments)>(
+                ObfuscatorHelpers.InterfaceInstantiationComparer.Instance);
+            while (queue.Count > 0)
+            {
+                var (ifaceRef, referring, parentArgs) = queue.Dequeue();
+                var resolved = ResolveTypeInSet(ifaceRef, referring, _set, resolveOutsideSet: true);
+                if (resolved is null)
+                    continue;
+
+                IList<TypeSig>? typeArgs = null;
+                if (ifaceRef is TypeSpec { TypeSig: GenericInstSig instantiation })
+                {
+                    typeArgs = parentArgs is null
+                        ? instantiation.GenericArguments
+                        : instantiation.GenericArguments.Select(a => Substitute(a, parentArgs)!).ToList();
+                }
+
+                if (!visited.Add((resolved, typeArgs)))
+                    continue;
+
+                yield return (resolved, typeArgs);
+
+                foreach (var baseIface in resolved.Interfaces)
+                {
+                    if (baseIface.Interface is not null)
+                        queue.Enqueue((baseIface.Interface, resolved.Module, typeArgs));
+                }
+            }
+        }
+
+        private bool IsInSet(MethodDef method) =>
+            method.Module is not null && _inSetModules.Contains(method.Module);
+
+        private void EnsureNode(MethodDef method)
+        {
+            if (IsInSet(method) && !_parent.ContainsKey(method))
+                _parent[method] = method;
+        }
+
+        private void MarkBlocked(MethodDef method)
+        {
+            if (!IsInSet(method))
+                return;
+
+            EnsureNode(method);
+            _blockedMethods.Add(method);
+        }
+
+        private MethodDef Find(MethodDef method)
+        {
+            var root = method;
+            while (!ReferenceEquals(_parent[root], root))
+                root = _parent[root];
+
+            var current = method;
+            while (!ReferenceEquals(current, root))
+            {
+                var next = _parent[current];
+                _parent[current] = root;
+                current = next;
+            }
+
+            return root;
+        }
+
+        private void Union(MethodDef a, MethodDef b)
+        {
+            if (!IsInSet(a) || !IsInSet(b))
+                return;
+
+            EnsureNode(a);
+            EnsureNode(b);
+            var rootA = Find(a);
+            var rootB = Find(b);
+            if (!ReferenceEquals(rootA, rootB))
+                _parent[rootB] = rootA;
+        }
+    }
 
     private void AssignOverloadInductionMethodNames(IReadOnlyList<ModuleRenameScope> scopes)
     {
@@ -2510,7 +3112,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
 
-        if (method.DeclaringType.Module.EntryPoint == method)
+        if (!settings.RenameEntryPoint && method.DeclaringType.Module.EntryPoint == method)
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(method))
@@ -2648,7 +3250,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (preservedEnclosingTypes is not null && preservedEnclosingTypes.Contains(type))
             return false;
 
-        if (type.Module.EntryPoint?.DeclaringType == type)
+        if (!settings.RenameEntryPoint && type.Module.EntryPoint?.DeclaringType == type)
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(type))
@@ -2675,12 +3277,13 @@ public class SymbolRenamingObfuscator : IObfuscator
         ExclusionRules exclusions,
         InclusionRules inclusions,
         ICollection<string> warnings,
-        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
+        VirtualSlotGraph? virtualGraph = null)
     {
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
 
-        if (method.DeclaringType.Module.EntryPoint == method)
+        if (!settings.RenameEntryPoint && method.DeclaringType.Module.EntryPoint == method)
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(method))
@@ -2699,6 +3302,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (IsMethodPreservedForXaml(method, settings, xamlPreservation))
+            return false;
+
+        if (virtualGraph is not null && virtualGraph.Contains(method))
             return false;
 
         if (method.HasOverrides)
@@ -2739,7 +3345,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         }
 
         var comparer = new SigComparer();
-        var visited = new HashSet<(TypeDef Type, IList<TypeSig>? Arguments)>(InterfaceInstantiationComparer.Instance);
+        var visited = new HashSet<(TypeDef Type, IList<TypeSig>? Arguments)>(
+            ObfuscatorHelpers.InterfaceInstantiationComparer.Instance);
 
         while (queue.Count > 0)
         {
@@ -2779,45 +3386,6 @@ public class SymbolRenamingObfuscator : IObfuscator
         }
 
         return false;
-    }
-
-    private sealed class InterfaceInstantiationComparer : IEqualityComparer<(TypeDef Type, IList<TypeSig>? Arguments)>
-    {
-        public static readonly InterfaceInstantiationComparer Instance = new();
-
-        public bool Equals((TypeDef Type, IList<TypeSig>? Arguments) x, (TypeDef Type, IList<TypeSig>? Arguments) y)
-        {
-            if (!ReferenceEquals(x.Type, y.Type))
-                return false;
-
-            var countX = x.Arguments?.Count ?? 0;
-            var countY = y.Arguments?.Count ?? 0;
-            if (countX != countY)
-                return false;
-
-            var comparer = new SigComparer();
-            for (var i = 0; i < countX; i++)
-            {
-                if (!comparer.Equals(x.Arguments![i], y.Arguments![i]))
-                    return false;
-            }
-
-            return true;
-        }
-
-        public int GetHashCode((TypeDef Type, IList<TypeSig>? Arguments) obj)
-        {
-            var hash = new HashCode();
-            hash.Add(obj.Type);
-            if (obj.Arguments is not null)
-            {
-                var comparer = new SigComparer();
-                foreach (var arg in obj.Arguments)
-                    hash.Add(comparer.GetHashCode(arg));
-            }
-
-            return hash.ToHashCode();
-        }
     }
 
     private static bool IsMemberProtected(IMemberDef member, ExclusionRules exclusions, ICollection<string> warnings) =>
@@ -3020,7 +3588,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
 
-        if (method.DeclaringType.Module.EntryPoint == method)
+        if (!settings.RenameEntryPoint && method.DeclaringType.Module.EntryPoint == method)
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(method))
@@ -3047,28 +3615,14 @@ public class SymbolRenamingObfuscator : IObfuscator
         return true;
     }
 
-    private static bool IsExternallyVisible(TypeDef? type)
-    {
-        for (var current = type; current != null; current = current.DeclaringType)
-        {
-            if (current.DeclaringType == null)
-                return current.IsPublic;
-
-            if (!current.IsNestedPublic && !current.IsNestedFamily && !current.IsNestedFamilyOrAssembly)
-                return false;
-        }
-
-        return false;
-    }
+    private static bool IsExternallyVisible(TypeDef? type) =>
+        ObfuscatorHelpers.IsExternallyVisible(type);
 
     private static bool IsExternallyVisible(MethodDef? method) =>
-        method != null &&
-        (method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly) &&
-        IsExternallyVisible(method.DeclaringType);
+        ObfuscatorHelpers.IsExternallyVisible(method);
 
     private static bool IsExternallyVisible(FieldDef field) =>
-        (field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly) &&
-        IsExternallyVisible(field.DeclaringType);
+        ObfuscatorHelpers.IsExternallyVisible(field);
 
     private static bool MatchesPattern(string value, string pattern) => WildcardMatcher.IsMatch(value, pattern);
 }

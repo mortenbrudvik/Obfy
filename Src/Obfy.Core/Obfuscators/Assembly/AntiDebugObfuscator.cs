@@ -141,7 +141,9 @@ public class AntiDebugObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(unixProbeField);
 
-        var isUnixTraced = CreateIsUnixTracedMethod(module, unixProbeField);
+        var stringEmitter = new InlineStringEmitter(module, typeDef);
+
+        var isUnixTraced = CreateIsUnixTracedMethod(module, unixProbeField, stringEmitter);
         typeDef.Methods.Add(isUnixTraced);
 
         FieldDef? nativeProbeField = null;
@@ -197,7 +199,8 @@ public class AntiDebugObfuscator : IObfuscator
             isDebuggerPresent,
             getCurrentProcess,
             checkRemote,
-            ntQueryInfo);
+            ntQueryInfo,
+            stringEmitter);
         typeDef.Methods.Add(checkMethod);
 
         module.Types.Add(typeDef);
@@ -225,7 +228,10 @@ public class AntiDebugObfuscator : IObfuscator
         };
     }
 
-    private static MethodDef CreateIsUnixTracedMethod(ModuleDef module, FieldDef unixProbeField)
+    private static MethodDef CreateIsUnixTracedMethod(
+        ModuleDef module,
+        FieldDef unixProbeField,
+        InlineStringEmitter stringEmitter)
     {
         var method = new MethodDefUser(
             "IsUnixTraced",
@@ -268,9 +274,11 @@ public class AntiDebugObfuscator : IObfuscator
         var getChars = new MemberRefUser(
             module, "get_Chars", MethodSig.CreateInstance(module.CorLibTypes.Char, module.CorLibTypes.Int32), stringType);
 
+        var decodeProcStatus = stringEmitter.Emit("/proc/self/status");
+        var decodeTracerPid = stringEmitter.Emit("TracerPid:");
         var retFalseDirect = Instruction.Create(OpCodes.Ldc_I4_0);
-        var tryStart = Instruction.Create(OpCodes.Ldstr, "/proc/self/status");
-        var readFile = Instruction.Create(OpCodes.Ldstr, "/proc/self/status");
+        var tryStart = Instruction.Create(OpCodes.Call, decodeProcStatus);
+        var readFile = Instruction.Create(OpCodes.Call, decodeProcStatus);
         var loopCheck = Instruction.Create(OpCodes.Ldloc, posLocal);
         var loopBody = Instruction.Create(OpCodes.Ldloc, textLocal);
         var advance = Instruction.Create(OpCodes.Ldloc, posLocal);
@@ -293,7 +301,7 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Call, readAllText));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, textLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, textLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "TracerPid:"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, decodeTracerPid));
         body.Instructions.Add(Instruction.CreateLdcI4((int)StringComparison.Ordinal));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, indexOf));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, idxLocal));
@@ -387,7 +395,8 @@ public class AntiDebugObfuscator : IObfuscator
         MethodDef? isDebuggerPresent,
         MethodDef? getCurrentProcess,
         MethodDef? checkRemote,
-        MethodDef? ntQueryInfo)
+        MethodDef? ntQueryInfo,
+        InlineStringEmitter stringEmitter)
     {
         var method = new MethodDefUser(
             "Check",
@@ -455,7 +464,7 @@ public class AntiDebugObfuscator : IObfuscator
         var nextFail = FailKind.Exit;
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isAttachedGetter));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterAttached));
-        EmitFail(body, module, ref nextFail);
+        EmitFail(body, module, stringEmitter, ref nextFail);
         body.Instructions.Add(afterAttached);
 
         // Run deep managed/env/OS probes on first call and then at most once every 500ms.
@@ -477,12 +486,12 @@ public class AntiDebugObfuscator : IObfuscator
         var afterLogging = Instruction.Create(OpCodes.Nop);
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isLogging));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterLogging));
-        EmitFail(body, module, ref nextFail);
+        EmitFail(body, module, stringEmitter, ref nextFail);
         body.Instructions.Add(afterLogging);
 
         // Active CLR profiler environment checks (all profiles)
-        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, "CORECLR_ENABLE_PROFILING", ref nextFail);
-        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, "COR_ENABLE_PROFILING", ref nextFail);
+        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, stringEmitter, "CORECLR_ENABLE_PROFILING", ref nextFail);
+        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, stringEmitter, "COR_ENABLE_PROFILING", ref nextFail);
 
         // Platform gate: Unix (/proc/self/status TracerPid) and Win32NT (kernel32 + ntdll)
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getOsVersion));
@@ -499,7 +508,7 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, afterUnix));
         body.Instructions.Add(checkUnix);
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterUnix));
-        EmitFail(body, module, ref nextFail);
+        EmitFail(body, module, stringEmitter, ref nextFail);
         body.Instructions.Add(afterUnix);
 
         var afterTry = Instruction.Create(OpCodes.Call, getTickCount);
@@ -532,7 +541,7 @@ public class AntiDebugObfuscator : IObfuscator
 
             body.Instructions.Add(tryStart);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterPresent));
-            EmitFail(body, module, ref nextFail);
+            EmitFail(body, module, stringEmitter, ref nextFail);
 
             body.Instructions.Add(afterPresent);
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
@@ -543,7 +552,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
             body.Instructions.Add(afterProtectOk);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
-            EmitFail(body, module, ref nextFail);
+            EmitFail(body, module, stringEmitter, ref nextFail);
 
             // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugPort=7, ref debugPort, IntPtr.Size, out retLen)
             body.Instructions.Add(afterRemote);
@@ -562,7 +571,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
             body.Instructions.Add(Instruction.Create(OpCodes.Beq, afterDebugPort));
-            EmitFail(body, module, ref nextFail);
+            EmitFail(body, module, stringEmitter, ref nextFail);
 
             // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugObjectHandle=30, ref debugPort, IntPtr.Size, out retLen)
             body.Instructions.Add(afterDebugPort);
@@ -581,7 +590,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
             body.Instructions.Add(Instruction.Create(OpCodes.Beq, afterDebugObj));
-            EmitFail(body, module, ref nextFail);
+            EmitFail(body, module, stringEmitter, ref nextFail);
 
             // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugFlags=31, ref debugFlags, 4, out retLen)
             // Returns 0 (STATUS_SUCCESS) with debugFlags == 0 when a debugger is attached (NoDebugInherit == 0).
@@ -600,7 +609,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, debugPortLocal));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
             body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterNtQuery));
-            EmitFail(body, module, ref nextFail);
+            EmitFail(body, module, stringEmitter, ref nextFail);
 
             body.Instructions.Add(afterNtQuery);
             body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, nativeProbeField));
@@ -637,7 +646,7 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(afterTry);
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, tickLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, tickLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x5A5A));
+        InlineStringEmitter.EmitSplitInt32(body, 0x5A5A);
         body.Instructions.Add(Instruction.Create(OpCodes.Xor));
         body.Instructions.Add(Instruction.Create(OpCodes.Pop));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getTickCount));
@@ -656,23 +665,28 @@ public class AntiDebugObfuscator : IObfuscator
         Local envValLocal,
         MemberRef getEnvVar,
         MemberRef stringEquals,
+        InlineStringEmitter stringEmitter,
         string varName,
         ref FailKind nextFail)
     {
         var afterCheck = Instruction.Create(OpCodes.Nop);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, varName));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit(varName)));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getEnvVar));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, envValLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, envValLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "1"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("1")));
         body.Instructions.Add(Instruction.CreateLdcI4((int)StringComparison.Ordinal));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEquals));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterCheck));
-        EmitFail(body, module, ref nextFail);
+        EmitFail(body, module, stringEmitter, ref nextFail);
         body.Instructions.Add(afterCheck);
     }
 
-    private static void EmitFail(CilBody body, ModuleDef module, ref FailKind nextFail)
+    private static void EmitFail(
+        CilBody body,
+        ModuleDef module,
+        InlineStringEmitter stringEmitter,
+        ref FailKind nextFail)
     {
         var environmentType = FrameworkReferences.Type(module, "System", "Environment");
         switch (nextFail)
@@ -690,7 +704,7 @@ public class AntiDebugObfuscator : IObfuscator
                     module, "FailFast",
                     MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.String),
                     environmentType);
-                body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, ""));
+                body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit(string.Empty)));
                 body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
                 break;
             default:

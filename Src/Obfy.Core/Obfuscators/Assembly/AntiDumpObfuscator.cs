@@ -109,8 +109,9 @@ public class AntiDumpObfuscator : IObfuscator
         typeDef.Methods.Add(getProc);
         typeDef.Methods.Add(getCurrentProcess);
         typeDef.Methods.Add(flushInstructionCache);
+        var stringEmitter = new InlineStringEmitter(module, typeDef);
         var neutralize = CreateNeutralizeDumpers(
-            module, virtualProtect, getModuleHandle, loadLibraryEx, getProc, getCurrentProcess, flushInstructionCache);
+            module, virtualProtect, getModuleHandle, loadLibraryEx, getProc, getCurrentProcess, flushInstructionCache, stringEmitter);
         typeDef.Methods.Add(neutralize);
         typeDef.Methods.Add(CreateWipeMethod(module, typeDef, virtualProtect, neutralize));
         module.Types.Add(typeDef);
@@ -162,7 +163,8 @@ public class AntiDumpObfuscator : IObfuscator
         MethodDef loadLibraryEx,
         MethodDef getProcAddress,
         MethodDef getCurrentProcess,
-        MethodDef flushInstructionCache)
+        MethodDef flushInstructionCache,
+        InlineStringEmitter stringEmitter)
     {
         const int loadLibrarySearchSystem32 = 0x00000800;
         var method = new MethodDefUser(
@@ -277,13 +279,13 @@ public class AntiDumpObfuscator : IObfuscator
                 stringType);
 
             var checkPtrSize = Instruction.Create(OpCodes.Call, getProcessArchitecture);
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "PROCESSOR_ARCHITECTURE"));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("PROCESSOR_ARCHITECTURE")));
             body.Instructions.Add(Instruction.Create(OpCodes.Call, getEnvVar));
             body.Instructions.Add(Instruction.Create(OpCodes.Stloc, procArchLocal));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procArchLocal));
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, checkPtrSize));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procArchLocal));
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "ARM"));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("ARM")));
             body.Instructions.Add(Instruction.CreateLdcI4((int)StringComparison.OrdinalIgnoreCase));
             body.Instructions.Add(Instruction.Create(OpCodes.Call, indexOf));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
@@ -329,11 +331,11 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.String.TypeDefOrRef));
         body.Instructions.Add(Instruction.Create(OpCodes.Dup));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "dbghelp.dll"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("dbghelp.dll")));
         body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
         body.Instructions.Add(Instruction.Create(OpCodes.Dup));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "dbgcore.dll"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("dbgcore.dll")));
         body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, modulesLocal));
 
@@ -368,7 +370,7 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Beq, nextIter));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, moduleLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "MiniDumpWriteDump"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("MiniDumpWriteDump")));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getProcAddress));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, procLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
@@ -379,7 +381,7 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, procLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sizeLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        InlineStringEmitter.EmitSplitInt32(body, 0x40);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, nextIter));
@@ -539,9 +541,9 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Beq, leaveEnd));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addrLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x1000));
+        InlineStringEmitter.EmitSplitInt32(body, 0x1000);
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        InlineStringEmitter.EmitSplitInt32(body, 0x40);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, leaveEnd));
@@ -581,7 +583,7 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, dirBaseLocal));
         var usePe32Dirs = Instruction.Create(OpCodes.Nop);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, magicLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x20B));
+        InlineStringEmitter.EmitSplitInt32(body, 0x20B);
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, usePe32Dirs));
         body.Instructions.Add(Instruction.CreateLdcI4(112)); // PE32+ data directories
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, dirBaseLocal));
@@ -618,7 +620,7 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(afterTry);
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, neutralizeCall));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addrLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x1000));
+        InlineStringEmitter.EmitSplitInt32(body, 0x1000);
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, restoredProtect));

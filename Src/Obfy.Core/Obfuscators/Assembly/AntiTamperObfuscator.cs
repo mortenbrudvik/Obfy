@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Microsoft.Extensions.Logging;
@@ -53,11 +54,20 @@ public class AntiTamperObfuscator : IObfuscator
                 ? context.IntegrityBridgeSecret
                 : null;
             var hasBridge = bridgeSecret is { Length: 32 };
+            var verifyInMemoryIl =
+                settings.VerifyInMemoryIl &&
+                RuntimeProfileGating.AllowsAntiTamper(context.Settings.RuntimeProfile);
 
-            var antiTamperType = InjectAntiTamperType(module, bridgeSecret, out var unmaskMethod);
+            var antiTamperType = InjectAntiTamperType(
+                module,
+                context,
+                bridgeSecret,
+                verifyInMemoryIl,
+                out var unmaskMethod,
+                out var metadata);
             RuntimeInjection.Register(context, antiTamperType);
 
-            context.AntiTamperMetadata = AntiTamperMetadata.Injected;
+            context.AntiTamperMetadata = metadata;
 
             // Add check to entry point if configured
             if (settings.CheckEntryPoint && module.EntryPoint != null &&
@@ -96,20 +106,32 @@ public class AntiTamperObfuscator : IObfuscator
             // Emitted unconditionally: at obfuscation time we cannot know whether the consumer will
             // publish as single-file. The runtime still skips when Assembly.Location is empty
             // (single-file) or for packed ALC/LoadFromStream loads (hashing the launcher would false-fail).
-            const string singleFileWarning =
-                "Anti-tamper: the integrity check verifies the assembly file on disk and is skipped for " +
-                "single-file / self-contained deployments (Assembly.Location is empty) and packed ALC/" +
-                "LoadFromStream loads. Ship a file-based, unpacked deployment for tamper protection to take effect.";
-            context.Warnings.Add(singleFileWarning);
-            _logger.LogWarning("{Warning}", singleFileWarning);
-
-            if (context.Settings.Packing.Enabled)
+            if (metadata.InMemoryIlMethods.Count > 0)
             {
-                const string packingWarning =
-                    "Anti-tamper is skipped at runtime for packed ALC/LoadFromStream loads. " +
-                    "The launcher will not verify the embedded payload.";
-                context.Warnings.Add(packingWarning);
-                _logger.LogWarning("{Warning}", packingWarning);
+                const string inMemoryWarning =
+                    "Anti-tamper: the whole-file disk hash check is skipped for single-file deployments " +
+                    "(Assembly.Location is empty) and packed ALC/LoadFromStream loads, while VerifyInMemoryIl " +
+                    "verifies selected method IL bodies in memory.";
+                context.Warnings.Add(inMemoryWarning);
+                _logger.LogWarning("{Warning}", inMemoryWarning);
+            }
+            else
+            {
+                const string singleFileWarning =
+                    "Anti-tamper: the integrity check verifies the assembly file on disk and is skipped for " +
+                    "single-file / self-contained deployments (Assembly.Location is empty) and packed ALC/" +
+                    "LoadFromStream loads. Ship a file-based, unpacked deployment for tamper protection to take effect.";
+                context.Warnings.Add(singleFileWarning);
+                _logger.LogWarning("{Warning}", singleFileWarning);
+
+                if (context.Settings.Packing.Enabled)
+                {
+                    const string packingWarning =
+                        "Anti-tamper is skipped at runtime for packed ALC/LoadFromStream loads. " +
+                        "The launcher will not verify the embedded payload.";
+                    context.Warnings.Add(packingWarning);
+                    _logger.LogWarning("{Warning}", packingWarning);
+                }
             }
 
             return Task.FromResult(ObfuscationResult.Successful(stats));
@@ -123,8 +145,11 @@ public class AntiTamperObfuscator : IObfuscator
 
     private static TypeDef InjectAntiTamperType(
         ModuleDef module,
+        PipelineContext context,
         byte[]? bridgeSecret,
-        out MethodDef? unmaskMethod)
+        bool verifyInMemoryIl,
+        out MethodDef? unmaskMethod,
+        out AntiTamperMetadata metadata)
     {
         var hasBridge = bridgeSecret is { Length: 32 };
         var blobSize = hasBridge ? AssemblyHashComputer.BridgeBlobSize : AssemblyHashComputer.BlobSize;
@@ -175,6 +200,9 @@ public class AntiTamperObfuscator : IObfuscator
             typeDef.Fields.Add(bridgeField);
         }
 
+        var stringEmitter = new InlineStringEmitter(module, typeDef);
+        var decodeTamperMsg = stringEmitter.Emit("Obfy anti-tamper: assembly integrity check failed");
+
         var findOffset = CreateFindHashOffsetMethod(module, hasBridge);
         typeDef.Methods.Add(findOffset);
 
@@ -190,8 +218,10 @@ public class AntiTamperObfuscator : IObfuscator
         var resolveStrongNameRange = CreateResolveStrongNameRangeMethod(module, readUInt16, readUInt32, tryRvaToOffset);
         typeDef.Methods.Add(resolveStrongNameRange);
 
-        var verifyMethod = CreateVerifyMethod(
-            module, verifiedField, blobField, bridgeField, findOffset, resolveStrongNameRange, hasBridge);
+        var verifyMethod = new MethodDefUser(
+            "Verify",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Assembly | MethodAttributes.Static);
         typeDef.Methods.Add(verifyMethod);
 
         if (hasBridge && bridgeField is not null)
@@ -199,6 +229,63 @@ public class AntiTamperObfuscator : IObfuscator
             unmaskMethod = CreateUnmaskKeyMethod(module, bridgeField, verifyMethod);
             typeDef.Methods.Add(unmaskMethod);
         }
+
+        MethodDef? verifyInMemoryIlMethod = null;
+        if (verifyInMemoryIl)
+        {
+            var candidateIlMethod = new MethodDefUser(
+                "VerifyInMemoryIl",
+                MethodSig.CreateStatic(module.CorLibTypes.Void),
+                MethodAttributes.Assembly | MethodAttributes.Static);
+            var selectedMethods = SelectInMemoryIlMethods(
+                module, context, typeDef, candidateIlMethod, pendingAlwaysEligibleMethod: verifyMethod);
+            if (selectedMethods.Count > 0)
+            {
+                verifyInMemoryIlMethod = candidateIlMethod;
+                var ilHashMagic = GenerateIlHashMagic();
+                var ilBlobType = new TypeDefUser("Obfy.Runtime", "<AntiTamperIlBlob>",
+                    FrameworkReferences.Type(module, "System", "ValueType"));
+                ilBlobType.Attributes = TypeAttributes.NestedPrivate | TypeAttributes.ExplicitLayout | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
+                ilBlobType.ClassLayout = new ClassLayoutUser(1, (uint)AntiTamperMetadata.IlBlobSize);
+                typeDef.NestedTypes.Add(ilBlobType);
+
+                var ilBlob = new byte[AntiTamperMetadata.IlBlobSize];
+                Buffer.BlockCopy(ilHashMagic, 0, ilBlob, 0, ilHashMagic.Length);
+
+                var ilBlobField = new FieldDefUser(
+                    "_ilBlob",
+                    new FieldSig(ilBlobType.ToTypeSig()),
+                    FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.HasFieldRVA)
+                {
+                    InitialValue = ilBlob
+                };
+                typeDef.Fields.Add(ilBlobField);
+
+                typeDef.Methods.Add(verifyInMemoryIlMethod);
+                PopulateVerifyInMemoryIlMethod(module, verifyInMemoryIlMethod, selectedMethods, ilBlobField, decodeTamperMsg);
+                metadata = new AntiTamperMetadata(selectedMethods, ilHashMagic);
+            }
+            else
+            {
+                metadata = AntiTamperMetadata.Injected;
+            }
+        }
+        else
+        {
+            metadata = AntiTamperMetadata.Injected;
+        }
+
+        PopulateVerifyMethod(
+            module,
+            verifyMethod,
+            verifiedField,
+            blobField,
+            bridgeField,
+            findOffset,
+            resolveStrongNameRange,
+            verifyInMemoryIlMethod,
+            decodeTamperMsg,
+            hasBridge);
 
         module.Types.Add(typeDef);
 
@@ -587,17 +674,17 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        InlineStringEmitter.EmitSplitInt32(body, 0x40);
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, retNoClr));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x4D));
+        InlineStringEmitter.EmitSplitInt32(body, 0x4D);
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retNoClr));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x5A));
+        InlineStringEmitter.EmitSplitInt32(body, 0x5A);
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retNoClr));
 
         // lfanew = ReadUInt32(pe, 0x3C);
@@ -607,7 +694,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt32));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lfanewLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        InlineStringEmitter.EmitSplitInt32(body, 0x40);
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFail));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lfanewLocal));
@@ -627,14 +714,14 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x50));
+        InlineStringEmitter.EmitSplitInt32(body, 0x50);
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retFail));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x45));
+        InlineStringEmitter.EmitSplitInt32(body, 0x45);
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retFail));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peOffLocal));
@@ -688,10 +775,10 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Call, readUInt16));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, peMagicLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peMagicLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x20B));
+        InlineStringEmitter.EmitSplitInt32(body, 0x20B);
         body.Instructions.Add(Instruction.Create(OpCodes.Beq, isPe32Plus));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, peMagicLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x10B));
+        InlineStringEmitter.EmitSplitInt32(body, 0x10B);
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retFail));
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, optLocal));
@@ -1111,20 +1198,18 @@ public class AntiTamperObfuscator : IObfuscator
         return method;
     }
 
-    private static MethodDef CreateVerifyMethod(
+    private static void PopulateVerifyMethod(
         ModuleDef module,
+        MethodDef method,
         FieldDef verifiedField,
         FieldDef blobField,
         FieldDef? bridgeField,
         MethodDef findOffset,
         MethodDef resolveStrongNameRange,
+        MethodDef? verifyInMemoryIlMethod,
+        MethodDef decodeTamperMsg,
         bool hasBridge)
     {
-        var method = new MethodDefUser(
-            "Verify",
-            MethodSig.CreateStatic(module.CorLibTypes.Void),
-            MethodAttributes.Assembly | MethodAttributes.Static);
-
         var body = new CilBody { InitLocals = true };
         method.Body = body;
 
@@ -1227,8 +1312,10 @@ public class AntiTamperObfuscator : IObfuscator
 
         var skipLabel = Instruction.Create(OpCodes.Ret);
         var setVerified = Instruction.Create(OpCodes.Ldc_I4_1);
-        var markVerifiedFromMemory = hasBridge ? Instruction.Create(OpCodes.Volatile) : setVerified;
-        var exitLabel = Instruction.Create(OpCodes.Ldstr, "Obfy anti-tamper: assembly integrity check failed");
+        var markVerifiedFromMemory = verifyInMemoryIlMethod is not null
+            ? Instruction.Create(OpCodes.Call, verifyInMemoryIlMethod)
+            : (hasBridge ? Instruction.Create(OpCodes.Volatile) : setVerified);
+        var exitLabel = Instruction.Create(OpCodes.Call, decodeTamperMsg);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, verifiedField));
@@ -1466,6 +1553,9 @@ public class AntiTamperObfuscator : IObfuscator
 
         if (hasBridge)
         {
+            if (verifyInMemoryIlMethod is not null)
+                body.Instructions.Add(Instruction.Create(OpCodes.Call, verifyInMemoryIlMethod));
+
             // Disk path: reconstruct _bridge using the LIVE computed SHA-256 (computedLocal) so
             // patching the hash-check branch on a tampered binary still produces a broken key.
             EmitBridgeXorLoop(
@@ -1475,6 +1565,8 @@ public class AntiTamperObfuscator : IObfuscator
 
             // In-memory / single-file fallback path: reconstruct _bridge from in-memory _blob.
             body.Instructions.Add(markVerifiedFromMemory);
+            if (verifyInMemoryIlMethod is not null)
+                body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bridgeField!));
             body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, setVerified));
             body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.BridgeBlobSize));
@@ -1488,6 +1580,12 @@ public class AntiTamperObfuscator : IObfuscator
                 rawBlobLocal!, AssemblyHashComputer.BridgeSecretOffset,
                 rawBlobLocal!, AssemblyHashComputer.BridgeMagic.Length);
         }
+        else if (verifyInMemoryIlMethod is not null)
+        {
+            // Both the disk path (falling through) and the in-memory fallback path (branching to
+            // markVerifiedFromMemory) execute VerifyInMemoryIl() once before setting _v = true.
+            body.Instructions.Add(markVerifiedFromMemory);
+        }
 
         body.Instructions.Add(setVerified);
         body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
@@ -1500,7 +1598,7 @@ public class AntiTamperObfuscator : IObfuscator
 
         var catchStart = Instruction.Create(OpCodes.Pop);
         body.Instructions.Add(catchStart);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy anti-tamper: assembly integrity check failed"));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, decodeTamperMsg));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
         body.Instructions.Add(Instruction.Create(OpCodes.Leave, skipLabel));
         body.Instructions.Add(skipLabel);
@@ -1522,7 +1620,6 @@ public class AntiTamperObfuscator : IObfuscator
         });
 
         body.UpdateInstructionOffsets();
-        return method;
     }
 
     private static void EmitBridgeXorLoop(
@@ -1628,5 +1725,436 @@ public class AntiTamperObfuscator : IObfuscator
 
         body.UpdateInstructionOffsets();
         return true;
+    }
+
+    private static byte[] GenerateIlHashMagic()
+    {
+        var magic = new byte[AntiTamperMetadata.IlMagicSize];
+        do
+        {
+            RandomNumberGenerator.Fill(magic);
+        }
+        while (magic.AsSpan().SequenceEqual(AssemblyHashComputer.Magic) ||
+               magic.AsSpan().SequenceEqual(AssemblyHashComputer.BridgeMagic) ||
+               magic.AsSpan().SequenceEqual(MethodEncryptionMetadata.Magic));
+
+        return magic;
+    }
+
+    private static IReadOnlyList<MethodDef> SelectInMemoryIlMethods(
+        ModuleDef module,
+        PipelineContext context,
+        TypeDef antiTamperType,
+        MethodDef verifyInMemoryIlMethod,
+        MethodDef? pendingAlwaysEligibleMethod = null)
+    {
+        const int maxMethods = 16;
+        var selected = new List<MethodDef>(maxMethods);
+        var seen = new HashSet<MethodDef>();
+
+        var methodEncryptionActive =
+            context.Settings.Protection.MethodEncryption &&
+            RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile);
+
+        bool TryAddUserMethod(MethodDef method, bool allowType)
+        {
+            if (selected.Count >= maxMethods)
+                return false;
+            if (!IsInMemoryIlEligible(method, verifyInMemoryIlMethod, pendingAlwaysEligibleMethod))
+                return true;
+            if (methodEncryptionActive && allowType &&
+                ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All))
+            {
+                return true;
+            }
+
+            if (seen.Add(method))
+                selected.Add(method);
+            return selected.Count < maxMethods;
+        }
+
+        // 1a. Prioritize the assembly entry point first so dead private methods are not unnecessarily pinned.
+        if (module.EntryPoint is { DeclaringType: { } epType } entryPoint &&
+            !epType.IsGlobalModuleType &&
+            epType != antiTamperType &&
+            !RuntimeInjection.IsInjectedHelper(context, epType))
+        {
+            var allowEpType = ObfuscationAttributeRules.AllowType(epType, context.Settings, ObfuscationFeature.All);
+            if (!TryAddUserMethod(entryPoint, allowEpType))
+                return selected;
+        }
+
+        // 1b. Prioritize externally visible user methods (which metadata pruning never drops).
+        var userTypes = new List<(TypeDef Type, bool AllowType)>();
+        foreach (var type in module.GetTypes())
+        {
+            if (type.IsGlobalModuleType || type == antiTamperType || RuntimeInjection.IsInjectedHelper(context, type))
+                continue;
+
+            var allowType = ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All);
+            userTypes.Add((type, allowType));
+
+            if (!ObfuscatorHelpers.IsExternallyVisible(type))
+                continue;
+
+            foreach (var method in type.Methods)
+            {
+                if (!ObfuscatorHelpers.IsExternallyVisible(method))
+                    continue;
+                if (!TryAddUserMethod(method, allowType))
+                    return selected;
+            }
+        }
+
+        // 1c. Only fill remaining slots from internal/private user methods when dead-code pruning is off.
+        if (!context.Settings.Metadata.PruneUnusedMetadata)
+        {
+            foreach (var (type, allowType) in userTypes)
+            {
+                foreach (var method in type.Methods)
+                {
+                    if (!TryAddUserMethod(method, allowType))
+                        return selected;
+                }
+            }
+        }
+
+        // 2. Fill remaining slots (or all slots when MethodEncryption encrypts user methods or pruning is active)
+        //    from unencrypted runtime helpers (<AntiTamper>, <AntiDebug>, <AntiDump>, etc.), prioritizing
+        //    primary helper methods before generated <dsN> string decoders.
+        var helperTypes = new List<TypeDef> { antiTamperType };
+        foreach (var type in module.GetTypes())
+        {
+            if (type != antiTamperType && !type.IsGlobalModuleType && RuntimeInjection.IsInjectedHelper(context, type))
+                helperTypes.Add(type);
+        }
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            var includeStringDecoders = pass == 1;
+            foreach (var helperType in helperTypes)
+            {
+                if (helperType != antiTamperType && RuntimeInjection.ShouldEncryptIl(context, helperType))
+                    continue;
+
+                foreach (var method in helperType.Methods)
+                {
+                    if (selected.Count >= maxMethods)
+                        return selected;
+                    if (!IsInMemoryIlEligible(method, verifyInMemoryIlMethod, pendingAlwaysEligibleMethod))
+                        continue;
+
+                    var isStringDecoder = method.Name.String.StartsWith("<ds", StringComparison.Ordinal);
+                    if (isStringDecoder != includeStringDecoders)
+                        continue;
+
+                    if (seen.Add(method))
+                        selected.Add(method);
+                }
+            }
+        }
+
+        return selected;
+    }
+
+    private static bool IsInMemoryIlEligible(
+        MethodDef method,
+        MethodDef verifyInMemoryIlMethod,
+        MethodDef? pendingAlwaysEligibleMethod = null)
+    {
+        if (ReferenceEquals(method, verifyInMemoryIlMethod))
+            return false;
+        if (!ReferenceEquals(method, pendingAlwaysEligibleMethod) &&
+            (!method.HasBody || !method.IsIL || method.Body.Instructions.Count < 2))
+            return false;
+        if (method.IsAbstract || method.IsPinvokeImpl || method.IsInternalCall || method.IsNative || method.IsUnmanaged)
+            return false;
+        if (method.IsStaticConstructor)
+            return false;
+
+        if (method.HasGenericParameters)
+            return false;
+        for (var declaring = method.DeclaringType; declaring is not null; declaring = declaring.DeclaringType)
+        {
+            if (declaring.HasGenericParameters)
+                return false;
+        }
+
+        return true;
+    }
+
+    private static void PopulateVerifyInMemoryIlMethod(
+        ModuleDef module,
+        MethodDef method,
+        IReadOnlyList<MethodDef> selectedMethods,
+        FieldDef ilBlobField,
+        MethodDef decodeTamperMsg)
+    {
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var byteTypeRef = FrameworkReferences.Type(module, "System", "Byte");
+        var methodBaseType = FrameworkReferences.Type(module, "System.Reflection", "MethodBase");
+        var methodBodyType = FrameworkReferences.Type(module, "System.Reflection", "MethodBody");
+        var runtimeMethodHandleType = FrameworkReferences.Type(module, "System", "RuntimeMethodHandle");
+        var memoryStreamType = FrameworkReferences.Type(module, "System.IO", "MemoryStream");
+        var sha256Type = FrameworkReferences.Type(module, "System.Security.Cryptography", "SHA256");
+        var disposableType = FrameworkReferences.Type(module, "System", "IDisposable");
+        var runtimeHelpersType = FrameworkReferences.Type(module, "System.Runtime.CompilerServices", "RuntimeHelpers");
+        var arrayType = FrameworkReferences.Type(module, "System", "Array");
+        var runtimeFieldHandleType = FrameworkReferences.Type(module, "System", "RuntimeFieldHandle");
+        var environmentType = FrameworkReferences.Type(module, "System", "Environment");
+
+        var byteArraySig = new SZArraySig(module.CorLibTypes.Byte);
+        var msLocal = new Local(new ClassSig(memoryStreamType));
+        var lenBufLocal = new Local(byteArraySig);
+        var dataLocal = new Local(byteArraySig);
+        var mbLocal = new Local(new ClassSig(methodBodyType));
+        var ilLocal = new Local(byteArraySig);
+        var lenLocal = new Local(module.CorLibTypes.Int32);
+        var failedLocal = new Local(module.CorLibTypes.Boolean);
+        var shaLocal = new Local(new ClassSig(sha256Type));
+        var actualLocal = new Local(byteArraySig);
+        var blobLocal = new Local(byteArraySig);
+        var iLocal = new Local(module.CorLibTypes.Int32);
+        foreach (var local in new[]
+                 {
+                     msLocal, lenBufLocal, dataLocal, mbLocal, ilLocal,
+                     lenLocal, failedLocal, shaLocal, actualLocal, blobLocal, iLocal
+                 })
+        {
+            body.Variables.Add(local);
+        }
+
+        var getMethodFromHandle = new MemberRefUser(
+            module,
+            "GetMethodFromHandle",
+            MethodSig.CreateStatic(new ClassSig(methodBaseType), new ValueTypeSig(runtimeMethodHandleType)),
+            methodBaseType);
+        var getMethodBody = new MemberRefUser(
+            module,
+            "GetMethodBody",
+            MethodSig.CreateInstance(new ClassSig(methodBodyType)),
+            methodBaseType);
+        var getIlAsByteArray = new MemberRefUser(
+            module,
+            "GetILAsByteArray",
+            MethodSig.CreateInstance(byteArraySig),
+            methodBodyType);
+        var msCtor = new MemberRefUser(
+            module,
+            ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void),
+            memoryStreamType);
+        var msWrite = new MemberRefUser(
+            module,
+            "Write",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, byteArraySig, module.CorLibTypes.Int32, module.CorLibTypes.Int32),
+            memoryStreamType);
+        var msToArray = new MemberRefUser(
+            module,
+            "ToArray",
+            MethodSig.CreateInstance(byteArraySig),
+            memoryStreamType);
+        var sha256Create = new MemberRefUser(
+            module,
+            "Create",
+            MethodSig.CreateStatic(new ClassSig(sha256Type)),
+            sha256Type);
+        var computeHash = new MemberRefUser(
+            module,
+            "ComputeHash",
+            MethodSig.CreateInstance(byteArraySig, byteArraySig, module.CorLibTypes.Int32, module.CorLibTypes.Int32),
+            sha256Type);
+        var dispose = new MemberRefUser(
+            module,
+            "Dispose",
+            MethodSig.CreateInstance(module.CorLibTypes.Void),
+            disposableType);
+        var initArray = new MemberRefUser(
+            module,
+            "InitializeArray",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Void,
+                new ClassSig(arrayType),
+                new ValueTypeSig(runtimeFieldHandleType)),
+            runtimeHelpersType);
+        var failFast = new MemberRefUser(
+            module,
+            "FailFast",
+            MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.String),
+            environmentType);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, byteTypeRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lenBufLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, failedLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, msCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, msLocal));
+
+        var msTryStart = Instruction.Create(OpCodes.Nop);
+        var msFinallyStart = Instruction.Create(OpCodes.Ldloc, msLocal);
+        var msEndFinally = Instruction.Create(OpCodes.Endfinally);
+        var afterMsFinally = Instruction.Create(OpCodes.Ldloc, failedLocal);
+        var failLabel = Instruction.Create(OpCodes.Call, decodeTamperMsg);
+
+        body.Instructions.Add(msTryStart);
+        foreach (var target in selectedMethods)
+        {
+            var haveBody = Instruction.Create(OpCodes.Ldloc, mbLocal);
+            var haveIl = Instruction.Create(OpCodes.Ldloc, ilLocal);
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, target));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, getMethodFromHandle));
+            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getMethodBody));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, mbLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, mbLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveBody));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, failedLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterMsFinally));
+
+            body.Instructions.Add(haveBody);
+            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getIlAsByteArray));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, ilLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ilLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveIl));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, failedLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterMsFinally));
+
+            body.Instructions.Add(haveIl);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, lenLocal));
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenBufLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+
+            for (var b = 1; b < 4; b++)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenBufLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(b));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(b * 8));
+                body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+            }
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenBufLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_4));
+            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, msWrite));
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, ilLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, msWrite));
+        }
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, msToArray));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, dataLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterMsFinally));
+
+        body.Instructions.Add(msFinallyStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, msEndFinally));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, dispose));
+        body.Instructions.Add(msEndFinally);
+
+        body.Instructions.Add(afterMsFinally);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, failLabel));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, sha256Create));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, shaLocal));
+        var shaTryStart = Instruction.Create(OpCodes.Ldloc, shaLocal);
+        var shaFinallyStart = Instruction.Create(OpCodes.Ldloc, shaLocal);
+        var shaEndFinally = Instruction.Create(OpCodes.Endfinally);
+        var shaAfterFinally = Instruction.Create(OpCodes.Ldloc, actualLocal);
+
+        body.Instructions.Add(shaTryStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, dataLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, dataLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, computeHash));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, actualLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, shaAfterFinally));
+
+        body.Instructions.Add(shaFinallyStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, shaEndFinally));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, shaLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, dispose));
+        body.Instructions.Add(shaEndFinally);
+
+        body.Instructions.Add(shaAfterFinally);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, failLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, actualLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(AntiTamperMetadata.IlHashSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, failLabel));
+
+        body.Instructions.Add(Instruction.CreateLdcI4(AntiTamperMetadata.IlBlobSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, byteTypeRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, blobLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, blobLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, ilBlobField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, initArray));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        var cmpCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var cmpBody = Instruction.Create(OpCodes.Ldloc, actualLocal);
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, cmpCheck));
+
+        body.Instructions.Add(cmpBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, blobLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(AntiTamperMetadata.IlMagicSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, failLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(cmpCheck);
+        body.Instructions.Add(Instruction.CreateLdcI4(AntiTamperMetadata.IlHashSize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, cmpBody));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(failLabel);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = msTryStart,
+            TryEnd = msFinallyStart,
+            HandlerStart = msFinallyStart,
+            HandlerEnd = afterMsFinally
+        });
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = shaTryStart,
+            TryEnd = shaFinallyStart,
+            HandlerStart = shaFinallyStart,
+            HandlerEnd = shaAfterFinally
+        });
+
+        body.UpdateInstructionOffsets();
     }
 }

@@ -81,6 +81,14 @@
         {
           "key": "overloadInduction", "type": "check", "label": "Overload induction",
           "help": "Reuses the same obfuscated name across methods on the same type when their parameter signatures differ."
+        },
+        {
+          "key": "renameEntryPoint", "type": "check", "label": "Rename entry point",
+          "help": "Renames the application's entry point type and Main method while keeping the CLR entry point token valid."
+        },
+        {
+          "key": "renameInternalVirtuals", "type": "check", "label": "Rename internal virtuals",
+          "help": "Cohesively renames internal virtual, override, and interface method families with no external or unresolved links to one shared name."
         }
       ]
     },
@@ -287,6 +295,10 @@
         {
           "key": "checkModuleInitializer", "type": "check", "label": "Check at module start-up",
           "help": "Verifies the file as soon as the assembly loads, before any of your code runs. Works for libraries too."
+        },
+        {
+          "key": "verifyInMemoryIl", "type": "check", "label": "Verify in-memory IL",
+          "help": "Also verifies runtime in-memory IL integrity hashes against runtime hooking or memory patching."
         }
       ]
     },
@@ -430,19 +442,22 @@
       "what": "Removes debug information, and a short list of compiler and debugger attributes.",
       "good": [
         "Without debug information a protected build cannot be debugged line by line.",
-        "Remove attributes drops nine compiler and debugger attributes only: CompilerGenerated, Nullable, NullableContext, DebuggerNonUserCode, DebuggerStepThrough, DebuggerHidden, DebuggerDisplay, DebuggerBrowsable and SuppressMessage. Your own attributes are kept.",
+        "Remove attributes drops compiler and debugger attributes such as CompilerGenerated, TupleElementNames, DebuggerNonUserCode, DebuggerStepThrough, DebuggerHidden, DebuggerDisplay, DebuggerBrowsable, SuppressMessage and GeneratedCode. Your own attributes and nullable annotations are kept unless Remove nullability attributes is enabled.",
         "This protection is on while any of its options is on."
       ],
       "switch": {
         "on": ["removeDebugInfo", "removeAttributes"],
-        "off": ["removeDebugInfo", "removeAttributes", "stripDocumentation", "stripAssemblyMetadata"]
+        "off": ["removeDebugInfo", "removeAttributes", "stripDocumentation", "stripAssemblyMetadata", "stripParameterNames", "pruneUnusedMetadata", "stripNullabilityAttributes"]
       },
       "guideTopic": "techniques",
       "options": [
         { "key": "removeDebugInfo", "type": "check", "label": "Remove debug information", "help": "Drops the references to the .pdb file." },
-        { "key": "removeAttributes", "type": "check", "label": "Remove attributes", "help": "Drops nine compiler and debugger attributes, such as Nullable and DebuggerStepThrough. Your own attributes are kept." },
+        { "key": "removeAttributes", "type": "check", "label": "Remove attributes", "help": "Drops compiler and debugger attributes, such as CompilerGenerated and DebuggerStepThrough. Your own attributes and nullable annotations are kept." },
+        { "key": "stripNullabilityAttributes", "type": "check", "label": "Remove nullability attributes", "help": "Drops NullableAttribute and NullableContextAttribute annotations generated for C# nullable reference types." },
         { "key": "stripDocumentation", "type": "check", "label": "Remove documentation", "help": "Drops the XML documentation." },
-        { "key": "stripAssemblyMetadata", "type": "check", "label": "Remove assembly metadata", "help": "Drops informational assembly attributes such as company, product, copyright, description and informational version." }
+        { "key": "stripAssemblyMetadata", "type": "check", "label": "Remove assembly metadata", "help": "Drops informational assembly attributes such as company, product, copyright, description and informational version." },
+        { "key": "stripParameterNames", "type": "check", "label": "Remove parameter names", "help": "Clears parameter names on non-public, non-virtual methods while keeping public API and interface signatures intact." },
+        { "key": "pruneUnusedMetadata", "type": "check", "label": "Prune unused metadata", "help": "Conservatively removes unreachable private and internal types and methods after tracing entry points, public APIs, attributes, and call graphs." }
       ]
     },
 

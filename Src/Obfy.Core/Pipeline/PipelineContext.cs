@@ -118,6 +118,12 @@ public class PipelineContext
     internal bool InapplicableTechniquesWarned { get; set; }
 
     /// <summary>
+    /// Tracks whether <see cref="MetadataRemovalObfuscator"/> pruned one or more metadata definitions
+    /// so <see cref="Services.AssemblyProcessor"/> compacts definition tables instead of padding removed RIDs.
+    /// </summary>
+    internal bool MetadataPruned { get; set; }
+
+    /// <summary>
     /// Cached VM candidate selection plan shared across <see cref="StringEncryptionObfuscator"/>,
     /// <see cref="ConstantEncryptionObfuscator"/>, and <see cref="VirtualizationObfuscator"/>.
     /// </summary>

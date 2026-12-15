@@ -307,10 +307,13 @@ public class ConfigurationWizard
         || a.SymbolRenaming.RenameEvents != b.SymbolRenaming.RenameEvents
         || a.SymbolRenaming.RenameNamespaces != b.SymbolRenaming.RenameNamespaces
         || a.SymbolRenaming.OverloadInduction != b.SymbolRenaming.OverloadInduction
+        || a.SymbolRenaming.RenameEntryPoint != b.SymbolRenaming.RenameEntryPoint
+        || a.SymbolRenaming.RenameInternalVirtuals != b.SymbolRenaming.RenameInternalVirtuals
         || a.Protection.AntiDebug != b.Protection.AntiDebug
         || a.Protection.AntiTamper.Enabled != b.Protection.AntiTamper.Enabled
         || a.Protection.AntiTamper.CheckEntryPoint != b.Protection.AntiTamper.CheckEntryPoint
         || a.Protection.AntiTamper.CheckModuleInitializer != b.Protection.AntiTamper.CheckModuleInitializer
+        || a.Protection.AntiTamper.VerifyInMemoryIl != b.Protection.AntiTamper.VerifyInMemoryIl
         || a.Protection.AntiDecompiler.Enabled != b.Protection.AntiDecompiler.Enabled
         || a.Protection.AntiDecompiler.InjectJunkTypes != b.Protection.AntiDecompiler.InjectJunkTypes
         || a.Protection.AntiDecompiler.AddSuppressIldasmAttribute != b.Protection.AntiDecompiler.AddSuppressIldasmAttribute
@@ -325,6 +328,9 @@ public class ConfigurationWizard
         || a.Metadata.RemoveAttributes != b.Metadata.RemoveAttributes
         || a.Metadata.StripDocumentation != b.Metadata.StripDocumentation
         || a.Metadata.StripAssemblyMetadata != b.Metadata.StripAssemblyMetadata
+        || a.Metadata.StripParameterNames != b.Metadata.StripParameterNames
+        || a.Metadata.PruneUnusedMetadata != b.Metadata.PruneUnusedMetadata
+        || a.Metadata.StripNullabilityAttributes != b.Metadata.StripNullabilityAttributes
         || a.ResourceEncryption.Enabled != b.ResourceEncryption.Enabled
         || a.ResourceEncryption.Algorithm != b.ResourceEncryption.Algorithm
         || a.ConstantEncryption.Enabled != b.ConstantEncryption.Enabled

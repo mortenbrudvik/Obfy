@@ -209,6 +209,135 @@ public static class ObfuscatorHelpers
         return false;
     }
 
+    internal static bool IsExternallyVisible(TypeDef? type)
+    {
+        for (var current = type; current != null; current = current.DeclaringType)
+        {
+            if (current.DeclaringType == null)
+                return current.IsPublic;
+
+            if (!current.IsNestedPublic && !current.IsNestedFamily && !current.IsNestedFamilyOrAssembly)
+                return false;
+        }
+
+        return false;
+    }
+
+    internal static bool IsExternallyVisible(MethodDef? method) =>
+        method != null &&
+        (method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly) &&
+        IsExternallyVisible(method.DeclaringType);
+
+    internal static bool IsExternallyVisible(FieldDef field) =>
+        (field.IsPublic || field.IsFamily || field.IsFamilyOrAssembly) &&
+        IsExternallyVisible(field.DeclaringType);
+
+    internal static bool IsDelegateType(TypeDef? type)
+    {
+        if (type is null)
+            return false;
+
+        var visited = new HashSet<TypeDef>();
+        ITypeDefOrRef? current = type.BaseType;
+        while (current is not null)
+        {
+            var unwrapped = current switch
+            {
+                TypeSpec { TypeSig: GenericInstSig { GenericType: { } generic } } => generic.TypeDefOrRef,
+                TypeSpec { TypeSig: ClassOrValueTypeSig plain } => plain.TypeDefOrRef,
+                _ => current
+            };
+            var fullName = unwrapped?.FullName;
+            if (fullName is "System.Delegate" or "System.MulticastDelegate")
+                return true;
+
+            var resolved = unwrapped?.ResolveTypeDef();
+            if (resolved is null || !visited.Add(resolved))
+                break;
+
+            current = resolved.BaseType;
+        }
+
+        return false;
+    }
+
+    internal static TypeSig? SubstituteTypeArgs(TypeSig? sig, IList<TypeSig> typeArguments)
+    {
+        switch (sig)
+        {
+            case null:
+                return null;
+            case GenericVar variable:
+                return variable.Number < typeArguments.Count ? typeArguments[(int)variable.Number] : sig;
+            case GenericInstSig generic:
+                return new GenericInstSig(
+                    generic.GenericType,
+                    generic.GenericArguments.Select(argument => SubstituteTypeArgs(argument, typeArguments)!).ToArray());
+            case SZArraySig array:
+                return new SZArraySig(SubstituteTypeArgs(array.Next, typeArguments));
+            case ArraySig array:
+                return new ArraySig(SubstituteTypeArgs(array.Next, typeArguments), array.Rank, array.Sizes, array.LowerBounds);
+            case PtrSig pointer:
+                return new PtrSig(SubstituteTypeArgs(pointer.Next, typeArguments));
+            case ByRefSig byRef:
+                return new ByRefSig(SubstituteTypeArgs(byRef.Next, typeArguments));
+            case PinnedSig pinned:
+                return new PinnedSig(SubstituteTypeArgs(pinned.Next, typeArguments));
+            case CModReqdSig required:
+                return new CModReqdSig(required.Modifier, SubstituteTypeArgs(required.Next, typeArguments));
+            case CModOptSig optional:
+                return new CModOptSig(optional.Modifier, SubstituteTypeArgs(optional.Next, typeArguments));
+            default:
+                return sig;
+        }
+    }
+
+    internal static MethodSig SubstituteMethodArgs(MethodSig sig, IList<TypeSig> typeArguments) =>
+        new(
+            sig.CallingConvention,
+            sig.GenParamCount,
+            SubstituteTypeArgs(sig.RetType, typeArguments),
+            sig.Params.Select(parameter => SubstituteTypeArgs(parameter, typeArguments)!).ToList());
+
+    internal sealed class InterfaceInstantiationComparer : IEqualityComparer<(TypeDef Type, IList<TypeSig>? Arguments)>
+    {
+        public static readonly InterfaceInstantiationComparer Instance = new();
+
+        public bool Equals((TypeDef Type, IList<TypeSig>? Arguments) x, (TypeDef Type, IList<TypeSig>? Arguments) y)
+        {
+            if (!ReferenceEquals(x.Type, y.Type))
+                return false;
+
+            var countX = x.Arguments?.Count ?? 0;
+            var countY = y.Arguments?.Count ?? 0;
+            if (countX != countY)
+                return false;
+
+            var comparer = new SigComparer();
+            for (var i = 0; i < countX; i++)
+            {
+                if (!comparer.Equals(x.Arguments![i], y.Arguments![i]))
+                    return false;
+            }
+
+            return true;
+        }
+
+        public int GetHashCode((TypeDef Type, IList<TypeSig>? Arguments) obj)
+        {
+            var hash = new HashCode();
+            hash.Add(obj.Type);
+            if (obj.Arguments is not null)
+            {
+                var comparer = new SigComparer();
+                foreach (var arg in obj.Arguments)
+                    hash.Add(comparer.GetHashCode(arg));
+            }
+
+            return hash.ToHashCode();
+        }
+    }
+
     /// <summary>
     /// Heuristic for XAML-bindable types: name ends with ViewModel or View (ordinal-ignore-case,
     /// so Overview/Preview and mixed-case suffixes still match), an interface name contains INotifyPropertyChanged, a field type is

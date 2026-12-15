@@ -85,6 +85,16 @@
           "type": "boolean",
           "default": false,
           "description": "Reuse obfuscated method names across methods with distinct parameter signatures within the same type."
+        },
+        "renameEntryPoint": {
+          "type": "boolean",
+          "default": false,
+          "description": "Rename the assembly entry point method and its declaring type when not excluded or preserved by preservePublicApi."
+        },
+        "renameInternalVirtuals": {
+          "type": "boolean",
+          "default": false,
+          "description": "Cohesively rename internal virtual, override, and interface method families that have no external or unresolved base/interface links."
         }
       }
     },
@@ -119,7 +129,12 @@
             "$comment": { "type": "string" },
             "enabled": { "type": "boolean", "default": false },
             "checkEntryPoint": { "type": "boolean", "default": true },
-            "checkModuleInitializer": { "type": "boolean", "default": true }
+            "checkModuleInitializer": { "type": "boolean", "default": true },
+            "verifyInMemoryIl": {
+              "type": "boolean",
+              "default": false,
+              "description": "Also verify in-memory IL integrity hashes against runtime hooking or memory patching."
+            }
           }
         },
         "antiDecompiler": {
@@ -154,6 +169,21 @@
           "type": "boolean",
           "default": false,
           "description": "Strip assembly-level informational metadata attributes such as AssemblyCompanyAttribute and AssemblyProductAttribute."
+        },
+        "stripParameterNames": {
+          "type": "boolean",
+          "default": false,
+          "description": "Clear ParamDef.Name metadata on non-public, non-virtual methods."
+        },
+        "pruneUnusedMetadata": {
+          "type": "boolean",
+          "default": false,
+          "description": "Conservatively prune unreachable internal/private types and methods."
+        },
+        "stripNullabilityAttributes": {
+          "type": "boolean",
+          "default": false,
+          "description": "Strip compiler-generated NullableAttribute and NullableContextAttribute annotations."
         }
       }
     },

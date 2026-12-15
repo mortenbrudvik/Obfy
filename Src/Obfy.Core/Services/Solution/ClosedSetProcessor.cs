@@ -359,6 +359,19 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 });
             }
         }
+
+        // Only attach modern .NET shared-framework paths to the shared resolver when EVERY
+        // closed-set assembly targets modern .NET, preventing .NET BCL pollution in mixed sets.
+        if (loadFailures.Count == 0 &&
+            loaded.Count > 0 &&
+            loaded.All(static item => FrameworkReferences.IsModernNet(item.Module)))
+        {
+            foreach (var item in loaded.OrderByDescending(
+                         static m => FrameworkReferences.TryGetModernNetTargetVersion(m.Module)?.Major ?? 0))
+            {
+                AssemblyProcessor.AddModernRuntimeSearchPath(item.Module, resolver);
+            }
+        }
     }
 
     private static ObfySettings CloneModuleSettings(

@@ -189,6 +189,9 @@ describe("TechniqueDetail", () => {
       "metadataRemoval.removeAttributes": false,
       "metadataRemoval.stripDocumentation": false,
       "metadataRemoval.stripAssemblyMetadata": false,
+      "metadataRemoval.stripParameterNames": false,
+      "metadataRemoval.pruneUnusedMetadata": false,
+      "metadataRemoval.stripNullabilityAttributes": false,
     });
   });
 

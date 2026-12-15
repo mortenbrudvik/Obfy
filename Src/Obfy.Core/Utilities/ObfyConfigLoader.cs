@@ -143,8 +143,11 @@ public static class ObfyConfigLoader
             || normalized.ControlFlow.OutlineMethods != preset.ControlFlow.OutlineMethods
             || normalized.SymbolRenaming.Enabled != preset.SymbolRenaming.Enabled
             || normalized.SymbolRenaming.OverloadInduction != preset.SymbolRenaming.OverloadInduction
+            || normalized.SymbolRenaming.RenameEntryPoint != preset.SymbolRenaming.RenameEntryPoint
+            || normalized.SymbolRenaming.RenameInternalVirtuals != preset.SymbolRenaming.RenameInternalVirtuals
             || normalized.Protection.AntiDebug != preset.Protection.AntiDebug
             || normalized.Protection.AntiTamper.Enabled != preset.Protection.AntiTamper.Enabled
+            || normalized.Protection.AntiTamper.VerifyInMemoryIl != preset.Protection.AntiTamper.VerifyInMemoryIl
             || normalized.Protection.AntiDecompiler.Enabled != preset.Protection.AntiDecompiler.Enabled
             || normalized.Protection.AntiDump != preset.Protection.AntiDump
             || normalized.Protection.ReferenceProxy != preset.Protection.ReferenceProxy
@@ -153,6 +156,9 @@ public static class ObfyConfigLoader
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes
             || normalized.Metadata.StripAssemblyMetadata != preset.Metadata.StripAssemblyMetadata
+            || normalized.Metadata.StripParameterNames != preset.Metadata.StripParameterNames
+            || normalized.Metadata.PruneUnusedMetadata != preset.Metadata.PruneUnusedMetadata
+            || normalized.Metadata.StripNullabilityAttributes != preset.Metadata.StripNullabilityAttributes
             || normalized.ResourceEncryption.Enabled != preset.ResourceEncryption.Enabled
             || normalized.ConstantEncryption.Enabled != preset.ConstantEncryption.Enabled
             || normalized.ConstantEncryption.Algorithm != preset.ConstantEncryption.Algorithm

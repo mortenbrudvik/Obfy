@@ -85,7 +85,7 @@ internal static class MethodBodyPeEncryptor
         return (byte)(masterKey[(j + (int)(nonceLo & 31u)) & 31] ^ (s & 0xFFu) ^ ((s >> 8) & 0xFFu));
     }
 
-    private static MethodDef? ResolveWrittenMethod(
+    internal static MethodDef? ResolveWrittenMethod(
         ModuleDefMD loaded,
         MethodDef target,
         ref Dictionary<string, MethodDef>? methodsByFullName)
@@ -93,14 +93,12 @@ internal static class MethodBodyPeEncryptor
         if (target.Rid != 0)
         {
             var resolved = loaded.ResolveMethod(target.Rid);
-            if (resolved is null ||
-                resolved.MDToken.Raw != target.MDToken.Raw ||
-                !string.Equals(resolved.FullName, target.FullName, StringComparison.Ordinal))
+            if (resolved is not null &&
+                resolved.MDToken.Raw == target.MDToken.Raw &&
+                string.Equals(resolved.FullName, target.FullName, StringComparison.Ordinal))
             {
-                return null;
+                return resolved;
             }
-
-            return resolved;
         }
 
         methodsByFullName ??= IndexMethods(loaded);
@@ -108,7 +106,7 @@ internal static class MethodBodyPeEncryptor
         return match;
     }
 
-    // Fallback for in-memory MethodDefUser methods (Rid == 0) that were not loaded from a PE.
+    // Fallback for in-memory MethodDefUser methods (Rid == 0) or methods whose RID shifted after metadata pruning.
     private static Dictionary<string, MethodDef> IndexMethods(ModuleDef module)
     {
         var index = new Dictionary<string, MethodDef>(StringComparer.Ordinal);
@@ -121,7 +119,7 @@ internal static class MethodBodyPeEncryptor
         return index;
     }
 
-    private static bool TryReadMethodBodyLayout(byte[] pe, int fileOffset, out int headerSize, out int ilSize)
+    internal static bool TryReadMethodBodyLayout(byte[] pe, int fileOffset, out int headerSize, out int ilSize)
     {
         headerSize = 0;
         ilSize = 0;
@@ -150,7 +148,7 @@ internal static class MethodBodyPeEncryptor
         return ilSize > 0 && (long)fileOffset + headerSize + ilSize <= pe.Length;
     }
 
-    private static int RvaToOffset(byte[] pe, uint rva)
+    internal static int RvaToOffset(byte[] pe, uint rva)
     {
         if (pe.Length < 0x40)
             return -1;

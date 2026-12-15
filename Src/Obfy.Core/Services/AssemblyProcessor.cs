@@ -50,6 +50,7 @@ public class AssemblyProcessor : IAssemblyProcessor
             var directory = Path.GetDirectoryName(fullPath);
             if (!string.IsNullOrEmpty(directory) && !resolver.PostSearchPaths.Contains(directory))
                 resolver.PostSearchPaths.Add(directory);
+            AddModernRuntimeSearchPath(module, resolver);
             resolver.AddToCache(module);
         }
 
@@ -59,6 +60,126 @@ public class AssemblyProcessor : IAssemblyProcessor
         context.InputPath = path;
 
         return context;
+    }
+
+    internal static void AddModernRuntimeSearchPath(ModuleDef module, AssemblyResolver resolver)
+    {
+        var runtimeDir = ResolveModernRuntimeSearchPath(
+            module,
+            typeof(object).Assembly.Location,
+            Environment.GetEnvironmentVariable("DOTNET_ROOT"));
+        if (!string.IsNullOrEmpty(runtimeDir) && !resolver.PostSearchPaths.Contains(runtimeDir))
+            resolver.PostSearchPaths.Add(runtimeDir);
+    }
+
+    internal static string? ResolveModernRuntimeSearchPath(
+        ModuleDef module,
+        string? runningObjectAssemblyLocation,
+        string? dotnetRoot)
+    {
+        if (!FrameworkReferences.IsModernNet(module))
+            return null;
+
+        var targetVersion = FrameworkReferences.TryGetModernNetTargetVersion(module);
+        var runningRuntimeDir = !string.IsNullOrEmpty(runningObjectAssemblyLocation)
+            ? Path.GetDirectoryName(runningObjectAssemblyLocation)
+            : null;
+
+        var sharedRoots = new List<string>(2);
+        if (!string.IsNullOrEmpty(runningRuntimeDir))
+        {
+            var parentDir = Path.GetDirectoryName(runningRuntimeDir);
+            if (!string.IsNullOrEmpty(parentDir) &&
+                string.Equals(Path.GetFileName(parentDir), "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase) &&
+                Directory.Exists(parentDir))
+            {
+                sharedRoots.Add(parentDir);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(dotnetRoot))
+        {
+            var envSharedRoot = Path.Combine(dotnetRoot, "shared", "Microsoft.NETCore.App");
+            if (Directory.Exists(envSharedRoot) &&
+                !sharedRoots.Any(r => string.Equals(r, envSharedRoot, StringComparison.OrdinalIgnoreCase)))
+            {
+                sharedRoots.Add(envSharedRoot);
+            }
+        }
+
+        if (targetVersion is not null)
+        {
+            var matched = FindBestRuntimeDirectory(sharedRoots, targetVersion);
+            if (matched is not null)
+                return matched;
+        }
+
+        // Fall back to the running runtime directory when no matching major version is installed.
+        if (!string.IsNullOrEmpty(runningRuntimeDir) && Directory.Exists(runningRuntimeDir))
+            return runningRuntimeDir;
+
+        return FindBestRuntimeDirectory(sharedRoots, targetVersion: null);
+    }
+
+    private static string? FindBestRuntimeDirectory(IReadOnlyList<string> sharedRoots, Version? targetVersion)
+    {
+        string? bestPath = null;
+        Version? bestVersion = null;
+        var bestMinorMatches = false;
+        var bestIsPrerelease = true;
+
+        foreach (var root in sharedRoots)
+        {
+            var pattern = targetVersion is not null ? $"{targetVersion.Major}.*" : "*";
+            IEnumerable<string> candidates;
+            try
+            {
+                candidates = Directory.EnumerateDirectories(root, pattern);
+            }
+            catch (IOException)
+            {
+                continue;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            foreach (var dir in candidates)
+            {
+                var dirName = Path.GetFileName(dir);
+                if (!TryParseRuntimeFolderVersion(dirName, out var dirVersion, out var isPrerelease))
+                    continue;
+                if (targetVersion is not null && dirVersion.Major != targetVersion.Major)
+                    continue;
+                if (!File.Exists(Path.Combine(dir, "System.Private.CoreLib.dll")))
+                    continue;
+
+                var minorMatches = targetVersion is not null && dirVersion.Minor == targetVersion.Minor;
+                var isBetter = bestVersion is null ||
+                               (minorMatches && !bestMinorMatches) ||
+                               (minorMatches == bestMinorMatches &&
+                                (dirVersion > bestVersion ||
+                                 (dirVersion == bestVersion && bestIsPrerelease && !isPrerelease)));
+                if (isBetter)
+                {
+                    bestPath = dir;
+                    bestVersion = dirVersion;
+                    bestMinorMatches = minorMatches;
+                    bestIsPrerelease = isPrerelease;
+                }
+            }
+        }
+
+        return bestPath;
+    }
+
+    private static bool TryParseRuntimeFolderVersion(string folderName, out Version version, out bool isPrerelease)
+    {
+        var dashIndex = folderName.IndexOf('-');
+        isPrerelease = dashIndex >= 0;
+        var core = isPrerelease ? folderName[..dashIndex] : folderName;
+        return Version.TryParse(core, out version!);
     }
 
     /// <inheritdoc/>
@@ -93,12 +214,20 @@ public class AssemblyProcessor : IAssemblyProcessor
         // covers the patched hash).
         var strongNameKey = AssemblySigner.TryLoadKey(context.Settings.Signing);
 
+        var metadataFlags = OutputMetadataFlags;
+        if (context.Settings.Metadata.PruneUnusedMetadata || context.MetadataPruned)
+        {
+            // Compact definition tables when metadata pruning deleted rows; keeping Preserve*Rids
+            // forces dnlib to pad holes with "{guid}" ghost types and "m000001" dummy methods.
+            metadataFlags &= ~PrunedDefinitionRidFlags;
+        }
+
         var writerOptions = new ModuleWriterOptions(context.Module)
         {
-            // Keep the row ids of the tables whose tokens reflection can see (see OutputMetadataFlags) but let
-            // dnlib rebuild #Strings, #US and #Blob. PreserveAll also copies the ORIGINAL heaps verbatim,
-            // which leaves every renamed name and encrypted literal readable in the output bytes.
-            MetadataOptions = { Flags = OutputMetadataFlags },
+            // Keep the row ids of the tables whose tokens reflection can see (see OutputMetadataFlags) unless
+            // metadata pruning deleted rows, and let dnlib rebuild #Strings, #US and #Blob. PreserveAll also
+            // copies the ORIGINAL heaps verbatim, which leaves every renamed name and encrypted literal readable.
+            MetadataOptions = { Flags = metadataFlags },
             StrongNameKey = strongNameKey
         };
 
@@ -183,6 +312,14 @@ public class AssemblyProcessor : IAssemblyProcessor
     /// RVA, the VM tables are indexes into helpers that load their members with <c>ldtoken</c>).
     /// </para>
     /// </summary>
+    private const MetadataFlags PrunedDefinitionRidFlags =
+        MetadataFlags.PreserveTypeDefRids
+        | MetadataFlags.PreserveMethodRids
+        | MetadataFlags.PreserveFieldRids
+        | MetadataFlags.PreserveParamRids
+        | MetadataFlags.PreserveEventRids
+        | MetadataFlags.PreservePropertyRids;
+
     private const MetadataFlags OutputMetadataFlags =
         (MetadataFlags.PreserveRids
             & ~MetadataFlags.PreserveMemberRefRids

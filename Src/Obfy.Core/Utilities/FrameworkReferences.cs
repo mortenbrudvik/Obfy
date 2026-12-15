@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using dnlib.DotNet;
+using dnlib.DotNet.MD;
 
 namespace Obfy.Core.Utilities;
 
@@ -195,10 +196,7 @@ internal static class FrameworkReferences
         if (CorlibName(module) != Mscorlib)
             return true;
 
-        var target = module.Assembly?.CustomAttributes
-            .FirstOrDefault(a => a.TypeFullName == "System.Runtime.Versioning.TargetFrameworkAttribute")
-            ?.ConstructorArguments.FirstOrDefault().Value;
-        var text = (target as UTF8String)?.String ?? target as string;
+        var text = GetTargetFrameworkAttributeValue(module);
         const string versionMarker = "Version=v";
         var start = text?.IndexOf(versionMarker, StringComparison.Ordinal) ?? -1;
         if (text is null || start < 0 || !text.StartsWith(".NETFramework", StringComparison.Ordinal))
@@ -207,6 +205,78 @@ internal static class FrameworkReferences
         var end = text.IndexOf(',', start);
         var versionText = end < 0 ? text[(start + versionMarker.Length)..] : text[(start + versionMarker.Length)..end];
         return !Version.TryParse(versionText, out var version) || version >= new Version(4, 7, 1);
+    }
+
+    private static string? GetTargetFrameworkAttributeValue(ModuleDef module)
+    {
+        if (module is ModuleDefMD md && md.Assembly is { } asm)
+        {
+            // Inspect raw Assembly CA metadata rows directly so reading [Debuggable(DebuggingModes)]
+            // does not trigger AssemblyResolver before modern runtime search paths are configured.
+            var rids = md.Metadata.GetCustomAttributeRidList(Table.Assembly, asm.Rid);
+            foreach (var rid in rids)
+            {
+                if (!md.TablesStream.TryReadCustomAttributeRow(rid, out var row))
+                    continue;
+                var caType = md.ResolveCustomAttributeType(row.Type);
+                if (!string.Equals(
+                        caType?.DeclaringType?.FullName,
+                        "System.Runtime.Versioning.TargetFrameworkAttribute",
+                        StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var ca = CustomAttributeReader.Read(md, caType, row.Value);
+                var val = ca?.ConstructorArguments.FirstOrDefault().Value;
+                return (val as UTF8String)?.String ?? val as string;
+            }
+
+            return null;
+        }
+
+        var target = module.Assembly?.CustomAttributes
+            .FirstOrDefault(a => a.TypeFullName == "System.Runtime.Versioning.TargetFrameworkAttribute")
+            ?.ConstructorArguments.FirstOrDefault().Value;
+        return (target as UTF8String)?.String ?? target as string;
+    }
+
+    /// <summary>
+    /// Returns the target modern .NET version declared by <c>TargetFrameworkAttribute</c> or the
+    /// module's <c>System.Runtime</c> / <c>System.Private.CoreLib</c> reference (major &gt;= 5),
+    /// or <c>null</c> when the module does not target modern .NET or the version is unknown.
+    /// </summary>
+    public static Version? TryGetModernNetTargetVersion(ModuleDef module)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        if (!IsModernNet(module))
+            return null;
+
+        var tfmText = GetTargetFrameworkAttributeValue(module);
+        const string versionMarker = "Version=v";
+        var start = tfmText?.IndexOf(versionMarker, StringComparison.Ordinal) ?? -1;
+        if (tfmText is not null && start >= 0 && tfmText.StartsWith(".NETCoreApp", StringComparison.Ordinal))
+        {
+            var end = tfmText.IndexOf(',', start);
+            var versionText = end < 0
+                ? tfmText[(start + versionMarker.Length)..]
+                : tfmText[(start + versionMarker.Length)..end];
+            if (Version.TryParse(versionText, out var parsed) && parsed.Major > 0)
+                return parsed;
+        }
+
+        var corlib = module.CorLibTypes.AssemblyRef;
+        if (corlib.Version.Major >= 5)
+            return corlib.Version;
+
+        foreach (var asmRef in module.GetAssemblyRefs())
+        {
+            var name = UTF8String.ToSystemStringOrEmpty(asmRef.Name);
+            if ((name == SystemRuntime || name == PrivateCoreLib) && asmRef.Version.Major >= 5)
+                return asmRef.Version;
+        }
+
+        return null;
     }
 
     private static Home? Find(Dictionary<string, Home[]> table, string fullName, int major)
@@ -220,6 +290,16 @@ internal static class FrameworkReferences
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// Whether the module targets modern .NET (.NET Core / .NET 5+), using
+    /// <c>System.Runtime</c> or <c>System.Private.CoreLib</c> rather than <c>mscorlib</c> or <c>netstandard</c>.
+    /// </summary>
+    public static bool IsModernNet(ModuleDef module)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        return CorlibName(module) is SystemRuntime or PrivateCoreLib;
     }
 
     private static string CorlibName(ModuleDef module) =>

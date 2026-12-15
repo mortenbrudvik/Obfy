@@ -124,7 +124,25 @@ public class CliConfigGenerateTests : IDisposable
         root.GetProperty("runtimeProfile").ValueKind.ShouldBe(JsonValueKind.String);
         root.GetProperty("stringEncryption").GetProperty("algorithm").ValueKind.ShouldBe(JsonValueKind.String);
         root.GetProperty("controlFlow").GetProperty("mode").ValueKind.ShouldBe(JsonValueKind.String);
-        File.ReadAllText(path).ShouldNotContain("null");
+        AssertNoJsonNulls(root);
+    }
+
+    private static void AssertNoJsonNulls(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Null:
+                element.ValueKind.ShouldNotBe(JsonValueKind.Null);
+                break;
+            case JsonValueKind.Object:
+                foreach (var property in element.EnumerateObject())
+                    AssertNoJsonNulls(property.Value);
+                break;
+            case JsonValueKind.Array:
+                foreach (var item in element.EnumerateArray())
+                    AssertNoJsonNulls(item);
+                break;
+        }
     }
 
     [Fact]

@@ -1060,10 +1060,13 @@ public class ReviewFixesIlObfuscatorTests : IDisposable
         var result = await new AntiDumpObfuscator(NullLogger<AntiDumpObfuscator>.Instance).ObfuscateAsync(context);
         result.Success.ShouldBeTrue(result.ErrorMessage);
 
-        var neutralize = module.Types.Single(t => t.Name == "<AntiDump>").FindMethod("NeutralizeDumpers")!;
+        var dump = module.Types.Single(t => t.Name == "<AntiDump>");
+        InlineStringTestHelper.AssertZeroLdstrInType(dump);
+        var neutralize = dump.FindMethod("NeutralizeDumpers")!;
+        var decoded = InlineStringTestHelper.GetDecodedStrings(neutralize);
+        decoded.ShouldContain("PROCESSOR_ARCHITECTURE");
+        decoded.ShouldContain("ARM");
         var ins = neutralize.Body.Instructions;
-        ins.ShouldContain(i => i.OpCode == OpCodes.Ldstr && (string?)i.Operand == "PROCESSOR_ARCHITECTURE");
-        ins.ShouldContain(i => i.OpCode == OpCodes.Ldstr && (string?)i.Operand == "ARM");
         ins.Any(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "GetEnvironmentVariable").ShouldBeTrue();
         ins.Any(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "get_Size").ShouldBeTrue();
     }
@@ -1222,9 +1225,21 @@ public class ReviewFixesIlObfuscatorTests : IDisposable
         var result = await new MetadataRemovalObfuscator(NullLogger<MetadataRemovalObfuscator>.Instance)
             .ObfuscateAsync(context);
         result.Success.ShouldBeTrue(result.ErrorMessage);
-        result.Statistics.MetadataItemsRemoved.ShouldBe(2);
+        result.Statistics.MetadataItemsRemoved.ShouldBe(1);
 
         assembly.CustomAttributes.ShouldNotContain(a => a.TypeFullName.Contains("CompilerGeneratedAttribute"));
+        assembly.CustomAttributes.ShouldContain(a => a.TypeFullName.Contains("NullableContextAttribute"));
+        assembly.CustomAttributes.ShouldContain(a => a.TypeFullName.Contains("RuntimeCompatibilityAttribute"));
+
+        var stripNullableContext = PipelineContext.ForAssembly(module, new ObfySettings
+        {
+            Metadata = { RemoveAttributes = false, StripNullabilityAttributes = true }
+        });
+        var stripResult = await new MetadataRemovalObfuscator(NullLogger<MetadataRemovalObfuscator>.Instance)
+            .ObfuscateAsync(stripNullableContext);
+        stripResult.Success.ShouldBeTrue(stripResult.ErrorMessage);
+        stripResult.Statistics.MetadataItemsRemoved.ShouldBe(1);
+
         assembly.CustomAttributes.ShouldNotContain(a => a.TypeFullName.Contains("NullableContextAttribute"));
         assembly.CustomAttributes.ShouldContain(a => a.TypeFullName.Contains("RuntimeCompatibilityAttribute"));
     }

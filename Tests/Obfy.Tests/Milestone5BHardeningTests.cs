@@ -708,7 +708,7 @@ public class Milestone5BHardeningTests : IDisposable
     }
 
     [Fact]
-    public void MethodBodyPeEncryptor_MatchesPreservedRids_AndThrowsOnShiftedRids()
+    public void MethodBodyPeEncryptor_MatchesPreservedRids_FallsBackByFullNameOnShiftedRids_AndThrowsOnMissingMethod()
     {
         const string source = """
             public static class Target
@@ -786,7 +786,8 @@ public class Milestone5BHardeningTests : IDisposable
             alc.Unload();
         }
 
-        // Insert a brand-new method before Second and write WITHOUT PreserveRids so RIDs shift.
+        // Insert a brand-new method before Second and write WITHOUT PreserveRids so RIDs shift;
+        // full-name fallback maps Second at its compacted RID and still encrypts cleanly.
         var inserted = new MethodDefUser(
             "Zero",
             MethodSig.CreateStatic(module.CorLibTypes.Int32, module.CorLibTypes.Int32),
@@ -798,7 +799,26 @@ public class Milestone5BHardeningTests : IDisposable
         targetType.Methods.Insert(0, inserted);
 
         module.Write(shiftedPath, new ModuleWriterOptions(module));
-        Should.Throw<InvalidOperationException>(() => MethodBodyPeEncryptor.Encrypt(shiftedPath, metadata));
+        MethodBodyPeEncryptor.Encrypt(shiftedPath, metadata);
+
+        var shiftedDecryptedPe = File.ReadAllBytes(shiftedPath);
+        Obfy.Runtime.MethodImageDecryptor.Decrypt(shiftedDecryptedPe);
+        var shiftedAlc = new AssemblyLoadContext($"rid-shifted-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            var asm = shiftedAlc.LoadFromStream(new MemoryStream(shiftedDecryptedPe));
+            asm.GetType("Target")!.GetMethod("Second")!.Invoke(null, [5]).ShouldBe(227);
+        }
+        finally
+        {
+            shiftedAlc.Unload();
+        }
+
+        // When the target method is genuinely absent from the written PE, Encrypt still fails loudly.
+        var missingPath = Path.Combine(_dir, "RidMatch.missing.dll");
+        targetType.Methods.Remove(second);
+        module.Write(missingPath, new ModuleWriterOptions(module));
+        Should.Throw<InvalidOperationException>(() => MethodBodyPeEncryptor.Encrypt(missingPath, metadata));
     }
 
     private static MethodDef FindProxyCalledBy(MethodDef caller)

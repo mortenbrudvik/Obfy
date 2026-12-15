@@ -168,7 +168,7 @@ public class ObfySettings
         switch (Level)
         {
             // Each non-Custom branch assigns enabled bits, intensity, CF mode → Switch, XOR
-            // constants, metadata/debug, virtualization/packing/incremental off, Wave 3 opt-in
+            // constants, metadata/debug, virtualization/packing/incremental off, Opt-in advanced
             // flags off, and clears ProxyExternalCalls when ReferenceProxy is turned off. Other
             // nested settings (string/resource algorithms, naming mode, PreservePublicApi,
             // PreserveXaml, junk counts, include/exclude patterns, RuntimeProfile, Signing,
@@ -249,8 +249,11 @@ public class ObfySettings
         ControlFlow.OutlineMethods = false;
         SymbolRenaming.Enabled = true;
         SymbolRenaming.OverloadInduction = false;
+        SymbolRenaming.RenameEntryPoint = false;
+        SymbolRenaming.RenameInternalVirtuals = false;
         Protection.AntiDebug = antiDebug;
         Protection.AntiTamper.Enabled = antiTamper;
+        Protection.AntiTamper.VerifyInMemoryIl = false;
         Protection.AntiDecompiler.Enabled = antiDecompiler;
         Protection.AntiDump = antiDump;
         Protection.ReferenceProxy = referenceProxy;
@@ -259,6 +262,9 @@ public class ObfySettings
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
+        Metadata.StripParameterNames = false;
+        Metadata.PruneUnusedMetadata = false;
+        Metadata.StripNullabilityAttributes = false;
         ResourceEncryption.Enabled = resourceEncryption;
         ConstantEncryption.Enabled = constantEncryption;
         ConstantEncryption.Algorithm = EncryptionAlgorithm.Xor;
@@ -569,6 +575,19 @@ public class SymbolRenamingSettings
     /// </summary>
     public bool OverloadInduction { get; set; } = false;
 
+    /// <summary>
+    /// Whether to rename the assembly entry point method and its declaring type (when not
+    /// preserved by <see cref="PreservePublicApi"/> or exclusions). The CLR binds the entry point
+    /// by metadata token rather than name.
+    /// </summary>
+    public bool RenameEntryPoint { get; set; } = false;
+
+    /// <summary>
+    /// Whether to cohesively rename internal virtual, override, and interface method families that
+    /// have no external or unresolved base/interface links.
+    /// </summary>
+    public bool RenameInternalVirtuals { get; set; } = false;
+
     public SymbolRenamingSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -582,7 +601,9 @@ public class SymbolRenamingSettings
         RenameNamespaces = RenameNamespaces,
         PreservePublicApi = PreservePublicApi,
         PreserveXaml = PreserveXaml,
-        OverloadInduction = OverloadInduction
+        OverloadInduction = OverloadInduction,
+        RenameEntryPoint = RenameEntryPoint,
+        RenameInternalVirtuals = RenameInternalVirtuals
     };
 }
 
@@ -697,11 +718,17 @@ public class AntiTamperSettings
     /// </summary>
     public bool CheckModuleInitializer { get; set; } = true;
 
+    /// <summary>
+    /// Whether to verify runtime in-memory IL hashes in addition to on-disk PE integrity.
+    /// </summary>
+    public bool VerifyInMemoryIl { get; set; } = false;
+
     public AntiTamperSettings Clone() => new()
     {
         Enabled = Enabled,
         CheckEntryPoint = CheckEntryPoint,
-        CheckModuleInitializer = CheckModuleInitializer
+        CheckModuleInitializer = CheckModuleInitializer,
+        VerifyInMemoryIl = VerifyInMemoryIl
     };
 }
 
@@ -781,12 +808,31 @@ public class MetadataSettings
     /// </summary>
     public bool StripAssemblyMetadata { get; set; } = false;
 
+    /// <summary>
+    /// Whether to clear <c>ParamDef.Name</c> metadata on non-public and non-virtual methods.
+    /// </summary>
+    public bool StripParameterNames { get; set; } = false;
+
+    /// <summary>
+    /// Whether to conservatively prune unreachable internal/private types and methods.
+    /// </summary>
+    public bool PruneUnusedMetadata { get; set; } = false;
+
+    /// <summary>
+    /// Whether to strip compiler-generated <c>NullableAttribute</c> and
+    /// <c>NullableContextAttribute</c> annotations.
+    /// </summary>
+    public bool StripNullabilityAttributes { get; set; } = false;
+
     public MetadataSettings Clone() => new()
     {
         RemoveDebugInfo = RemoveDebugInfo,
         RemoveAttributes = RemoveAttributes,
         StripDocumentation = StripDocumentation,
-        StripAssemblyMetadata = StripAssemblyMetadata
+        StripAssemblyMetadata = StripAssemblyMetadata,
+        StripParameterNames = StripParameterNames,
+        PruneUnusedMetadata = PruneUnusedMetadata,
+        StripNullabilityAttributes = StripNullabilityAttributes
     };
 }
 

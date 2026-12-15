@@ -48,12 +48,12 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-009](#obf-009--foreign-assembly-stream-corruption-typed-namespace-bug--loader-detection-false-positives) | Wave 1 | P0 | Bug | `ResourceEncryption` | Done | Foreign-assembly stream corruption, typed namespace bug & loader detection false positives |
 | [OBF-010](#obf-010--self-contained-framework-embedding-stream-leak-closed-set-unobfuscated-embed--transitive-refs) | Wave 1 | P0 | Bug | `DependencyEmbedding` | In Progress | Self-contained framework embedding, stream leak, closed-set unobfuscated embed & transitive refs |
 | [OBF-011](#obf-011--inclusions-skipping-helpers-name-collisions-xaml-over-exclusion--closed-setmetadata-gaps) | Wave 1 | P0 | Bug | `SymbolRenaming` / `ClosedSet` | In Progress | Inclusions skipping helpers, name collisions, XAML over-exclusion & closed-set/metadata gaps |
-| [OBF-012](#obf-012--missing-attribute-targets-nullable-preset-breakage--watermark-short-name-hijack) | Wave 1 | P1 | Bug | `MetadataRemoval` / `Watermark` | In Progress | Missing attribute targets, nullable preset breakage & watermark short-name hijack |
+| [OBF-012](#obf-012--missing-attribute-targets-nullable-preset-breakage--watermark-short-name-hijack) | Wave 1 | P1 | Bug | `MetadataRemoval` / `Watermark` | Done | Missing attribute targets, nullable preset breakage & watermark short-name hijack |
 | [OBF-013](#obf-013--unicode-cf-compile-errors-ilocalsymbol-visibility-bug-dead-renamenamespaces--missing-syntax-forms) | Wave 1 | P0 | Bug | `SourceSymbolRenamer` | Done | Unicode `Cf` compile errors, `ILocalSymbol` visibility bug, dead `RenameNamespaces` & missing syntax forms |
 | [OBF-014](#obf-014--expression-tree-breakage-uncached-aes-local-var-rejection-cs0162--quadratic-intensity) | Wave 1 | P1 | Bug | `SourceControlFlow` / `SourceStringEncryptor` | In Progress | Expression tree breakage, uncached AES, local-var rejection, `CS0162` & quadratic intensity |
 | [OBF-015](#obf-015--antidecompiler-ctor-check-antidump-proactive-loadcache-bug--protectedinputguard-bypass) | Wave 1 | P2 | Bug | `AntiDecompiler` / `AntiDump` / `ProtectedInputGuard` | Done | `AntiDecompiler` `.ctor` check, `AntiDump` proactive load/cache bug & `ProtectedInputGuard` bypass |
 | [OBF-016](#obf-016--integrity-bound-encryption-keys-integrity-encryption) | Wave 2 | P0 | Hardening | Cross-Pass | Done | Integrity-bound encryption keys ("Integrity Encryption") |
-| [OBF-017](#obf-017--per-entry-salted-stream-cipher-dynamic-key-reconstruction--anti-re-self-protection) | Wave 2 | P0 | Hardening | `EncryptionHelper` / `DecryptorIl` | In Progress | Per-entry salted stream cipher, dynamic key reconstruction & Anti-RE self-protection |
+| [OBF-017](#obf-017--per-entry-salted-stream-cipher-dynamic-key-reconstruction--anti-re-self-protection) | Wave 2 | P0 | Hardening | `EncryptionHelper` / `DecryptorIl` | Done | Per-entry salted stream cipher, dynamic key reconstruction & Anti-RE self-protection |
 | [OBF-018](#obf-018--multi-decryptor-key-partitioning-caller-derived-salts--vm-string-pool-encryption) | Wave 2 | P0 | Hardening | `StringEncryption` | In Progress | Multi-decryptor key partitioning, caller-derived salts & VM string pool encryption |
 | [OBF-019](#obf-019--stateless-zero-allocation-primitive-cipher--masked-call-site-indices) | Wave 2 | P1 | Hardening | `ConstantEncryption` | In Progress | Stateless zero-allocation primitive cipher & masked call-site indices |
 | [OBF-020](#obf-020--hashed-resource-names-per-resource-keys--encrypted-dependency-payloads) | Wave 2 | P1 | Hardening | `ResourceEncryption` / `DependencyEmbedding` | In Progress | Hashed resource names, per-resource keys & encrypted dependency payloads |
@@ -61,13 +61,13 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-022](#obf-022--encrypted-function-pointer-tables-ctor-newobj-factories--argument-permutation) | Wave 2 | P1 | Hardening | `ReferenceProxy` | In Progress | Encrypted function-pointer tables, `.ctor` (`newobj`) factories & argument permutation |
 | [OBF-023](#obf-023--cross-platform-anti-debug-ntdll-checks-profilerhook-detection--stealth-rasp-responses) | Wave 2 | P1 | Hardening | `AntiDebug` | In Progress | Cross-platform anti-debug, `ntdll` checks, profiler/hook detection & stealth RASP responses |
 | [OBF-024](#obf-024--expanded-pe-header-wipe-dbgcoredll-coverage--arm64-stub) | Wave 2 | P1 | Hardening | `AntiDump` | Done | Expanded PE header wipe, `dbgcore.dll` coverage & ARM64 stub |
-| [OBF-025](#obf-025--in-memory-il-integrity-hashing-multi-point-verification--authenticode-compatibility) | Wave 2 | P1 | Hardening | `AntiTamper` | In Progress | In-memory IL integrity hashing, multi-point verification & Authenticode compatibility |
+| [OBF-025](#obf-025--in-memory-il-integrity-hashing-multi-point-verification--authenticode-compatibility) | Wave 2 | P1 | Hardening | `AntiTamper` | Done | In-memory IL integrity hashing, multi-point verification & Authenticode compatibility |
 | [OBF-026](#obf-026--live-method-decompiler-breaking-il-constructs) | Wave 2 | P2 | Hardening | `AntiDecompiler` | Done | Live-method decompiler-breaking IL constructs |
 | [OBF-027](#obf-027--csprng-stream-cipher-encrypted-rva-table-memory-scrubbing--lazy-per-type-decryption) | Wave 2 | P0 | Hardening | `MethodEncryption` | In Progress | CSPRNG stream cipher, encrypted RVA table, memory scrubbing & lazy per-type decryption |
 | [OBF-028](#obf-028--rolling-keystream-encrypted-vm-pools-superoperators--obfuscated-member-resolvers) | Wave 2 | P0 | Hardening | `Virtualization` | In Progress | Rolling keystream, encrypted VM pools, superoperators & obfuscated member resolvers |
 | [OBF-029](#obf-029--native-packer-bootstrap-encryption-white-box-key-derivation--host-integrity-forwarding) | Wave 2 | P0 | Hardening | `NativePacker` / `host.c` / `PackedBootstrap` | In Progress | Bootstrap encryption, white-box key derivation, native anti-debug & host integrity forwarding |
 | [OBF-030](#obf-030--managed-launcher-payload-encryption-self-obfuscation--secure-memory-zeroing) | Wave 2 | P0 | Hardening | `ManagedLauncherPacker` | In Progress | Managed launcher payload encryption, launcher self-obfuscation & secure memory zeroing |
-| [OBF-031](#obf-031--genericparam--entrypoint-renaming-internal-virtual-renaming--metadata-granularity) | Wave 2 | P1 | Hardening | `SymbolRenaming` / `MetadataRemoval` | In Progress | `GenericParam`/entry-point/internal-virtual renaming & split metadata settings |
+| [OBF-031](#obf-031--genericparam--entrypoint-renaming-internal-virtual-renaming--metadata-granularity) | Wave 2 | P1 | Hardening | `SymbolRenaming` / `MetadataRemoval` | Done | `GenericParam`/entry-point/internal-virtual renaming & split metadata settings |
 | [OBF-032](#obf-032--mixed-boolean-arithmetic-mba--arithmetic-expression-obfuscation) | Wave 3 | P1 | New Technique | IL / AOT | Done | Mixed Boolean-Arithmetic (MBA) & arithmetic expression obfuscation |
 | [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm) | Wave 3 | P1 | New Technique | AOT / Unity / Blazor | Done | Reflection-free delegate-dispatch VM (unlocks NativeAOT, IL2CPP, Blazor WASM) |
 | [OBF-034](#obf-034--distributed-stack-allocated-inline-strings-stackalloc-char) | Wave 3 | P1 | New Technique | IL / AOT | Done | Distributed stack-allocated inline strings (`stackalloc char[]`) |
@@ -80,7 +80,7 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Open | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
 | [OBF-042](#obf-042--unmanagedstring-sbyte-rva--opt-in-pecli-metadata-stream-hardening) | Wave 3 | P2 | New Technique | Metadata | Open | `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening |
 | [OBF-043](#obf-043--steganographic--tamper-resistant-watermarking) | Wave 3 | P2 | New Technique | Metadata | Done | Steganographic / tamper-resistant watermarking |
-| [OBF-044](#obf-044--paramdef-name-stripping--reachability-based-dead-code-metadata-pruning) | Wave 3 | P2 | New Technique | IL / Metadata | Open | `ParamDef` name stripping & reachability-based dead-code metadata pruning |
+| [OBF-044](#obf-044--paramdef-name-stripping--reachability-based-dead-code-metadata-pruning) | Wave 3 | P2 | New Technique | IL / Metadata | Done | `ParamDef` name stripping & reachability-based dead-code metadata pruning |
 | [OBF-045](#obf-045--source-parity--hardening-suite) | Wave 3 | P1 | New Technique | Source | In Progress | Source parity & hardening suite (constants, metadata, anti-debug, CFG, `.csproj`/MSBuild) |
 
 ---
@@ -481,8 +481,9 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-012 — Missing attribute targets, nullable preset breakage & watermark short-name hijack
 
-- **Wave:** Wave 1 · **Priority:** P1 · **Category:** Bug · **Area:** `MetadataRemoval` / `Watermark` · **Status:** In Progress
-- **Progress (Wave 1):** Updated `MetadataRemovalObfuscator` to strip return/argument `ParamDefs` and `GenericParameters` while honoring exclusions/`[Obfuscation]`/method-only `Inclusions`, and restricted `WatermarkObfuscator` to exact `Obfy.Runtime.WatermarkAttribute` namespace+name and `.ctor(string)`. Remaining: split `NullableAttribute`/`NullableContextAttribute` stripping out of `Standard`/`Aggressive` presets into an opt-in `StripNullabilityAttributes` flag and add compiler/build metadata granularity.
+- **Wave:** Wave 1 · **Priority:** P1 · **Category:** Bug · **Area:** `MetadataRemoval` / `Watermark` · **Status:** Done
+- **Progress (Wave 1):** Updated `MetadataRemovalObfuscator` to strip return/argument `ParamDefs` and `GenericParameters` while honoring exclusions/`[Obfuscation]`/method-only `Inclusions`, and restricted `WatermarkObfuscator` to exact `Obfy.Runtime.WatermarkAttribute` namespace+name and `.ctor(string)`.
+- **Progress (Wave 4):** Completed `MetadataSettings.StripNullabilityAttributes` opt-in split (default `false` in `Standard` and `Aggressive` presets so runtime NRT metadata for `System.Text.Json`/EF Core stays intact), alongside `StripAssemblyMetadata`, `StripParameterNames`, return/generic parameter and interface attribute targets, full exclusion honoring, and strict `WatermarkAttribute` full-name matching.
 - **Where:**
   - [MetadataRemovalObfuscator.cs:50-61](../Src/Obfy.Core/Obfuscators/Assembly/MetadataRemovalObfuscator.cs#L50-L61) (ignores `Exclusions` on types/members)
   - [MetadataRemovalObfuscator.cs:120-131](../Src/Obfy.Core/Obfuscators/Assembly/MetadataRemovalObfuscator.cs#L120-L131) (`NullableAttribute` / `NullableContextAttribute` in `attributesToRemove`; missing compiler/build attributes)
@@ -667,8 +668,9 @@ Entangle Anti-RE outputs directly into cryptographic key derivation (inspired by
 
 ### OBF-017 — Per-entry salted stream cipher, dynamic key reconstruction & Anti-RE self-protection
 
-- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `EncryptionHelper` / `DecryptorIl` · **Status:** In Progress
-- **Progress (Wave 2 Phase 1):** Replaced offset-0 repeating XOR with an 8-byte CSPRNG-salted ARX stream cipher (`EncryptionHelper.EncryptSaltedXor`/`EncryptBytesSaltedXor` + `DecryptorIl.CreateSaltedXorDecryptBytes`), randomized shuffled key reconstruction in `EmitEncodedKey`, and XOR-masked RVA framing in `PackBlobs`/`EmitByteArrayArray`. Remaining: split multi-field key reconstruction, Anti-RE helper string/constant self-protection, and opt-in `EncryptIl` on non-`.cctor` Anti-RE helpers.
+- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `EncryptionHelper` / `DecryptorIl` · **Status:** Done
+- **Progress (Wave 2 Phase 1):** Replaced offset-0 repeating XOR with an 8-byte CSPRNG-salted ARX stream cipher (`EncryptionHelper.EncryptSaltedXor`/`EncryptBytesSaltedXor` + `DecryptorIl.CreateSaltedXorDecryptBytes`), randomized shuffled key reconstruction in `EmitEncodedKey`, and XOR-masked RVA framing in `PackBlobs`/`EmitByteArrayArray`.
+- **Progress (Wave 4):** Added `InlineStringEmitter` (`stackalloc char[]` + CSPRNG XOR-split character/integer emission) across `AntiDebugObfuscator`, `AntiDumpObfuscator`, and `AntiTamperObfuscator`, eliminating all plaintext `OpCodes.Ldstr` and signature magic constants from injected Anti-RE helpers across both `Default` and `NativeAot`/`UnityIl2Cpp`/`BlazorWasm` profiles.
 - **Where:**
   - [EncryptionHelper.cs:114-137](../Src/Obfy.Core/Utilities/EncryptionHelper.cs#L114-L137) (`EncryptXor` / `DecryptXor` offset-0 repeating XOR)
   - [DecryptorIl.cs:431-453](../Src/Obfy.Core/Utilities/DecryptorIl.cs#L431-L453) (`EmitEncodedKey` constant mask)
@@ -882,8 +884,9 @@ Each `<RefProxy>` method is just `ldarg.* ; ldftn TargetMethod ; calli`. Any sta
 
 ### OBF-025 — In-memory IL integrity hashing, multi-point verification & Authenticode compatibility
 
-- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `AntiTamper` · **Status:** In Progress
-- **Progress (Wave 2 Phase 1):** Implemented PE `OptionalHeader.CheckSum` and Authenticode `DataDirectory[4]` certificate table + trailer exclusion (with section-end validation and 64-bit overflow guards) in `AssemblyHashComputer` and runtime `<AntiTamper>.Verify`. Remaining: in-memory IL hashing fallback (`AllowInMemoryLoad`), eliminating single `bool _v`, and multi-point verification checks.
+- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `AntiTamper` · **Status:** Done
+- **Progress (Wave 2 Phase 1):** Implemented PE `OptionalHeader.CheckSum` and Authenticode `DataDirectory[4]` certificate table + trailer exclusion (with section-end validation and 64-bit overflow guards) in `AssemblyHashComputer` and runtime `<AntiTamper>.Verify`.
+- **Progress (Wave 4):** Added opt-in `AntiTamperSettings.VerifyInMemoryIl` (with `AntiTamperMetadata` + `AntiTamperPePostProcessor.PatchInMemoryIlHash`), computing a SHA-256 digest over up to 16 selected method IL bodies (`GetILAsByteArray()`) at runtime and closing `LoadFromStream`/single-file bypasses, prioritizing `EntryPoint`/externally visible methods (avoiding dead-code pinning with `PruneUnusedMetadata`) and falling back to unencrypted runtime helpers when `MethodEncryption` is active.
 - **Where:**
   - [AntiTamperObfuscator.cs:137-141, 879-964](../Src/Obfy.Core/Obfuscators/Assembly/AntiTamperObfuscator.cs#L879-L964)
   - [AssemblyHashComputer.cs:56-138](../Src/Obfy.Core/Utilities/AssemblyHashComputer.cs#L56-L138)
@@ -1062,9 +1065,10 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-031 — `GenericParam` & `EntryPoint` renaming, internal virtual renaming & metadata granularity
 
-- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `SymbolRenaming` / `MetadataRemoval` · **Status:** In Progress
+- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `SymbolRenaming` / `MetadataRemoval` · **Status:** Done
 - **Progress (Wave 2D):** Added `GenericParam` renaming (with existing-symbol reservation and consistent inherited nested generic parameter names), granular XAML member/event-handler preservation, and 6 extra removable attributes (`AsyncIteratorStateMachineAttribute`, `TupleElementNamesAttribute`, `DebuggerDisplayAttribute`, `DebuggerBrowsableAttribute`, `DebuggerTypeProxyAttribute`, `DebuggerVisualizerAttribute`).
-- **Progress (Wave 3A):** Added opt-in `MetadataSettings.StripAssemblyMetadata` stripping 8 identifying assembly informational/build attributes while keeping `AssemblyVersion`/`AssemblyFileVersion` and honoring `Exclusions.Attributes`. Remaining: `EntryPoint` renaming, closed-set internal virtual/interface renaming, and opt-in `StripNullabilityAttributes` settings split.
+- **Progress (Wave 3A):** Added opt-in `MetadataSettings.StripAssemblyMetadata` stripping 8 identifying assembly informational/build attributes while keeping `AssemblyVersion`/`AssemblyFileVersion` and honoring `Exclusions.Attributes`.
+- **Progress (Wave 4):** Added opt-in `SymbolRenamingSettings.RenameEntryPoint` and `SymbolRenamingSettings.RenameInternalVirtuals` (`VirtualSlotGraph` synchronizing internal virtual/interface families across single modules and closed sets, handling collapsed generic base/interface overloads, `ReuseSlot` private-ancestor skipping, explicit `MethodImpl` collisions, and `OverloadInduction`), plus `MetadataSettings.StripNullabilityAttributes`.
 - **Where:**
   - [SymbolRenamingObfuscator.cs:1739-1740, 1767-1768, 1807](../Src/Obfy.Core/Obfuscators/Assembly/SymbolRenamingObfuscator.cs#L1739-L1768)
   - [MetadataRemovalObfuscator.cs:120-131](../Src/Obfy.Core/Obfuscators/Assembly/MetadataRemovalObfuscator.cs#L120-L131)
@@ -1373,7 +1377,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-044 — `ParamDef` name stripping & reachability-based dead-code metadata pruning
 
-- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** IL / Metadata (`MetadataRemoval` / `SymbolRenaming`) · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** IL / Metadata (`MetadataRemoval` / `SymbolRenaming`) · **Status:** Done
+- **Progress (Wave 4):** Added opt-in `MetadataSettings.StripParameterNames` (clearing `ParamDef.Name` while preserving return/public/IVT/virtual/interface/constructor/excluded/XAML parameters) and opt-in `MetadataSettings.PruneUnusedMetadata` (conservative reachability pass pruning unreachable private/internal types and methods while preserving `UnmanagedExport`/`InternalCall`/vararg generic calls, and compacting definition RIDs in `AssemblyProcessor.SaveAsync` with full-name fallback in `MethodBodyPeEncryptor.ResolveWrittenMethod`).
 - **Threat Addressed:**
   - Even when `RenameParameters` is enabled, parameter entries still leave `ParamDef` rows in the metadata table (`#Strings` heap growth + reflection `GetParameters()[i].Name` visibility). Stripping `ParamDef` rows/names for non-public, non-reflection-preserved methods removes parameter names and shrinks `#Strings` completely.
   - Assemblies often carry unreferenced internal/private types, dead helper methods, and unused private fields (including leftovers after `ControlFlow` / `Virtualization` / `StringEncryption`) that bloat the PE and give analysts extra surface/strings to inspect.

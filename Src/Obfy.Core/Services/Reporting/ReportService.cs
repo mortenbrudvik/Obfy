@@ -316,7 +316,10 @@ public class ReportService : IReportService
             MetadataRemovalEnabled = settings.Metadata.RemoveDebugInfo
                 || settings.Metadata.RemoveAttributes
                 || settings.Metadata.StripDocumentation
-                || settings.Metadata.StripAssemblyMetadata,
+                || settings.Metadata.StripAssemblyMetadata
+                || settings.Metadata.StripParameterNames
+                || settings.Metadata.PruneUnusedMetadata
+                || settings.Metadata.StripNullabilityAttributes,
             PreservePublicApi = settings.SymbolRenaming.PreservePublicApi
         };
     }

@@ -104,14 +104,23 @@ public class AntiTamperObfuscator : IObfuscator
             _logger.LogInformation("Applied {Count} anti-tamper protections", stats.ProtectionsApplied);
 
             // Emitted unconditionally: at obfuscation time we cannot know whether the consumer will
-            // publish as single-file. The runtime still skips when Assembly.Location is empty
-            // (single-file) or for packed ALC/LoadFromStream loads (hashing the launcher would false-fail).
+            // publish as single-file. The runtime still skips disk hashing when Assembly.Location is
+            // empty (single-file) or for packed ALC/LoadFromStream loads (hashing the launcher would
+            // false-fail). Native win-x64 packed payloads verify the forwarded host digest instead.
+            var isNativePacked =
+                context.Settings.Packing.Enabled &&
+                context.Settings.Packing.IsNativeWin64 &&
+                FrameworkReferences.SupportsProcessPath(module);
             if (metadata.InMemoryIlMethods.Count > 0)
             {
-                const string inMemoryWarning =
-                    "Anti-tamper: the whole-file disk hash check is skipped for single-file deployments " +
-                    "(Assembly.Location is empty) and packed ALC/LoadFromStream loads, while VerifyInMemoryIl " +
-                    "verifies selected method IL bodies in memory.";
+                var inMemoryWarning = isNativePacked
+                    ? "Anti-tamper: the whole-file disk hash check is skipped for single-file deployments " +
+                      "(Assembly.Location is empty) and packed ALC/LoadFromStream loads, while native-packed " +
+                      "payloads verify the forwarded host integrity digest and VerifyInMemoryIl verifies " +
+                      "selected method IL bodies in memory."
+                    : "Anti-tamper: the whole-file disk hash check is skipped for single-file deployments " +
+                      "(Assembly.Location is empty) and packed ALC/LoadFromStream loads, while VerifyInMemoryIl " +
+                      "verifies selected method IL bodies in memory.";
                 context.Warnings.Add(inMemoryWarning);
                 _logger.LogWarning("{Warning}", inMemoryWarning);
             }
@@ -120,14 +129,22 @@ public class AntiTamperObfuscator : IObfuscator
                 const string singleFileWarning =
                     "Anti-tamper: the integrity check verifies the assembly file on disk and is skipped for " +
                     "single-file / self-contained deployments (Assembly.Location is empty) and packed ALC/" +
-                    "LoadFromStream loads. Ship a file-based, unpacked deployment for tamper protection to take effect.";
+                    "LoadFromStream loads. Ship a file-based, unpacked deployment for full PE-disk tamper protection to take effect.";
                 context.Warnings.Add(singleFileWarning);
                 _logger.LogWarning("{Warning}", singleFileWarning);
 
-                if (context.Settings.Packing.Enabled)
+                if (isNativePacked)
+                {
+                    const string nativePackingNote =
+                        "Anti-tamper: native-packed payloads verify the forwarded host integrity digest under " +
+                        "ALC/LoadFromStream (enable VerifyInMemoryIl to also verify managed IL bodies in memory).";
+                    context.Warnings.Add(nativePackingNote);
+                    _logger.LogWarning("{Warning}", nativePackingNote);
+                }
+                else if (context.Settings.Packing.Enabled)
                 {
                     const string packingWarning =
-                        "Anti-tamper is skipped at runtime for packed ALC/LoadFromStream loads. " +
+                        "Anti-tamper is skipped at runtime for portable packed ALC/LoadFromStream loads. " +
                         "The launcher will not verify the embedded payload.";
                     context.Warnings.Add(packingWarning);
                     _logger.LogWarning("{Warning}", packingWarning);
@@ -218,6 +235,16 @@ public class AntiTamperObfuscator : IObfuscator
         var resolveStrongNameRange = CreateResolveStrongNameRangeMethod(module, readUInt16, readUInt32, tryRvaToOffset);
         typeDef.Methods.Add(resolveStrongNameRange);
 
+        MethodDef? verifyPackedHostDigestMethod = null;
+        if (FrameworkReferences.SupportsProcessPath(module) &&
+            context.Settings.Packing.Enabled &&
+            context.Settings.Packing.IsNativeWin64)
+        {
+            var decodeHostDigestKey = stringEmitter.Emit("Obfy.PackedHostDigest");
+            verifyPackedHostDigestMethod = CreateVerifyPackedHostDigestMethod(module, decodeHostDigestKey);
+            typeDef.Methods.Add(verifyPackedHostDigestMethod);
+        }
+
         var verifyMethod = new MethodDefUser(
             "Verify",
             MethodSig.CreateStatic(module.CorLibTypes.Void),
@@ -284,6 +311,7 @@ public class AntiTamperObfuscator : IObfuscator
             findOffset,
             resolveStrongNameRange,
             verifyInMemoryIlMethod,
+            verifyPackedHostDigestMethod,
             decodeTamperMsg,
             hasBridge);
 
@@ -1198,6 +1226,121 @@ public class AntiTamperObfuscator : IObfuscator
         return method;
     }
 
+    private static MethodDef CreateVerifyPackedHostDigestMethod(ModuleDef module, MethodDef decodeHostDigestKey)
+    {
+        var method = new MethodDefUser(
+            "VerifyPackedHostDigest",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var appContextType = FrameworkReferences.Type(module, "System", "AppContext");
+        var stringType = FrameworkReferences.Type(module, "System", "String");
+        var getData = new MemberRefUser(
+            module,
+            "GetData",
+            MethodSig.CreateStatic(module.CorLibTypes.Object, module.CorLibTypes.String),
+            appContextType);
+        var getLength = new MemberRefUser(
+            module,
+            "get_Length",
+            MethodSig.CreateInstance(module.CorLibTypes.Int32),
+            stringType);
+        var getChars = new MemberRefUser(
+            module,
+            "get_Chars",
+            MethodSig.CreateInstance(module.CorLibTypes.Char, module.CorLibTypes.Int32),
+            stringType);
+
+        var digestLocal = new Local(module.CorLibTypes.String);
+        var iLocal = new Local(module.CorLibTypes.Int32);
+        var chLocal = new Local(module.CorLibTypes.Int32);
+        var hasNonZeroLocal = new Local(module.CorLibTypes.Boolean);
+        body.Variables.Add(digestLocal);
+        body.Variables.Add(iLocal);
+        body.Variables.Add(chLocal);
+        body.Variables.Add(hasNonZeroLocal);
+
+        var retFalse = Instruction.Create(OpCodes.Ldc_I4_0);
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var loopBody = Instruction.Create(OpCodes.Ldloc, digestLocal);
+        var markNonZero = Instruction.Create(OpCodes.Ldc_I4_1);
+        var nextChar = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var checkUpperHex = Instruction.Create(OpCodes.Ldloc, chLocal);
+        var checkLowerHex = Instruction.Create(OpCodes.Ldloc, chLocal);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, decodeHostDigestKey));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getData));
+        body.Instructions.Add(Instruction.Create(OpCodes.Isinst, stringType));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, digestLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, digestLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retFalse));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, digestLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getLength));
+        body.Instructions.Add(Instruction.CreateLdcI4(64));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retFalse));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, hasNonZeroLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getChars));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, chLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('0'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFalse));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('9'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, checkUpperHex));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('0'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, nextChar));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, markNonZero));
+
+        body.Instructions.Add(checkUpperHex);
+        body.Instructions.Add(Instruction.CreateLdcI4('A'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFalse));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('F'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ble, markNonZero));
+
+        body.Instructions.Add(checkLowerHex);
+        body.Instructions.Add(Instruction.CreateLdcI4('a'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, retFalse));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, chLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4('f'));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, retFalse));
+
+        body.Instructions.Add(markNonZero);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, hasNonZeroLocal));
+
+        body.Instructions.Add(nextChar);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.CreateLdcI4(64));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, hasNonZeroLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(retFalse);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
     private static void PopulateVerifyMethod(
         ModuleDef module,
         MethodDef method,
@@ -1207,6 +1350,7 @@ public class AntiTamperObfuscator : IObfuscator
         MethodDef findOffset,
         MethodDef resolveStrongNameRange,
         MethodDef? verifyInMemoryIlMethod,
+        MethodDef? verifyPackedHostDigestMethod,
         MethodDef decodeTamperMsg,
         bool hasBridge)
     {
@@ -1355,6 +1499,11 @@ public class AntiTamperObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, havePath));
             body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerifiedFromMemory));
             body.Instructions.Add(skipPop);
+            if (verifyPackedHostDigestMethod is not null)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Call, verifyPackedHostDigestMethod));
+                body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, exitLabel));
+            }
             body.Instructions.Add(Instruction.Create(OpCodes.Br, markVerifiedFromMemory));
         }
         else

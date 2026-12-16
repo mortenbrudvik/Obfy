@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Reflection.PortableExecutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,6 +11,7 @@ using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.Extensions.Logging.Abstractions;
 using Obfy.Core.Models;
+using Obfy.Core.Obfuscators;
 using Obfy.Core.Obfuscators.Assembly;
 using Obfy.Core.Pipeline;
 
@@ -37,19 +40,31 @@ public static class ManagedLauncherPacker
 
         var maskedA = new byte[KeySize];
         var maskedB = new byte[KeySize];
-        for (var i = 0; i < KeySize; i++)
+        string aAssignments;
+        string bAssignments;
+        try
         {
-            maskedA[i] = (byte)(shareA[i] ^ maskA ^ (byte)(i * 13));
-            maskedB[i] = (byte)(shareB[i] ^ maskB ^ (byte)(i * 29));
-        }
+            for (var i = 0; i < KeySize; i++)
+            {
+                maskedA[i] = (byte)(shareA[i] ^ maskA ^ (byte)(i * 13));
+                maskedB[i] = (byte)(shareB[i] ^ maskB ^ (byte)(i * 29));
+            }
 
-        var aLiterals = FormatByteLiterals(maskedA);
-        var bLiterals = FormatByteLiterals(maskedB);
+            aAssignments = FormatPinnedAssignments("maskedA", maskedA);
+            bAssignments = FormatPinnedAssignments("maskedB", maskedB);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(maskedA);
+            CryptographicOperations.ZeroMemory(maskedB);
+        }
 
         return $$"""
         #nullable enable
         using System;
+        using System.Buffers.Binary;
         using System.IO;
+        using System.IO.Compression;
         using System.Reflection;
         using System.Runtime.ExceptionServices;
         using System.Runtime.InteropServices;
@@ -68,6 +83,7 @@ public static class ManagedLauncherPacker
                 {
                     Assembly assembly;
                     byte[]? raw = null;
+                    byte[]? decrypted = null;
                     byte[]? plain = null;
                     byte[]? shareA = null;
                     byte[]? shareB = null;
@@ -85,17 +101,28 @@ public static class ManagedLauncherPacker
 
                         if (stream.CanSeek)
                         {
-                            raw = new byte[checked((int)stream.Length)];
+                            raw = GC.AllocateArray<byte>(checked((int)stream.Length), pinned: true);
                             stream.ReadExactly(raw);
                         }
                         else
                         {
                             using var buffer = new MemoryStream();
                             stream.CopyTo(buffer);
-                            raw = buffer.ToArray();
+                            var unpinnedLen = checked((int)buffer.Length);
+                            raw = GC.AllocateArray<byte>(unpinnedLen, pinned: true);
+                            if (buffer.TryGetBuffer(out var seg))
+                            {
+                                seg.AsSpan().CopyTo(raw);
+                                CryptographicOperations.ZeroMemory(seg.AsSpan());
+                            }
+                            else
+                            {
+                                buffer.Position = 0;
+                                buffer.ReadExactly(raw);
+                            }
                         }
 
-                        if (raw.Length < {{NonceSize + TagSize}})
+                        if (raw.Length < {{NonceSize + TagSize + 5}})
                         {
                             Console.Error.WriteLine("Packed host: embedded payload is invalid.");
                             return 1;
@@ -105,11 +132,13 @@ public static class ManagedLauncherPacker
                         var tag = raw.AsSpan({{NonceSize}}, {{TagSize}});
                         var cipher = raw.AsSpan({{NonceSize + TagSize}});
 
-                        maskedA = new byte[] { {{aLiterals}} };
-                        maskedB = new byte[] { {{bLiterals}} };
-                        shareA = new byte[{{KeySize}}];
-                        shareB = new byte[{{KeySize}}];
-                        key = new byte[{{KeySize}}];
+                        maskedA = GC.AllocateArray<byte>({{KeySize}}, pinned: true);
+                        maskedB = GC.AllocateArray<byte>({{KeySize}}, pinned: true);
+                {{aAssignments}}
+                {{bAssignments}}
+                        shareA = GC.AllocateArray<byte>({{KeySize}}, pinned: true);
+                        shareB = GC.AllocateArray<byte>({{KeySize}}, pinned: true);
+                        key = GC.AllocateArray<byte>({{KeySize}}, pinned: true);
                         for (var i = 0; i < {{KeySize}}; i++)
                         {
                             shareA[i] = (byte)(maskedA[i] ^ {{maskA}} ^ (byte)(i * 13));
@@ -117,10 +146,29 @@ public static class ManagedLauncherPacker
                             key[i] = (byte)(shareA[i] ^ shareB[i] ^ nonce[i % {{NonceSize}}] ^ (byte)(i * 37 + 0x5D));
                         }
 
-                        plain = GC.AllocateArray<byte>(cipher.Length, pinned: true);
+                        decrypted = GC.AllocateArray<byte>(cipher.Length, pinned: true);
                         using (var aes = new AesGcm(key, {{TagSize}}))
                         {
-                            aes.Decrypt(nonce, cipher, tag, plain, nonce);
+                            aes.Decrypt(nonce, cipher, tag, decrypted, nonce);
+                        }
+
+                        var uncompressedLen = BinaryPrimitives.ReadInt32LittleEndian(decrypted.AsSpan(0, 4));
+                        if (uncompressedLen <= 0 || uncompressedLen > 512 * 1024 * 1024)
+                        {
+                            Console.Error.WriteLine("Packed host: embedded payload is invalid.");
+                            return 1;
+                        }
+
+                        plain = GC.AllocateArray<byte>(uncompressedLen, pinned: true);
+                        using (var compressedStream = new MemoryStream(decrypted, 4, decrypted.Length - 4, writable: false))
+                        using (var deflate = new DeflateStream(compressedStream, CompressionMode.Decompress))
+                        {
+                            deflate.ReadExactly(plain);
+                            if (deflate.ReadByte() != -1)
+                            {
+                                Console.Error.WriteLine("Packed host: embedded payload is invalid.");
+                                return 1;
+                            }
                         }
 
                         // LoadFromStream has no mapped image, so the in-assembly decryptor leaves
@@ -159,6 +207,8 @@ public static class ManagedLauncherPacker
                             CryptographicOperations.ZeroMemory(maskedB);
                         if (raw != null)
                             CryptographicOperations.ZeroMemory(raw);
+                        if (decrypted != null)
+                            CryptographicOperations.ZeroMemory(decrypted);
                         if (plain != null)
                             CryptographicOperations.ZeroMemory(plain);
                     }
@@ -355,14 +405,15 @@ public static class ManagedLauncherPacker
         """;
     }
 
-    private static string FormatByteLiterals(byte[] bytes)
+    private static string FormatPinnedAssignments(string variableName, byte[] bytes)
     {
-        var sb = new StringBuilder(bytes.Length * 6);
+        var sb = new StringBuilder(bytes.Length * 24);
         for (var i = 0; i < bytes.Length; i++)
         {
             if (i > 0)
-                sb.Append(", ");
-            sb.Append("0x").Append(bytes[i].ToString("X2"));
+                sb.AppendLine();
+            sb.Append("                ").Append(variableName).Append('[').Append(i).Append("] = 0x")
+                .Append(bytes[i].ToString("X2")).Append(';');
         }
 
         return sb.ToString();
@@ -446,6 +497,7 @@ public static class ManagedLauncherPacker
         var shareA = RandomNumberGenerator.GetBytes(KeySize);
         var shareB = new byte[KeySize];
         var resourceName = Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
+        byte[]? plaintextPayload = null;
         byte[] encryptedPayload;
         string hostSource;
         try
@@ -453,13 +505,26 @@ public static class ManagedLauncherPacker
             for (var i = 0; i < KeySize; i++)
                 shareB[i] = (byte)(key[i] ^ shareA[i] ^ nonce[i % NonceSize] ^ (byte)(i * 37 + 0x5D));
 
-            encryptedPayload = new byte[NonceSize + TagSize + payloadBytes.Length];
+            using (var compressedStream = new MemoryStream())
+            {
+                Span<byte> lenPrefix = stackalloc byte[4];
+                BinaryPrimitives.WriteInt32LittleEndian(lenPrefix, payloadBytes.Length);
+                compressedStream.Write(lenPrefix);
+                using (var deflate = new DeflateStream(compressedStream, CompressionLevel.Optimal, leaveOpen: true))
+                {
+                    deflate.Write(payloadBytes, 0, payloadBytes.Length);
+                }
+
+                plaintextPayload = compressedStream.ToArray();
+            }
+
+            encryptedPayload = new byte[NonceSize + TagSize + plaintextPayload.Length];
             nonce.CopyTo(encryptedPayload.AsSpan(0, NonceSize));
             using (var aes = new AesGcm(key, TagSize))
             {
                 aes.Encrypt(
                     nonce,
-                    payloadBytes,
+                    plaintextPayload,
                     encryptedPayload.AsSpan(NonceSize + TagSize),
                     encryptedPayload.AsSpan(NonceSize, TagSize),
                     nonce);
@@ -472,6 +537,9 @@ public static class ManagedLauncherPacker
             CryptographicOperations.ZeroMemory(key);
             CryptographicOperations.ZeroMemory(shareA);
             CryptographicOperations.ZeroMemory(shareB);
+            CryptographicOperations.ZeroMemory(payloadBytes);
+            if (plaintextPayload is not null)
+                CryptographicOperations.ZeroMemory(plaintextPayload);
         }
 
         var compilation = CSharpCompilation.Create(
@@ -498,14 +566,12 @@ public static class ManagedLauncherPacker
             RetargetLauncherFrameworkRefs(launcherModule, targetMajor);
             ObfuscateLauncher(launcherModule);
 
-            if (signingKey is null)
+            var writerOptions = new ModuleWriterOptions(launcherModule)
             {
-                launcherModule.Write(launcherPath);
-            }
-            else
-            {
-                launcherModule.Write(launcherPath, new ModuleWriterOptions(launcherModule) { StrongNameKey = signingKey });
-            }
+                WritePdb = false,
+                StrongNameKey = signingKey
+            };
+            launcherModule.Write(launcherPath, writerOptions);
 
             File.WriteAllText(
                 runtimeConfigPath,
@@ -540,11 +606,21 @@ public static class ManagedLauncherPacker
     private static bool IsMicrosoftFrameworkToken(PublicKeyBase? publicKeyOrToken)
     {
         var token = publicKeyOrToken?.Token?.ToString();
-        return token is "b03f5f7f11d50a3a" or "7cec85d7bea7798e" or "cc7b13ffcd2ddd51";
+        return token is "b03f5f7f11d50a3a" or "7cec85d7bea7798e" or "cc7b13ffcd2ddd51" or "b77a5c561934e089";
     }
 
     private static void ObfuscateLauncher(ModuleDefMD launcherModule)
     {
+        // MethodImageDecryptor.cs shares `namespace Obfy.Runtime` with PackedBootstrap,
+        // but inside the generated launcher it is launcher code rather than an obfuscator-injected
+        // runtime helper. Move it out of `Obfy.Runtime` so StringEncryption, ConstantEncryption,
+        // ControlFlow, and MetadataRemoval harden it instead of skipping it.
+        foreach (var type in launcherModule.Types)
+        {
+            if (string.Equals(type.Namespace?.String, "Obfy.Runtime", StringComparison.Ordinal))
+                type.Namespace = new UTF8String("Obfy.Launcher");
+        }
+
         var settings = new ObfySettings
         {
             Level = ObfuscationLevel.Custom,
@@ -555,6 +631,11 @@ public static class ManagedLauncherPacker
                 EncryptConstantStrings = true,
                 EncryptResourceStrings = false,
                 MinStringLength = 3
+            },
+            ConstantEncryption =
+            {
+                Enabled = true,
+                Algorithm = EncryptionAlgorithm.Xor
             },
             ControlFlow =
             {
@@ -567,32 +648,31 @@ public static class ManagedLauncherPacker
                 Enabled = true,
                 Mode = NamingMode.Hash,
                 PreservePublicApi = false
+            },
+            Metadata =
+            {
+                RemoveDebugInfo = true,
+                RemoveAttributes = true,
+                StripDocumentation = true
             }
         };
 
         var context = PipelineContext.ForAssembly(launcherModule, settings);
-        var strResult = new StringEncryptionObfuscator(NullLogger<StringEncryptionObfuscator>.Instance)
-            .ObfuscateAsync(context)
-            .GetAwaiter()
-            .GetResult();
-        if (!strResult.Success)
-            throw new InvalidOperationException($"Failed to obfuscate packed launcher (string encryption): {strResult.ErrorMessage}");
+        (string Stage, IObfuscator Obfuscator)[] passes =
+        [
+            ("string encryption", new StringEncryptionObfuscator(NullLogger<StringEncryptionObfuscator>.Instance)),
+            ("constant encryption", new ConstantEncryptionObfuscator(NullLogger<ConstantEncryptionObfuscator>.Instance)),
+            ("control flow", new ControlFlowObfuscator(NullLogger<ControlFlowObfuscator>.Instance)),
+            ("symbol renaming", new SymbolRenamingObfuscator(new NameGenerator(), NullLogger<SymbolRenamingObfuscator>.Instance)),
+            ("metadata removal", new MetadataRemovalObfuscator(NullLogger<MetadataRemovalObfuscator>.Instance))
+        ];
 
-        var cfgResult = new ControlFlowObfuscator(NullLogger<ControlFlowObfuscator>.Instance)
-            .ObfuscateAsync(context)
-            .GetAwaiter()
-            .GetResult();
-        if (!cfgResult.Success)
-            throw new InvalidOperationException($"Failed to obfuscate packed launcher (control flow): {cfgResult.ErrorMessage}");
-
-        var renameResult = new SymbolRenamingObfuscator(
-                new NameGenerator(),
-                NullLogger<SymbolRenamingObfuscator>.Instance)
-            .ObfuscateAsync(context)
-            .GetAwaiter()
-            .GetResult();
-        if (!renameResult.Success)
-            throw new InvalidOperationException($"Failed to obfuscate packed launcher (symbol renaming): {renameResult.ErrorMessage}");
+        foreach (var (stage, obfuscator) in passes)
+        {
+            var result = obfuscator.ObfuscateAsync(context).GetAwaiter().GetResult();
+            if (!result.Success)
+                throw new InvalidOperationException($"Failed to obfuscate packed launcher ({stage}): {result.ErrorMessage}");
+        }
     }
 
     private static void EmitLauncher(CSharpCompilation compilation, ResourceDescription resource, Stream output)

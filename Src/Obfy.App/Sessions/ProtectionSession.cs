@@ -144,6 +144,13 @@ public sealed class ProtectionSession
             else if (working.Protection.ProxyExternalCalls)
                 working.Protection.ReferenceProxy = true;
 
+            // The lazy method-encryption rule: lazy mode needs method encryption on, and turning it off clears lazy mode.
+            // A patch that touches methodEncryption.enabled decides; otherwise lazyMethodEncryption pulls it on.
+            if (patch.ContainsKey("methodEncryption.enabled") && !working.Protection.MethodEncryption)
+                working.Protection.LazyMethodEncryption = false;
+            else if (working.Protection.LazyMethodEncryption)
+                working.Protection.MethodEncryption = true;
+
             // Judge by the result, so a patch that nets out to nothing changes nothing.
             var differing = SettingFields.All.Where(f => !f.SameValue(_settings, working)).ToList();
             changed = differing.Count > 0;

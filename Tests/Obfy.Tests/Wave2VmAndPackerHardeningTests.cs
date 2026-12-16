@@ -452,7 +452,7 @@ public class Wave2VmAndPackerHardeningTests
             {
                 launcherModule.EntryPoint.ShouldNotBeNull();
 
-                // 1. Embedded payload resource uses a randomized name (never "packed.dll") and is AES-256-GCM encrypted (not plaintext PE "MZ").
+                // 1. Embedded payload resource uses a randomized name (never "packed.dll") and is Deflate-compressed + AES-256-GCM encrypted (not plaintext PE "MZ").
                 var embeddedResources = launcherModule.Resources.OfType<EmbeddedResource>().ToList();
                 embeddedResources.Count.ShouldBe(1);
                 var resource = embeddedResources[0];
@@ -460,7 +460,8 @@ public class Wave2VmAndPackerHardeningTests
                 resource.Name.String.Length.ShouldBeGreaterThanOrEqualTo(8);
                 var resBytes = resource.CreateReader().ToArray();
                 var payloadDiskBytes = File.ReadAllBytes(output);
-                resBytes.Length.ShouldBe(12 + 16 + payloadDiskBytes.Length);
+                resBytes.Length.ShouldBeGreaterThan(12 + 16 + 4);
+                resBytes.Length.ShouldBeLessThan(12 + 16 + payloadDiskBytes.Length);
                 (resBytes[0] == (byte)'M' && resBytes[1] == (byte)'Z').ShouldBeFalse(
                     "encrypted resource must not start with MZ PE header");
                 resBytes.AsSpan(28).ToArray().ShouldNotBe(payloadDiskBytes);

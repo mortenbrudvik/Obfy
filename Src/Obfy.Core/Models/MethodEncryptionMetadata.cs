@@ -38,6 +38,11 @@ public readonly struct EncryptedMethodBody
 }
 
 /// <summary>
+/// Contiguous range of encrypted entries belonging to one declaring type in lazy mode.
+/// </summary>
+public readonly record struct MethodEncryptionGroup(int StartIndex, int Count, int GroupId);
+
+/// <summary>
 /// Method-body encryption state: methods to encrypt in the PE after RVAs are assigned,
 /// plus the magic blob (v2 stream cipher or legacy v1) the runtime decryptor reads.
 /// </summary>
@@ -84,14 +89,24 @@ public sealed class MethodEncryptionMetadata
 
     public IReadOnlyList<EncryptedMethodBody> Entries { get; }
 
+    public IReadOnlyList<MethodEncryptionGroup> Groups { get; }
+
     internal byte[]? MasterKey { get; }
 
     public MethodEncryptionMetadata(IReadOnlyList<EncryptedMethodBody> entries)
-        : this(entries, masterKey: null)
+        : this(entries, masterKey: null, groups: null)
     {
     }
 
     public MethodEncryptionMetadata(IReadOnlyList<EncryptedMethodBody> entries, byte[]? masterKey)
+        : this(entries, masterKey, groups: null)
+    {
+    }
+
+    public MethodEncryptionMetadata(
+        IReadOnlyList<EncryptedMethodBody> entries,
+        byte[]? masterKey,
+        IReadOnlyList<MethodEncryptionGroup>? groups)
     {
         ArgumentNullException.ThrowIfNull(entries);
         if (entries.Count == 0)
@@ -111,6 +126,7 @@ public sealed class MethodEncryptionMetadata
         }
 
         Entries = entries.ToArray();
+        Groups = groups is { Count: > 0 } ? groups.ToArray() : Array.Empty<MethodEncryptionGroup>();
     }
 
     public void ClearMasterKey()

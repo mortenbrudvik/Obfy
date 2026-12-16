@@ -55,6 +55,12 @@ public static class RuntimeProfileGating
                 "protection.proxyExternalCalls is ignored unless protection.referenceProxy is true.");
         }
 
+        if (settings.Protection.LazyMethodEncryption && !settings.Protection.MethodEncryption)
+        {
+            warnings.Add(
+                "protection.lazyMethodEncryption is ignored unless protection.methodEncryption is true.");
+        }
+
         var label = Describe(settings.RuntimeProfile);
 
         if (!AllowsPeMutation(settings.RuntimeProfile))

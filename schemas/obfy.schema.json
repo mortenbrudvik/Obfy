@@ -121,6 +121,11 @@
           "description": "Proxy selected out-of-module calls (BCL and third-party). Ignored unless referenceProxy is true. Skips compiler and interop types (including nested types), pointers, by-refs, generics, varargs and constructors. A known value-type instance call is proxied by reference; an unknown receiver or callvirt on a value type stays direct."
         },
         "methodEncryption": { "type": "boolean", "default": false },
+        "lazyMethodEncryption": {
+          "type": "boolean",
+          "default": false,
+          "description": "When methodEncryption is true, decrypt each type's encrypted method bodies lazily in its static constructor (.cctor) instead of decrypting all methods at module load."
+        },
         "antiTamper": {
           "type": "object",
           "description": "Verify assembly integrity at runtime against a SHA-256 hash of the PE on disk. Gated off NativeAot / UnityIl2Cpp / BlazorWasm.",

@@ -1224,6 +1224,20 @@ public class ProtectionSessionTests
     }
 
     [Fact]
+    public void LazyMethodEncryption_TurnsMethodEncryptionOn_AndTurningMethodEncryptionOffClearsIt()
+    {
+        var session = new ProtectionSession();
+
+        session.UpdateSetting("methodEncryption.lazyMethodEncryption", true);
+        Settings(session).Protection.MethodEncryption.ShouldBeTrue();
+        Settings(session).Protection.LazyMethodEncryption.ShouldBeTrue();
+
+        session.UpdateSetting("methodEncryption.enabled", false);
+        Settings(session).Protection.MethodEncryption.ShouldBeFalse();
+        Settings(session).Protection.LazyMethodEncryption.ShouldBeFalse();
+    }
+
+    [Fact]
     public void Snapshot_ProfileGatesIlProtections_ButKeepsStoredValues()
     {
         var session = new ProtectionSession();

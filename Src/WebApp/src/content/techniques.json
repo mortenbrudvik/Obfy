@@ -246,7 +246,12 @@
       },
       "windowsOnly": true,
       "guideTopic": "techniques",
-      "options": []
+      "options": [
+        {
+          "key": "lazyMethodEncryption", "type": "check", "label": "Lazy per-type decryption",
+          "help": "Decrypts each type's encrypted method bodies on first use in that type's static constructor (.cctor) instead of decrypting all methods at start-up."
+        }
+      ]
     },
 
     "virtualization": {

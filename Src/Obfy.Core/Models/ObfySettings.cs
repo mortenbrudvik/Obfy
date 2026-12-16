@@ -259,6 +259,7 @@ public class ObfySettings
         Protection.ReferenceProxy = referenceProxy;
         Protection.ProxyExternalCalls = false;
         Protection.MethodEncryption = methodEncryption;
+        Protection.LazyMethodEncryption = false;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
@@ -685,6 +686,13 @@ public class ProtectionSettings
     /// </summary>
     public bool MethodEncryption { get; set; } = false;
 
+    /// <summary>
+    /// When <see cref="MethodEncryption"/> is enabled, decrypt each type's encrypted method bodies
+    /// lazily on first use in that type's static constructor (<c>.cctor</c>) instead of decrypting
+    /// all methods at module load.
+    /// </summary>
+    public bool LazyMethodEncryption { get; set; } = false;
+
     public ProtectionSettings Clone() => new()
     {
         AntiDebug = AntiDebug,
@@ -693,7 +701,8 @@ public class ProtectionSettings
         AntiDump = AntiDump,
         ReferenceProxy = ReferenceProxy,
         ProxyExternalCalls = ProxyExternalCalls,
-        MethodEncryption = MethodEncryption
+        MethodEncryption = MethodEncryption,
+        LazyMethodEncryption = LazyMethodEncryption
     };
 }
 

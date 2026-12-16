@@ -14,6 +14,7 @@
 #include <nethost.h>
 #include <coreclr_delegates.h>
 #include <hostfxr.h>
+#include "host.generated.h"
 
 #ifndef NT_SUCCESS
 #define NT_SUCCESS(Status) (((NTSTATUS)(Status)) >= 0)
@@ -30,6 +31,7 @@
 #define OBFY_KEY_SIZE 32u
 #define OBFY_HASH_SIZE 32u
 #define OBFY_TAG_SIZE 16u
+#define OBFY_BOOTSTRAP_HEADER_SIZE (OBFY_NONCE_SIZE + OBFY_TAG_SIZE)
 #define OBFY_AAD_SIZE 132u
 #define OBFY_PATH_CCH 32768
 #define OBFY_HASH_CHUNK_SIZE 16384u
@@ -57,7 +59,11 @@ static_assert(offsetof(ObfyOverlayHeader, tag) == OBFY_AAD_SIZE, "AAD must cover
 /* ASCII "OBPYOVL1" as little-endian uint64. Must appear once in the image. */
 volatile uint64_t ObfyOverlayOffset = 0x314C564F5950424FULL;
 
-typedef int32_t (__stdcall *obfy_packed_run_fn)(uint8_t *payload, int32_t length);
+typedef int (CORECLR_DELEGATE_CALLTYPE *obfy_run_fn)(
+    void *payload,
+    int payload_len,
+    void *host_digest,
+    int host_digest_len);
 typedef NTSTATUS (NTAPI *obfy_nt_query_info_process_fn)(
     HANDLE ProcessHandle,
     ULONG ProcessInformationClass,
@@ -653,7 +659,8 @@ static int load_and_run(
     uint8_t *plain,
     int32_t plain_len,
     const uint8_t expected_cfg_sha256[OBFY_HASH_SIZE],
-    uint32_t flags)
+    uint32_t flags,
+    uint8_t host_digest[OBFY_HASH_SIZE])
 {
     char_t *hostfxr_path = NULL;
     size_t path_size = OBFY_PATH_CCH;
@@ -679,7 +686,17 @@ static int load_and_run(
     HGLOBAL glob;
     DWORD res_size;
     const void *res_ptr;
-    obfy_packed_run_fn run = NULL;
+    const uint8_t *bs_blob = NULL;
+    const uint8_t *bs_nonce = NULL;
+    const uint8_t *bs_tag = NULL;
+    const uint8_t *bs_cipher = NULL;
+    uint32_t bs_cipher_len = 0u;
+    uint8_t bs_key[OBFY_KEY_SIZE];
+    uint8_t *bs_plain = NULL;
+    uint32_t bs_plain_len = 0u;
+    int bs_decrypted = 0;
+    int load_rc = 0;
+    obfy_run_fn run = NULL;
     int32_t rc;
     int32_t result;
     int exit_code = 1;
@@ -829,13 +846,49 @@ static int load_and_run(
     glob = LoadResource(self, res);
     res_size = SizeofResource(self, res);
     res_ptr = LockResource(glob);
-    if (!glob || !res_ptr || res_size == 0)
+    if (!glob || !res_ptr || res_size <= OBFY_BOOTSTRAP_HEADER_SIZE || res_size > (DWORD)INT32_MAX)
     {
         host_failed("Packed host failed: bootstrap missing.");
         goto cleanup;
     }
 
-    if (load_bytes(res_ptr, (size_t)res_size, NULL, 0, NULL, NULL) != 0)
+    bs_blob = (const uint8_t *)res_ptr;
+    bs_nonce = bs_blob;
+    bs_tag = bs_blob + OBFY_NONCE_SIZE;
+    bs_cipher = bs_blob + OBFY_BOOTSTRAP_HEADER_SIZE;
+    bs_cipher_len = (uint32_t)res_size - OBFY_BOOTSTRAP_HEADER_SIZE;
+
+    for (k = 0; k < OBFY_KEY_SIZE; k++)
+    {
+        bs_key[k] = (uint8_t)(OBFY_BS_SHARE_A[k] ^
+                              OBFY_BS_SHARE_B[k] ^
+                              bs_nonce[k % OBFY_NONCE_SIZE] ^
+                              (uint8_t)((k * 53u + 0xA7u) & 0xFFu));
+    }
+
+    bs_decrypted = decrypt_aes256_gcm(
+        bs_key,
+        bs_nonce,
+        bs_nonce,
+        OBFY_NONCE_SIZE,
+        bs_tag,
+        bs_cipher,
+        bs_cipher_len,
+        &bs_plain,
+        &bs_plain_len);
+    SecureZeroMemory(bs_key, sizeof(bs_key));
+    if (!bs_decrypted || bs_plain == NULL || bs_plain_len == 0u)
+    {
+        host_failed("Packed host failed: bootstrap missing.");
+        goto cleanup;
+    }
+
+    load_rc = load_bytes(bs_plain, (size_t)bs_plain_len, NULL, 0, NULL, NULL);
+    SecureZeroMemory(bs_plain, (size_t)bs_plain_len);
+    HeapFree(GetProcessHeap(), 0, bs_plain);
+    bs_plain = NULL;
+    bs_plain_len = 0u;
+    if (load_rc != 0)
     {
         host_failed("Packed host failed: bootstrap missing.");
         goto cleanup;
@@ -858,11 +911,18 @@ static int load_and_run(
         goto cleanup;
     }
 
-    result = run(plain, plain_len);
+    result = (int32_t)run(plain, plain_len, host_digest, (int)OBFY_HASH_SIZE);
     SecureZeroMemory(plain, (size_t)plain_len);
     exit_code = (int)result;
 
 cleanup:
+    if (bs_plain != NULL)
+    {
+        SecureZeroMemory(bs_plain, (size_t)bs_plain_len);
+        HeapFree(GetProcessHeap(), 0, bs_plain);
+        bs_plain = NULL;
+        bs_plain_len = 0u;
+    }
     if (cfg_lock_handle != INVALID_HANDLE_VALUE)
     {
         CloseHandle(cfg_lock_handle);
@@ -1025,7 +1085,6 @@ int wmain(int argc, wchar_t **argv)
                            nonce[i % OBFY_NONCE_SIZE] ^
                            binding_hash[i]);
     }
-    SecureZeroMemory(binding_hash, sizeof(binding_hash));
     SecureZeroMemory(&hdr, sizeof(hdr));
 
     decrypted = decrypt_aes256_gcm(key, nonce, aad, OBFY_AAD_SIZE, tag, cipher, payload_len, &plain, &plain_len);
@@ -1047,11 +1106,13 @@ int wmain(int argc, wchar_t **argv)
             SecureZeroMemory(plain, plain_len);
             HeapFree(GetProcessHeap(), 0, plain);
         }
+        SecureZeroMemory(binding_hash, sizeof(binding_hash));
         SecureZeroMemory(expected_cfg_sha256, sizeof(expected_cfg_sha256));
         return invalid_payload();
     }
 
-    rc = load_and_run(plain, (int32_t)plain_len, expected_cfg_sha256, saved_flags);
+    rc = load_and_run(plain, (int32_t)plain_len, expected_cfg_sha256, saved_flags, binding_hash);
+    SecureZeroMemory(binding_hash, sizeof(binding_hash));
     SecureZeroMemory(expected_cfg_sha256, sizeof(expected_cfg_sha256));
     SecureZeroMemory(plain, plain_len);
     HeapFree(GetProcessHeap(), 0, plain);

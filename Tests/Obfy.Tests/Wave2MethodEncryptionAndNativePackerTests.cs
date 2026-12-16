@@ -731,20 +731,10 @@ public class Wave2MethodEncryptionAndNativePackerTests : IDisposable
         NativePacker.Pack(outputPath, new ObfySettings { Packing = { Enabled = true } }, inputPath);
 
         var packed = File.ReadAllBytes(outputPath);
-        int rsrcPtr;
-        int rsrcSize;
-        using (var pe = new PEReader(new MemoryStream(packed, writable: false)))
-        {
-            var rsrc = pe.PEHeaders.SectionHeaders.Single(s => s.Name == ".rsrc");
-            rsrcPtr = rsrc.PointerToRawData;
-            rsrcSize = rsrc.SizeOfRawData;
-        }
-
-        // Locate the embedded Obfy.PackedBootstrap.dll DOS stub inside .rsrc and tamper 1 byte of it.
-        var dosStubText = Encoding.ASCII.GetBytes("This program cannot be run in DOS mode");
-        var rel = packed.AsSpan(rsrcPtr, rsrcSize).IndexOf(dosStubText);
-        rel.ShouldBeGreaterThanOrEqualTo(0);
-        packed[rsrcPtr + rel] ^= 0x01;
+        // Locate the embedded BOOTSTRAP RCDATA resource inside .rsrc and tamper 1 byte of it.
+        TryLocateBootstrapRcDataResource(packed, out var bootstrapOffset, out var bootstrapSize).ShouldBeTrue();
+        bootstrapSize.ShouldBeGreaterThan(28);
+        packed[bootstrapOffset + 28] ^= 0x01;
         File.WriteAllBytes(outputPath, packed);
 
         var (exit, stdout, stderr) = RunNative(outputPath);
@@ -899,6 +889,87 @@ public class Wave2MethodEncryptionAndNativePackerTests : IDisposable
             }
             """;
         File.WriteAllText(Path.ChangeExtension(exePath, ".runtimeconfig.json"), json);
+    }
+
+    private static bool TryLocateBootstrapRcDataResource(byte[] peBytes, out int dataFileOffset, out int dataSize)
+    {
+        dataFileOffset = 0;
+        dataSize = 0;
+        using var pe = new PEReader(new MemoryStream(peBytes, writable: false));
+        var rsrcDir = pe.PEHeaders.PEHeader?.ResourceTableDirectory ?? default;
+        if (rsrcDir.RelativeVirtualAddress <= 0 || rsrcDir.Size <= 0)
+            return false;
+
+        var rsrcBase = RvaToFileOffset(pe.PEHeaders.SectionHeaders, rsrcDir.RelativeVirtualAddress);
+        if (rsrcBase < 0 || rsrcBase + 16 > peBytes.Length)
+            return false;
+
+        var rootNamed = BinaryPrimitives.ReadUInt16LittleEndian(peBytes.AsSpan(rsrcBase + 12));
+        var rootIds = BinaryPrimitives.ReadUInt16LittleEndian(peBytes.AsSpan(rsrcBase + 14));
+        for (var i = 0; i < rootNamed + rootIds; i++)
+        {
+            var entry = rsrcBase + 16 + i * 8;
+            if (entry + 8 > peBytes.Length)
+                return false;
+            var typeId = BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(entry));
+            var typeOff = BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(entry + 4));
+            if (typeId != 10u || (typeOff & 0x80000000u) == 0u)
+                continue;
+
+            var nameDir = rsrcBase + (int)(typeOff & 0x7FFFFFFFu);
+            if (nameDir + 16 > peBytes.Length)
+                return false;
+            var nameNamed = BinaryPrimitives.ReadUInt16LittleEndian(peBytes.AsSpan(nameDir + 12));
+            var nameIds = BinaryPrimitives.ReadUInt16LittleEndian(peBytes.AsSpan(nameDir + 14));
+            for (var j = 0; j < nameNamed + nameIds; j++)
+            {
+                var nEntry = nameDir + 16 + j * 8;
+                if (nEntry + 8 > peBytes.Length)
+                    return false;
+                var nameOrId = BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(nEntry));
+                var langOff = BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(nEntry + 4));
+                if ((nameOrId & 0x80000000u) == 0u || (langOff & 0x80000000u) == 0u)
+                    continue;
+
+                var strPos = rsrcBase + (int)(nameOrId & 0x7FFFFFFFu);
+                if (strPos + 2 > peBytes.Length)
+                    return false;
+                var charCount = BinaryPrimitives.ReadUInt16LittleEndian(peBytes.AsSpan(strPos));
+                var byteCount = charCount * 2;
+                if (strPos + 2 + byteCount > peBytes.Length)
+                    return false;
+                if (!string.Equals(Encoding.Unicode.GetString(peBytes, strPos + 2, byteCount), "BOOTSTRAP", StringComparison.Ordinal))
+                    continue;
+
+                var langDir = rsrcBase + (int)(langOff & 0x7FFFFFFFu);
+                if (langDir + 16 + 8 > peBytes.Length)
+                    return false;
+                var dataEntryRel = BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(langDir + 16 + 4));
+                if ((dataEntryRel & 0x80000000u) != 0u)
+                    return false;
+
+                var dataEntryOff = rsrcBase + (int)dataEntryRel;
+                if (dataEntryOff + 16 > peBytes.Length)
+                    return false;
+                var dataRva = (int)BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(dataEntryOff));
+                dataSize = (int)BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(dataEntryOff + 4));
+                dataFileOffset = RvaToFileOffset(pe.PEHeaders.SectionHeaders, dataRva);
+                return dataFileOffset >= 0 && dataSize > 0 && dataFileOffset + dataSize <= peBytes.Length;
+            }
+        }
+
+        return false;
+    }
+
+    private static int RvaToFileOffset(System.Collections.Immutable.ImmutableArray<SectionHeader> sections, int rva)
+    {
+        foreach (var s in sections)
+        {
+            if (rva >= s.VirtualAddress && rva - s.VirtualAddress < s.SizeOfRawData)
+                return s.PointerToRawData + (rva - s.VirtualAddress);
+        }
+
+        return -1;
     }
 
     private static string FindRepoRoot()

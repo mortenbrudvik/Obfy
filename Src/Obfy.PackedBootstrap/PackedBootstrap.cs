@@ -14,18 +14,44 @@ namespace Obfy.Runtime;
 /// </summary>
 public static class PackedBootstrap
 {
+    private const string HostDigestAppContextKey = "Obfy.PackedHostDigest";
+    private const int HostDigestLength = 32;
     private static int _resolvingHooked;
 
     [UnmanagedCallersOnly(EntryPoint = "ObfyPackedRun")]
-    public static int ObfyPackedRun(IntPtr payload, int length)
+    public static int ObfyPackedRun(IntPtr payload, int length, IntPtr hostDigest, int hostDigestLen)
     {
         try
         {
             if (payload == IntPtr.Zero || length <= 0)
             {
+                if (hostDigest != IntPtr.Zero && hostDigestLen == HostDigestLength)
+                    ZeroUnmanagedMemory(hostDigest, HostDigestLength);
                 Console.Error.WriteLine("Packed host: invalid payload.");
                 return 1;
             }
+
+            if (hostDigest == IntPtr.Zero || hostDigestLen != HostDigestLength)
+            {
+                ZeroUnmanagedMemory(payload, length);
+                Console.Error.WriteLine("Packed host: invalid host digest.");
+                return 1;
+            }
+
+            var digest = new byte[HostDigestLength];
+            string digestHex;
+            try
+            {
+                Marshal.Copy(hostDigest, digest, 0, HostDigestLength);
+                digestHex = Convert.ToHexString(digest).ToLowerInvariant();
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(digest);
+                ZeroUnmanagedMemory(hostDigest, HostDigestLength);
+            }
+
+            AppContext.SetData(HostDigestAppContextKey, digestHex);
 
             var bytes = GC.AllocateArray<byte>(length, pinned: true);
             Assembly assembly;
@@ -65,9 +91,8 @@ public static class PackedBootstrap
             }
 
             // Do NOT set the entry assembly here. Assembly.GetEntryAssembly() stays null for a packed payload on
-            // purpose: the anti-tamper check treats "no entry assembly and an empty Location" as a packed app and
-            // skips; with an entry assembly set it would hash the native stub's process path instead and fail
-            // every packed app that has AntiTamper enabled at startup.
+            // purpose: the anti-tamper check uses that together with AppContext["Obfy.PackedHostDigest"] to verify
+            // the native host forwarded its authenticated binding hash without hashing the native stub as a PE.
             var all = Environment.GetCommandLineArgs();
             var args = all.Length <= 1 ? Array.Empty<string>() : all[1..];
             return InvokeEntryPoint(entry, args);

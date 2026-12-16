@@ -201,6 +201,7 @@ internal static class SettingFields
         Bool("referenceProxy", "proxyExternalCalls", false, s => s.Protection.ProxyExternalCalls, (s, v) => s.Protection.ProxyExternalCalls = v),
 
         Bool("methodEncryption", "enabled", false, s => s.Protection.MethodEncryption, (s, v) => s.Protection.MethodEncryption = v),
+        Bool("methodEncryption", "lazyMethodEncryption", false, s => s.Protection.LazyMethodEncryption, (s, v) => s.Protection.LazyMethodEncryption = v),
 
         Bool("virtualization", "enabled", false, s => s.Virtualization.Enabled, (s, v) => s.Virtualization.Enabled = v),
 

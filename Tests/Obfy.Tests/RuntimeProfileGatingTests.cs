@@ -162,6 +162,20 @@ public class RuntimeProfileGatingTests
     }
 
     [Fact]
+    public void Apply_WarnsWhenLazyMethodEncryptionIsOnWithoutMethodEncryption()
+    {
+        var settings = new ObfySettings
+        {
+            Protection = { LazyMethodEncryption = true, MethodEncryption = false }
+        };
+        var context = PipelineContext.ForAssembly(new dnlib.DotNet.ModuleDefUser("t"), settings);
+
+        RuntimeProfileGating.Apply(settings, context);
+
+        context.Warnings.ShouldContain(w => w.Contains("lazyMethodEncryption is ignored", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void SettingsPreparer_TryPrepare_ClonesAppliesLevelValidatesAndGatesWithoutMutatingInput()
     {
         var original = new ObfySettings

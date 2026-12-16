@@ -79,6 +79,7 @@ internal static class FrameworkReferences
         ["System.Runtime.InteropServices.Architecture"] = RuntimeInformationHomes,
         ["System.DllNotFoundException"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
         ["System.Runtime.InteropServices.Marshal"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
+        ["System.Threading.Monitor"] = new Home[] { new(4, "System.Threading", NetCore3Threading), new(int.MaxValue, "System.Threading") },
         ["System.Threading.Volatile"] = new Home[] { new(4, "System.Threading", NetCore3Threading), new(int.MaxValue, "System.Threading") },
     };
 

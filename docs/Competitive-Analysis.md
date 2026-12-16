@@ -1,10 +1,10 @@
 # Competitive Analysis: Obfy vs Professional .NET Obfuscators
 
-A sourced comparison of Obfy against commercial and open-source .NET obfuscators, as of December 2026.
+Reviewed **16 December 2026**. Obfy scores use the latest local release tag, **v2.0.0**. **Dev** marks changes through commit `239800c` that are absent from that tag. Prices and repository statistics retain their original sampling dates.
 
 ## How to read this document
 
-Obfuscation is a deterrent, not confidentiality. String, constant, resource, and method-IL “encryption” embed the key in the output. Virtualization embeds an interpreter. Packing hides the managed PE on disk; the decryption key is in the overlay. Anyone who runs or inspects the assembly (or packed EXE) can recover plaintext. Do not ship real secrets (keys, tokens, credentials) inside an assembly and rely on any tool on this page to keep them secret.
+Obfuscation can slow analysis. A running application must still recover the data and instructions it uses. Keep credentials and other secrets outside distributed assemblies.
 
 **Legend**
 
@@ -23,21 +23,58 @@ GitHub stars and last-push dates were rechecked on 4 December 2026 via the GitHu
 
 ## Executive Summary
 
-Obfy is a young (first public commit 31 December 2025, so nearly a year old; now at **v2.0.0**, released 2 December 2026), MIT-licensed .NET obfuscator with a CLI, WebView2 + React hybrid desktop UI, a **live Microsoft Store listing (2.0.0)**, and a dual pipeline: **dnlib assembly obfuscation** plus **Roslyn source obfuscation**. Among free tools it is the broadest protection stack (rename, strings, constants, resources, control flow, anti-debug/dump/tamper/decompiler, method-IL XOR, merge, closed-set / solution rename, embed, watermark, reports, a managed IL virtualizer, and a **win-x64 FDD native packing stub**). It has a **managed-VM** (Babel-class interpreter, not Babel Ultimate / Reactor coverage). As of 2.0.0, `packing.enabled` **defaults to the native win-x64 CLR-host stub** (`packing.rid: portable` keeps the managed launcher); packing is framework-dependent, not Pre-JIT, not self-contained, not ARM64. Closed-set / solution runs pack each entry-point output. It is not a licensing/RASP product.
+Obfy v2.0.0 combines a dnlib assembly pipeline and Roslyn source transformations under the MIT license. It includes a CLI, a WebView2 desktop app, closed-set renaming across assemblies, a managed interpreter for eligible methods and a framework-dependent Windows x64 packer.
 
-**Positioning that still holds**
+**Obfy ranks first among six open-source entries for protection breadth and ties for fourth among seven tools in the commercial comparison.** The second comparison includes build integration and platform support. See the [scoring tables](#rankings) for the breakdown.
 
-- **Vs free tools:** Broader technique set than Obfuscar (rename-first) and LoGiC.NET (archived). Different trade than BitMono (anti-decompiler / Unity / plugins vs Obfy’s control-flow + constants + resources + source mode + closed-set + desktop / Store UX).
-- **Vs budget commercial ($249–$499):** Matches the *everyday* layer (rename, strings, CF, anti-debug/tamper) and offers a managed IL virtualizer (see limits; **Partial**, not Babel Ultimate / Reactor EH/generics/byref). Native packing is a win-x64 FDD CLR-host stub, not Pre-JIT. Does **not** match .NET Reactor (now an AOT-capable Code Virtualization Engine) or ArmDot on unique generated VMs or built-in licensing. Do not treat this as covering Reactor.
-- **Vs enterprise (Dotfuscator, SmartAssembly):** Covers static obfuscation needs; lacks RASP, crash analytics, quote-based support SLAs, and (for Dotfuscator) Overload Induction / configurable runtime response.
+- **Open source.** Obfy covers the most techniques in this comparison. BitMono has stronger Unity distribution options, and Obfuscar has a larger community.
+- **Commercial.** .NET Reactor leads on combined coverage. Obfy lacks built-in licensing, configurable runtime responses and integrated crash analytics.
+- **Dev.** Overload induction, Webcil processing and Unity preservation narrow specific gaps. IDE integration and .NET 11 startup coverage remain priorities.
 
-**What changed since the previous revision of this file (September → December 2026)**
+**December 4 baseline**
 
 - **Obfy reached v2.0.0** (2 Dec 2026). The Microsoft Store listing is now live at 2.0.0. `packing.enabled` now defaults to the native win-x64 host (breaking change; `portable` keeps the managed launcher); the native packer’s overlay is AES-GCM. The CLI is now CI-tested on **both Ubuntu and macOS** (`linux-cli`, `macos-cli`). GitHub: 9 stars / 2 forks, last push 4 Dec 2026 (it now has a published release history — v2.0.0).
 - **.NET 11 went GA on 10 November 2026** (STS, EOL Nov 2028). .NET 10 is the current LTS. **.NET 8 and .NET 9 both reached End of Support on 10 Nov 2026.** “Latest .NET” now means 11, not 10 — the platform table is reframed below.
 - **Commercial version wave (Oct–Nov 2026), almost all for .NET 11:** SmartAssembly 8.4.11 → **8.5.2** (full .NET 11), .NET Reactor 7.5.0.0 → **7.7.2.0** (full .NET 11 + a new AOT-capable Code Virtualization Engine, RSA-3072 master keys), Babel 11.7.0 → **12.3.0** (native `net11.0` CLI/MSBuild, integrity encryption), Eazfuscator 2026.2 → **2026.3** (.NET 11 full), ArmDot 2026.6 → **2026.8** (.NET 11 in 2026.7), DNGuard 4.9.6 → **4.9.8** (.NET 11 RC3). Dotfuscator stayed at **7.8.0** (Blazor + Avalonia + RASP; no public .NET 11 statement yet).
 - **Virtualization stays Partial, native packing stays Yes.** Licensing/RASP remain commercial gaps. Do not write that Obfy covers Reactor.
 - New niche entrant noted: **Opaquer .NET Obfuscator** (Rustemsoft, launched 18 Jun 2026, .NET 5–10) — the Skater successor. The PreEmptive “8 .NET Obfuscators Compared for 2026” article is no longer locatable (flagged in Sources).
+
+## Rankings
+
+These rankings measure documented coverage. They do not measure resistance to reverse engineering, correctness, speed or value for money. Each row has equal weight within its comparison. Ties share a rank. Only tools with complete columns in the relevant tables are included. Scores across the two tables use different criteria.
+
+### Open-source protection breadth
+
+The [open-source matrix](#open-source-deep-dive) supplies 14 rows from symbol renaming through method IL encryption. Each supported feature earns one point, including optional watermarking and ConfuserEx method encryption. Obfuscar earns half a point each for XOR hiding and `SuppressIldasm`. Embedding earns no merge credit. A dash earns zero.
+
+| Rank | Tool | Points out of 14 |
+|---:|---|---:|
+| **1** | **Obfy v2.0.0** | **14** |
+| 2 | ConfuserEx (historical) | 10 |
+| 3 | BitMono | 6 |
+| 4 | JIEJIE.NET | 4 |
+| 4 | LoGiC.NET (archived) | 4 |
+| 6 | Obfuscar | 2 |
+
+Obfy already covers every scored row in v2.0.0. Dev adds options within those categories. The historical entries illustrate feature breadth only. For a new Unity project, BitMono’s UPM package may matter more than the total.
+
+### Obfy alongside commercial products
+
+The [commercial matrices](#feature-comparison-matrix) supply six core rows, three advanced features (virtualization, anti-debug and anti-tamper), three platforms (.NET 11, Blazor and Unity) and three integrations (MSBuild, Visual Studio and Rider). The comparison counts the highest listed edition, including Pro and Ultimate features.
+
+A documented Yes earns one point. Partial, experimental, implicit, indirect (“via VM”) and “Improved” entries earn half a point. Recipes and dashes earn zero. A zero can reflect missing evidence. For example, Obfy lacks a .NET 11 startup test.
+
+| Rank | Tool | Core / 6 | Advanced / 3 | Platforms / 3 | Integration / 3 | Total / 15 |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | .NET Reactor | 6 | 3 | 3 | 3 | 15 |
+| 2 | Babel Ultimate | 6 | 3 | 2 | 2 | 13 |
+| 3 | Eazfuscator.NET | 5.5 | 1 | 2.5 | 3 | 12 |
+| **4** | **Obfy v2.0.0** | **6** | **2.5** | **0** | **0.5** | **9** |
+| 4 | Dotfuscator Professional | 4 | 2 | 1 | 2 | 9 |
+| 4 | SmartAssembly Pro | 5 | 1 | 1 | 2 | 9 |
+| 4 | ArmDot | 4 | 2 | 2 | 1 | 9 |
+
+**Dev would take fourth place outright with 10/15.** Blazor and Unity each gain half a point. Virtualization remains partial. Obfy’s source pipeline and packing, Dotfuscator’s RASP, SmartAssembly’s crash analytics and ArmDot’s licensing fall outside this score. Teams that require one of these features should filter for it first.
 
 ---
 
@@ -114,9 +151,9 @@ Obfuscar’s “string hiding” is reversible XOR; its own docs warn against us
 
 **Obfy limits (do not collapse these to “Yes” in marketing copy)**
 
-- **Virtualization:** managed bytecode interpreter for eligible instance and static methods (objects, non-generic calls, fields, `newobj`, `ldstr`; i4/i8/r4/r8). Skips EH, generic methods/types/**calls**, byref, custom structs/`Nullable<T>`, switch, constructors, `typeof` (`ldtoken`), interpolators that allocate `DefaultInterpolatedStringHandler`, and `using` / enumerator-struct foreach (array foreach can be encoded). Per-build opcode permutation + XOR (not a unique generated VM). Gated off NativeAOT / IL2CPP / Blazor WASM and off in every preset. Deterrent, not confidentiality.
-- **Native packing:** win-x64 framework-dependent CLR-host stub, now the default when `packing.enabled` is set; `packing.rid: portable` keeps the managed launcher. The overlay is AES-GCM. Closed-set / solution runs pack each entry-point output. Not Pre-JIT, not self-contained, not ARM64. Packing hides the managed PE on disk; the decryption key is in the overlay. Anyone who runs or inspects the EXE can recover IL. Not confidentiality.
-- **Method IL encryption:** per-method XOR in the PE, Windows, skips generics.
+- **Virtualization.** v2.0.0 skips exception handlers and disables the VM for NativeAOT, Unity IL2CPP and Blazor WASM. Dev adds static dispatch for these profiles, encrypted pools, fused instructions and support for eligible catch, finally, nested handlers and rethrow. Generic methods and declaring types, by-reference signatures and custom structs still limit coverage. The interpreter remains shared across builds.
+- **Native packing.** Enabling packing defaults to a framework-dependent Windows x64 host. Set `packing.rid` to `portable` for the managed launcher. Closed-set runs pack each entry point. Dev updates the native overlay to v3. Self-contained and ARM64 native hosts remain gaps.
+- **Method IL encryption.** The Windows pass uses per-method XOR in v2.0.0. Dev introduces a v2 stream cipher format with legacy read support.
 - **Anti-dump:** PE-header wipe plus in-process `0xC3` patch of `dbghelp!MiniDumpWriteDump` on Windows x86/x64. ARM64 skipped. Gated off NativeAOT / IL2CPP / Blazor WASM. External dumpers are unaffected.
 - **Anti-de4dot:** decoy ConfusedBy/Dotfuscator attributes (name-based detector bait), not a de4dot block.
 
@@ -130,7 +167,7 @@ Reactor’s NecroBit is IL replacement/encryption with a cross-platform claim (W
 | **Sequential (a, b, c)** | Yes | Yes | Yes | Yes | Yes |
 | **Hash-based** | Yes | — | — | — | — |
 | **Random** | Yes | Yes | Yes | Yes | Yes |
-| **Overload induction** | — | Yes (patented) | — | — | overloaded renaming |
+| **Overload induction** | — (Dev Yes) | Yes (patented) | — | — | overloaded renaming |
 
 Eazfuscator does **not** emit a mapping file. It encrypts symbols with a private key. NDepend rejected it for that reason: encrypted names still encode original length, and a 2019 write-up (Silent Signal) showed the scheme can be attacked. Mapping files remain the production-debug standard (Obfy, Reactor, Dotfuscator, SmartAssembly, Babel, Obfuscar).
 
@@ -170,15 +207,15 @@ As of December 2026, **.NET 11 is GA (10 Nov 2026, STS)**, **.NET 10 is the curr
 | **.NET Framework 4.x** | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | **.NET Standard** | Yes | Yes | Yes | Yes | Yes | Yes | — |
 | **MAUI** | Recipe | Yes (Android, iOS, WinUI 3, Mac, Tizen) | — | Timing note only | Yes (no code encryption) | Yes | — |
-| **Blazor** | Recipe | Yes (7.8.0) | — | Yes | Yes (no code encryption) | Improved | — |
-| **Unity** | Recipe | — | — | Yes | — | Yes | Yes (name preservation 2026.6) |
+| **Blazor** | Recipe (Dev Partial) | Yes (7.8.0) | — | Yes | Yes (no code encryption) | Improved | — |
+| **Unity** | Recipe (Dev Partial) | — | — | Yes | — | Yes | Yes (name preservation 2026.6) |
 | **Xamarin** | — | Yes | — | Yes | Yes | Yes | Yes |
-| **NativeAOT** | Recipe + gating | Preview notes (7.6.0) | — | Yes (VM AOT-safe, 7.7.1) | — | — | debug-info fix for AOT/trim |
+| **NativeAOT** | Recipe (Dev Partial) | Preview notes (7.6.0) | — | Yes (VM AOT-safe, 7.7.1) | — | — | debug-info fix for AOT/trim |
 | **Tool runs on Linux / macOS** | Partial (CLI) | CLI yes, GUI Windows | Windows only | Windows only | Ultimate yes | Yes (Linux 2026.1, macOS 2026.2) | Yes |
 
 Obfy’s scenario matrix (`ProtectedConsoleStartupTests`) builds and runs protected apps from **net10.0 down to net461** and does **not yet list net11.0** — so Obfy’s `.NET 11 (GA)` cell is “untested,” not “unsupported.” Obfuscation operates on IL and dnlib reads net11.0 assemblies, but there is no scenario test proving a protected net11.0 app runs. Do not advertise .NET 11 support until that job exists.
 
-Obfy Unity / Blazor / MAUI / NativeAOT support is `runtimeProfile` gating plus example `obfy.json` files and scenario tests — **not** an Editor plugin, NuGet SDK, or first-class SKU. Do not claim first-class Unity/MAUI/Blazor until a Unity Development Player job and MAUI iOS/Android jobs exist (see [Roadmap.md](Roadmap.md) and [Testing-Roadmap.md](Testing-Roadmap.md)).
+In v2.0.0, Unity, Blazor, MAUI and NativeAOT rely on example configurations and runtime profiles. Dev processes Blazor Webcil v0/v1 assemblies in `.wasm` containers, preserves component names and rejects arbitrary WASM and WASM merge inputs. The Unity IL2CPP profile preserves serialized fields and lifecycle methods and writes `link.xml` using final names. NativeAOT gains static VM dispatch. Profile tests alone cannot establish compatibility with a published browser app, a Unity player or a native executable.
 
 Obfy Linux/macOS is **Partial**: the CLI is a `net10.0` global tool and `Obfy.Console.Tests` now runs on both Ubuntu (`linux-cli`) and macOS (`macos-cli`) every PR, alongside the non-platform Core and App tests. GUI, method-IL encryption, and the native packer are Windows. Do not advertise a Linux/macOS GUI or a non-Windows packer.
 
@@ -239,7 +276,7 @@ Reactor’s **$249 single-developer license excludes build servers**. CI needs t
 - Dual pipeline: assembly (dnlib) and source (Roslyn) — unique in this set
 - Full conventional stack: rename, AES-256/XOR strings, constants, resources, control flow, reference proxies, metadata removal
 - Anti-debug (scattered, kernel32 gated off NativeAOT/IL2CPP/Blazor WASM), anti-dump (Windows x86/x64), anti-tamper (SHA-256), anti-decompiler (junk + `SuppressIldasm` + decoy attributes)
-- Method IL XOR (Windows), managed IL virtualization (eligible methods; see limits), dependency embedding, assembly merge, closed-set / solution rename, watermark, HTML/JSON reports
+- Windows method IL encryption, managed virtualization for eligible methods, dependency embedding and assembly merging
 - Native win-x64 FDD packing stub, now the default for `packing.enabled` (`portable` keeps the managed launcher; AES-GCM overlay). Closed-set / solution runs pack each entry-point output
 - `runtimeProfile` gating so NativeAOT / Unity IL2CPP / Blazor WASM do not get `VirtualProtect` / AssemblyResolve helpers they cannot run
 - Incremental cache (SHA-256 of Obfy build + input bytes + settings, plus the cached run's statistics and a fingerprint of the output)
@@ -247,15 +284,22 @@ Reactor’s **$249 single-developer license excludes build servers**. CI needs t
 - CLI CI-tested on Windows, Ubuntu, and macOS
 - Honest docs: encryption is obfuscation, not confidentiality
 
+**Dev additions beyond v2.0.0**
+
+- Overload induction reuses names across distinct method signatures. Renaming also covers eligible internal virtual methods, entry points and generic parameters.
+- Assembly transformations include mixed Boolean-arithmetic (MBA) expressions, inline string decoding, method outlining, parameter metadata removal and steganographic watermarking.
+- Roslyn adds numeric constant encryption, comment and region removal, and anti-debug checks alongside renaming, strings and control flow.
+- The [advanced protection](#advanced-protection) and [platform](#platform-and-framework-support) notes describe VM and deployment limits.
+
 **Weaknesses**
 
-- Virtualization skips EH, generic methods/types/calls, byref, custom structs/`Nullable<T>`, switch, constructors, typeof (`ldtoken`), interpolators that allocate `DefaultInterpolatedStringHandler`, and `using` / enumerator-struct foreach; gated off NativeAOT / IL2CPP / Blazor WASM; per-build encoding, not a unique generated VM. Native packing is a win-x64 FDD stub, not Pre-JIT or self-contained. No licensing/DRM/RASP
+- Virtualization covers a subset of IL. The native host requires a Windows x64 framework-dependent deployment. Licensing and RASP require separate tooling.
 - No .NET 11 scenario test yet (matrix stops at net10.0); competitors shipped full .NET 11 in Oct–Nov 2026
-- Unity / MAUI / Blazor / NativeAOT are recipes, not first-class plugins
+- Unity Editor integration and end-to-end deployment coverage for Unity, MAUI, Blazor and NativeAOT remain gaps.
 - No MSBuild PackageReference — CI uses `dotnet tool install` / `Exec`, not a build task that cannot be skipped
 - GUI, method-IL encryption, and native packing are Windows-centric. CLI is CI-tested on Ubuntu and macOS
 - Small public community (9 stars, 2 forks). Unproven on third-party commercial codebases
-- Source mode is a subset: strings, renaming, control flow only
+- Source mode covers three passes in v2.0.0 and six in Dev. Assembly-only features such as virtualization still require compiled input.
 
 **Best for:** Modern .NET teams that want a free, documented obfuscator with more than renaming, and that accept “raise the cost of casual ILSpy/dnSpy” rather than “defeat a motivated reverse engineer.”
 
@@ -463,7 +507,7 @@ Still NDepend’s May 2026 pick after testing Dotfuscator, Eazfuscator, Babel, a
 | **Metadata removal** | Yes | — | Yes | — | — | — |
 | **Watermark** | Yes | — | Optional | — | — | — |
 | **Method IL encryption** | Yes | — | — | — | Tamper/encrypt | — |
-| **Unity plugin** | Recipe | Community configs | UPM / unitypackage | — | — | — |
+| **Unity plugin** | — (Dev generates link.xml) | Community configs | UPM / unitypackage | — | — | — |
 | **Source (Roslyn) mode** | Yes | — | — | — | — | — |
 | **dotnet tool / NuGet** | Yes | Yes | Yes | — | — | — |
 
@@ -540,7 +584,7 @@ Last push 23 August 2023, repository archived, 515 stars. Rename, strings, CF, i
 | **Most conventional techniques** | Obfy | Rename + strings + constants + resources + CF + anti-* + merge + closed-set + method-IL |
 | **Most decompiler-breaking tricks** | BitMono | PE/loader attacks, UnmanagedString, Unity packs |
 | **Most used / most stable rename** | Obfuscar | 3.2k stars, ~2.4M NuGet installs, v3 rewrite |
-| **Best Unity story (OSS)** | BitMono | UPM + unitypackage. Obfy is a recipe. |
+| **Best Unity story (OSS)** | BitMono | UPM and unitypackage distribution. Obfy Dev adds preservation rules and linker output. |
 | **Best desktop UX (OSS)** | Obfy | WebView2 + React desktop UI + Store. BitMono is CLI/web. |
 | **Best `dotnet tool` / NuGet** | Obfuscar / BitMono / Obfy | Obfy is `dotnet tool install -g Obfy`; Obfuscar has more installs |
 | **Best docs for beginners** | Obfuscar (community) and Obfy (product docs) | ConfuserEx wiki is stale |
@@ -586,7 +630,7 @@ Reactor company license is $549 (needed for CI). Eazfuscator site license is $1,
 
 | Feature | Difficulty | Value | Who has it | Notes |
 |---------|------------|-------|------------|-------|
-| **EH / generics / byref virtualization** | Very high | High | Reactor, Babel Ultimate, Eazfuscator, ArmDot, Agile, DNGuard | v1 covers typical methods (Babel-class managed VM). Remaining: EH, generic methods/types/calls, byref, custom structs/`Nullable<T>`, Approach B handler generation. Not a unique generated VM and not Reactor-class. |
+| **Broader VM coverage** | Very high | High | Reactor, Babel Ultimate, Eazfuscator, ArmDot | Dev handles selected exception regions. Generic methods and types, by-reference signatures and custom structs still restrict eligibility. |
 | **MSBuild PackageReference** | Medium | High | Eazfuscator, ArmDot, Babel Ultimate, BitMono.Integration | Tool install is restored; an in-build task is still a separate product. |
 
 ### Medium value
@@ -595,7 +639,7 @@ Reactor company license is $549 (needed for CI). Eazfuscator site license is $1,
 |---------|------------|-------|------------|-------|
 | **.NET 11 scenario coverage** | Low | Medium | SmartAssembly, Reactor, Babel, Eazfuscator, ArmDot, DNGuard | .NET 11 is GA (Nov 2026). Obfy’s matrix stops at net10.0; add a net11.0 protected-startup job before claiming support. |
 | **Pre-JIT / other RIDs / self-contained packing** | Very high | Medium | Reactor (native EXE + Pre-JIT), ArmDot (BoxedApp), DNGuard | PF-09 v1 is a win-x64 FDD CLR-host stub (now the default). Remaining native-code generation stays Future. |
-| **First-class Unity Editor / UPM** | Medium | Medium | BitMono (UPM), Eazfuscator, Reactor, ArmDot | Recipe + `UnityIl2Cpp` profile exist. |
+| **First-class Unity Editor / UPM** | Medium | Medium | BitMono (UPM), Eazfuscator, Reactor, ArmDot | Dev adds lifecycle and serialization exclusions and linker output. Editor integration remains open. |
 | **Linux/macOS as a supported host** | Medium | Medium | Obfuscar, BitMono, ArmDot, Babel Ultimate, Eazfuscator 2026, Dotfuscator CLI | CLI is CI-tested on Ubuntu and macOS. GUI, method-IL, and the native packer are Windows. Remaining gap is a first-class advertised Linux/macOS host, not the job. |
 | **XAML-aware renaming (WPF/MAUI)** | Medium | Medium | Dotfuscator, Eazfuscator | Obfy now auto-preserves XAML/BAML referenced types when `preserveXaml` is on, not a full XAML rewriter. |
 
@@ -622,13 +666,13 @@ Aligned with [Roadmap.md](Roadmap.md). Competitive pressure, not a commitment.
 
 ### Medium term (platform)
 
-5. Unity Editor / UPM, or at least a tested Development Player job, before claiming Unity.
+5. Run protected Unity players and published Blazor Webcil apps in CI. Verify serialization, component binding and linker behavior before expanding platform claims.
 6. MAUI iOS/Android tests before claiming MAUI.
 7. Stronger XAML renaming if WPF/MAUI users hit binding breaks.
 
 ### Long term (protection ceiling)
 
-8. **EH / generics / byref virtualization and Approach B** — remaining PF-08 work; only if demand is clear. A weak expansion is worse than the current skip set. Do not claim this covers Reactor. Agile’s public devirtualizer is still the caution: a weak VM is worse than none.
+8. **VM compatibility** — test exception handling in published builds and track skipped methods by reason before prioritizing generics, by-reference parameters or custom structs.
 9. **Pre-JIT / other RIDs / self-contained packing** — PF-09 v1 (native FDD stub, now default) is done. Remaining native-code generation stays Future. Do not start until demand is clear.
 
 Do not chase licensing, crash reporting, or RASP. Those are adjacent products (Reactor/ArmDot, SmartAssembly, Dotfuscator).
@@ -660,21 +704,23 @@ The December 2026 .NET obfuscator market has three honest tiers:
 
 1. **Rename-grade (free):** Obfuscar. Fine for libraries and OSS. Not protection against a person with ILSpy and an afternoon.
 2. **Conventional protection (free or cheap):** Obfy (free), BitMono (free, decompiler-hostile), Eazfuscator ($399), Babel Enterprise (€350). Rename + strings + CF + some anti-*. This is what most applications actually need.
-3. **Virtualization / packing / licensing (paid):** .NET Reactor is the independent-review default (now with an AOT-capable VM engine). ArmDot if the tool must run on Linux. Babel Ultimate for a managed VM on Linux CI. Dotfuscator if you buy RASP and a vendor that Microsoft already ships. SmartAssembly if you buy crash reporting.
+3. **Commercial specializations.** Consider Reactor for licensing and virtualization, ArmDot for Linux builds with licensing, Babel Ultimate for a managed VM on Linux CI, Dotfuscator for RASP and SmartAssembly for crash reporting.
 
 The Oct–Nov 2026 cycle was a **.NET 11 wave**: SmartAssembly, .NET Reactor, Babel, Eazfuscator, ArmDot, and DNGuard all shipped full .NET 11 support (Dotfuscator had not stated it yet). Obfy reached v2.0.0 (Store live, native packing now default), but its scenario matrix still stops at net10.0 — adding a net11.0 job is the clearest near-term parity gap.
 
-Obfy ships a native win-x64 FDD packing stub (now the default; closed-set entry points included) and a **managed-VM** (Babel-class) for eligible methods. Packing is Yes; virtualization is Partial with the skip-set footnote. Still not licensing/RASP, Pre-JIT, or a unique generated VM. Do not write that it covers Reactor.
+Obfy leads the open-source feature count. Its commercial comparison score is most constrained by platform evidence and build integration. Dev improves Blazor and Unity coverage while retaining a partial VM rating.
 
 **Use Obfy** when you want MIT-licensed, documented, modern-.NET obfuscation with a desktop UI, and your threat model is casual reverse engineering.
 
-**Do not use Obfy (alone)** when you need Pre-JIT or self-contained packing, ISV licensing, RASP, a unique generated VM, EH/generics/byref virtualization, or a Unity Editor workflow — buy Reactor/ArmDot/Eazfuscator or add BitMono for Unity.
+**Evaluate alternatives** if you require self-contained native packing, licensing, RASP, broad generic or by-reference virtualization, or a Unity Editor workflow.
 
 ---
 
 ## Sources
 
 GitHub statistics rechecked 4 December 2026 via the GitHub REST API. Vendor pages were sampled 4 December 2026; several prices are quote-only or behind JS/sign-in gates and are retained from the September sample (flagged inline).
+
+On 16 December 2026, the release histories still listed [.NET Reactor 7.7.2.0](https://www.eziriz.com/reactor_history.htm), [Eazfuscator.NET 2026.3](https://www.gapotchenko.com/eazfuscator.net/changes) and [ArmDot 2026.8](https://www.softanics.com/armdot/changelog). Other vendor entries retain the earlier snapshot.
 
 ### Independent / mixed
 
@@ -711,6 +757,14 @@ GitHub statistics rechecked 4 December 2026 via the GitHub REST API. Vendor page
 - [LoGiC.NET (archived)](https://github.com/AnErrupTion/LoGiC.NET)
 - [Obfy](https://github.com/mortenbrudvik/Obfy)
 - [NotPrab/.NET-Obfuscator list](https://github.com/NotPrab/.NET-Obfuscator)
+
+### Obfy development evidence
+
+The review compared `v2.0.0` with `239800c` using the [VM encoder](../Src/Obfy.Core/Virtualization/VmEncoder.cs) and repository tests. These links describe test coverage, without implying a fresh test run.
+
+- [VM dispatch](../Tests/Obfy.Tests/Wave3VmAotAndAntiDecompilerTests.cs), [Tier 2 exception handling](../Tests/Obfy.Tests/Wave5VmTier2Tests.cs) and [Webcil and Unity](../Tests/Obfy.Tests/Wave5WebcilAndPlatformExclusionsTests.cs)
+- [Assembly transformations](../Tests/Obfy.Tests/Wave3IlAndAotTechniquesTests.cs), [metadata and renaming](../Tests/Obfy.Tests/Wave4MetadataAndRenamingTests.cs), [outlining and watermarking](../Tests/Obfy.Tests/Wave3OutliningAndStegWatermarkTests.cs)
+- [Roslyn passes](../Tests/Obfy.Tests/Wave3SourceParityTests.cs) and [method encryption and native packing](../Tests/Obfy.Tests/Wave2MethodEncryptionAndNativePackerTests.cs)
 
 ### Obfy product docs (this repo)
 

@@ -146,6 +146,7 @@ internal static class SettingFields
         Choice("stringEncryption", "algorithm", false, s => s.StringEncryption.Algorithm, (s, v) => s.StringEncryption.Algorithm = v),
         Int("stringEncryption", "minStringLength", false, 1, 100, s => s.StringEncryption.MinStringLength, (s, v) => s.StringEncryption.MinStringLength = v),
         Bool("stringEncryption", "inlineStrings", false, s => s.StringEncryption.InlineStrings, (s, v) => s.StringEncryption.InlineStrings = v),
+        Bool("stringEncryption", "cacheStrings", false, s => s.StringEncryption.CacheStrings, (s, v) => s.StringEncryption.CacheStrings = v),
 
         Bool("constantEncryption", "enabled", false, s => s.ConstantEncryption.Enabled, (s, v) => s.ConstantEncryption.Enabled = v),
         Choice("constantEncryption", "algorithm", false, s => s.ConstantEncryption.Algorithm, (s, v) => s.ConstantEncryption.Algorithm = v),
@@ -182,6 +183,7 @@ internal static class SettingFields
         Bool("symbolRenaming", "renameInternalVirtuals", false, s => s.SymbolRenaming.RenameInternalVirtuals, (s, v) => s.SymbolRenaming.RenameInternalVirtuals = v),
 
         Bool("antiDebug", "enabled", false, s => s.Protection.AntiDebug, (s, v) => s.Protection.AntiDebug = v),
+        Bool("antiDebug", "antiDebugStealth", false, s => s.Protection.AntiDebugStealth, (s, v) => s.Protection.AntiDebugStealth = v),
 
         Bool("antiTamper", "enabled", false, s => s.Protection.AntiTamper.Enabled, (s, v) => s.Protection.AntiTamper.Enabled = v),
         Bool("antiTamper", "checkEntryPoint", false, s => s.Protection.AntiTamper.CheckEntryPoint, (s, v) => s.Protection.AntiTamper.CheckEntryPoint = v),

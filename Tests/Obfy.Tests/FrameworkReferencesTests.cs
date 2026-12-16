@@ -81,6 +81,11 @@ public class FrameworkReferencesTests
     [InlineData("System.Private.CoreLib", "8.0.0.0", "System.Runtime.InteropServices", "Marshal", "System.Private.CoreLib", "8.0.0.0")]
     [InlineData("System.Private.CoreLib", "8.0.0.0", "System.Security.Cryptography", "Aes", "System.Security.Cryptography", "8.0.0.0")]
     [InlineData("System.Private.CoreLib", "6.0.0.0", "System.Security.Cryptography", "SHA256", "System.Security.Cryptography.Algorithms", "6.0.0.0")]
+    [InlineData("System.Runtime", "8.0.0.0", "System.Threading", "Interlocked", "System.Threading", "8.0.0.0")]
+    [InlineData("System.Runtime", "4.2.2.0", "System.Threading", "Interlocked", "System.Threading", "4.1.2.0")]
+    [InlineData("mscorlib", "4.0.0.0", "System.Threading", "Interlocked", "mscorlib", "4.0.0.0")]
+    [InlineData("netstandard", "2.0.0.0", "System.Threading", "Interlocked", "netstandard", "2.0.0.0")]
+    [InlineData("System.Private.CoreLib", "8.0.0.0", "System.Threading", "Interlocked", "System.Private.CoreLib", "8.0.0.0")]
     public void Type_ScopesTheReferenceByCoreLibraryAndVersion(
         string corlib, string corlibVersion, string ns, string name, string expectedScope, string expectedVersion)
     {

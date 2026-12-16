@@ -61,6 +61,12 @@ public static class RuntimeProfileGating
                 "protection.lazyMethodEncryption is ignored unless protection.methodEncryption is true.");
         }
 
+        if (settings.Protection.AntiDebugStealth && !settings.Protection.AntiDebug)
+        {
+            warnings.Add(
+                "protection.antiDebugStealth is ignored unless protection.antiDebug is true.");
+        }
+
         var label = Describe(settings.RuntimeProfile);
 
         if (!AllowsPeMutation(settings.RuntimeProfile))

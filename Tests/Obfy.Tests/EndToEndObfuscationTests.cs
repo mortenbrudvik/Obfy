@@ -3038,7 +3038,7 @@ public class EndToEndObfuscationTests
             var context = PipelineContext.ForAssembly(chosen, new ObfySettings
             {
                 Level = ObfuscationLevel.Custom,
-                ControlFlow = { Enabled = true, Mode = ControlFlowMode.Switch, Intensity = 100 }
+                ControlFlow = { Enabled = true, Mode = ControlFlowMode.OpaquePredicate, Intensity = 100 }
             });
             (await new ControlFlowObfuscator(new Mock<ILogger<ControlFlowObfuscator>>().Object, 22)
                 .ObfuscateAsync(context)).Success.ShouldBeTrue();

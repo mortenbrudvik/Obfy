@@ -23,12 +23,13 @@ const levelOn: Record<string, string[]> = {
 /** The options each technique carries, with the values the host's defaults give. */
 const options: Record<string, Record<string, unknown>> = {
   dependencyEmbedding: { includePatterns: ["*.dll"], excludePatterns: ["*.resources.dll"] },
-  stringEncryption: { algorithm: "Aes256", minStringLength: 3, inlineStrings: false },
+  stringEncryption: { algorithm: "Aes256", minStringLength: 3, inlineStrings: false, cacheStrings: true },
   constantEncryption: {
     algorithm: "Xor", encryptIntegers: true, encryptLongs: true, encryptFloats: true, encryptDoubles: true,
     integerThreshold: 2, skipCommonFloats: true, skipCommonDoubles: true, enableMbaExpressions: false,
   },
   resourceEncryption: { algorithm: "Aes256" },
+  antiDebug: { antiDebugStealth: false },
   antiDecompiler: { injectJunkTypes: true, addSuppressIldasmAttribute: true, addDecoyAttributes: true, junkTypeCount: 5, junkMethodsPerType: 3 },
   watermark: { id: "", steganographic: false },
   antiTamper: { checkEntryPoint: true, checkModuleInitializer: true, verifyInMemoryIl: false },

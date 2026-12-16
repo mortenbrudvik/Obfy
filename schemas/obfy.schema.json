@@ -33,6 +33,11 @@
           "type": "boolean",
           "default": false,
           "description": "Decode string literals through distributed per-string inline char[] helper methods without a central string table or Aes."
+        },
+        "cacheStrings": {
+          "type": "boolean",
+          "default": true,
+          "description": "Cache decrypted strings in an in-memory array after first access. Set to false to avoid retaining a global plaintext string cache in memory."
         }
       }
     },
@@ -108,6 +113,11 @@
           "type": "boolean",
           "default": false,
           "description": "Inject debugger detection. NativeAot / UnityIl2Cpp / BlazorWasm omit kernel32 P/Invoke and keep managed Debugger/TickCount checks. Kernel32 checks are Windows-only."
+        },
+        "antiDebugStealth": {
+          "type": "boolean",
+          "default": false,
+          "description": "When antiDebug is enabled, replace conspicuous Environment.Exit/FailFast calls with delayed stealth tainting (_tainted + delayed InvalidOperationException) and silent AntiTamper integrity-bridge key corruption when AntiTamper is active."
         },
         "antiDump": {
           "type": "boolean",

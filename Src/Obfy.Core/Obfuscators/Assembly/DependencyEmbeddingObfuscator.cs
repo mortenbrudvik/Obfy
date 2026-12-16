@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.IO.Compression;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Microsoft.Extensions.Logging;
@@ -120,7 +122,8 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                 var rawBytes = File.ReadAllBytes(path);
                 EnqueueTransitiveRefs(rawBytes, visited, queue);
 
-                var encryptedBytes = EncryptionHelper.EncryptBytesSaltedXor(rawBytes, key);
+                var compressedPayload = CompressWithLengthHeader(rawBytes);
+                var encryptedBytes = EncryptionHelper.EncryptBytesSaltedXor(compressedPayload, key);
                 module.Resources.Add(new EmbeddedResource(resourceName, encryptedBytes));
                 embedded++;
                 stats.AssembliesEmbedded++;
@@ -275,6 +278,20 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         }
     }
 
+    private static byte[] CompressWithLengthHeader(byte[] rawBytes)
+    {
+        using var ms = new MemoryStream();
+        Span<byte> lengthHeader = stackalloc byte[4];
+        BinaryPrimitives.WriteInt32LittleEndian(lengthHeader, rawBytes.Length);
+        ms.Write(lengthHeader);
+        using (var deflate = new DeflateStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            deflate.Write(rawBytes, 0, rawBytes.Length);
+        }
+
+        return ms.ToArray();
+    }
+
     private static void InjectResolver(ModuleDef module, PipelineContext context, byte[] key)
     {
         var typeDef = new TypeDefUser(
@@ -308,16 +325,470 @@ public class DependencyEmbeddingObfuscator : IObfuscator
             module, "D", MethodAttributes.Private | MethodAttributes.Static);
         typeDef.Methods.Add(decryptMethod);
 
-        var resolve = CreateResolveMethod(module, keyField, decryptMethod);
+        var inflateMethod = CreateInflateMethod(module);
+        typeDef.Methods.Add(inflateMethod);
+
+        var loadAssemblyMethod = CreateLoadAssemblyMethod(module, typeDef);
+        typeDef.Methods.Add(loadAssemblyMethod);
+
+        var resolve = CreateResolveMethod(module, keyField, decryptMethod, inflateMethod, loadAssemblyMethod);
         typeDef.Methods.Add(resolve);
 
-        var register = CreateRegisterMethod(module, resolve);
+        MethodDef? onResolving = null;
+        MethodDef? onUnloading = null;
+        if (FrameworkReferences.IsModernNet(module))
+        {
+            onResolving = CreateOnResolvingMethod(module, resolve);
+            typeDef.Methods.Add(onResolving);
+            onUnloading = CreateOnUnloadingMethod(module, onResolving);
+            typeDef.Methods.Add(onUnloading);
+        }
+
+        var register = CreateRegisterMethod(module, typeDef, resolve, onResolving, onUnloading);
         typeDef.Methods.Add(register);
 
         RuntimeInjection.AppendHelperModuleInitializerCall(context, module, register);
     }
 
-    private static MethodDef CreateRegisterMethod(ModuleDef module, MethodDef resolve)
+    private static MethodDef CreateInflateMethod(ModuleDef module)
+    {
+        var argExType = FrameworkReferences.Type(module, "System", "ArgumentException");
+        var streamType = FrameworkReferences.Type(module, "System.IO", "Stream");
+        var msType = FrameworkReferences.Type(module, "System.IO", "MemoryStream");
+        var deflateType = FrameworkReferences.Type(module, "System.IO.Compression", "DeflateStream");
+        var compressionModeType = FrameworkReferences.Type(module, "System.IO.Compression", "CompressionMode");
+
+        var argExCtor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), argExType);
+        var msCtor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(
+                module.CorLibTypes.Void,
+                new SZArraySig(module.CorLibTypes.Byte),
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int32),
+            msType);
+        var deflateCtor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(
+                module.CorLibTypes.Void,
+                new ClassSig(streamType),
+                new ValueTypeSig(compressionModeType)),
+            deflateType);
+        var deflateRead = new MemberRefUser(module, "Read",
+            MethodSig.CreateInstance(
+                module.CorLibTypes.Int32,
+                new SZArraySig(module.CorLibTypes.Byte),
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int32),
+            deflateType);
+        var streamDispose = new MemberRefUser(module, "Dispose",
+            MethodSig.CreateInstance(module.CorLibTypes.Void), streamType);
+
+        var method = new MethodDefUser(
+            "Inflate",
+            MethodSig.CreateStatic(
+                new SZArraySig(module.CorLibTypes.Byte),
+                new SZArraySig(module.CorLibTypes.Byte)),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var uncompressedLenLocal = new Local(module.CorLibTypes.Int32);
+        var outputLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var msLocal = new Local(new ClassSig(msType));
+        var dsLocal = new Local(new ClassSig(deflateType));
+        var totalReadLocal = new Local(module.CorLibTypes.Int32);
+        var nLocal = new Local(module.CorLibTypes.Int32);
+        body.Variables.Add(uncompressedLenLocal);
+        body.Variables.Add(outputLocal);
+        body.Variables.Add(msLocal);
+        body.Variables.Add(dsLocal);
+        body.Variables.Add(totalReadLocal);
+        body.Variables.Add(nLocal);
+
+        var throwInvalid = Instruction.Create(OpCodes.Ldstr, "Invalid compressed dependency payload.");
+        var validHeader = Instruction.Create(OpCodes.Ldarg_0);
+        var checkZero = Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal);
+        var allocOutput = Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal);
+        var tryStart = Instruction.Create(OpCodes.Ldarg_0);
+        var loopBody = Instruction.Create(OpCodes.Ldloc, dsLocal);
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, totalReadLocal);
+        var loopDone = Instruction.Create(OpCodes.Ldloc, totalReadLocal);
+        var finallyStart = Instruction.Create(OpCodes.Ldloc, dsLocal);
+        var checkMs = Instruction.Create(OpCodes.Ldloc, msLocal);
+        var endFinally = Instruction.Create(OpCodes.Endfinally);
+        var afterTry = Instruction.Create(OpCodes.Ldloc, outputLocal);
+        var leaveTry = Instruction.Create(OpCodes.Leave, afterTry);
+
+        // if (payload == null || payload.Length < 4) throw ArgumentException
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwInvalid));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bge, validHeader));
+
+        body.Instructions.Add(throwInvalid);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+
+        // uncompressedLen = payload[0] | (payload[1] << 8) | (payload[2] << 16) | (payload[3] << 24)
+        body.Instructions.Add(validHeader);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        for (var shift = 8; shift <= 24; shift += 8)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.CreateLdcI4(shift / 8));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+            body.Instructions.Add(Instruction.CreateLdcI4(shift));
+            body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+            body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        }
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, uncompressedLenLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, throwInvalid));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(512 * 1024 * 1024));
+        body.Instructions.Add(Instruction.Create(OpCodes.Bgt, throwInvalid));
+
+        body.Instructions.Add(checkZero);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, allocOutput));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        // output = new byte[uncompressedLen]
+        body.Instructions.Add(allocOutput);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, outputLocal));
+
+        // try { ms = new MemoryStream(payload, 4, payload.Length - 4); ds = new DeflateStream(ms, CompressionMode.Decompress); ... }
+        body.Instructions.Add(tryStart);
+        body.Instructions.Add(Instruction.CreateLdcI4(4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.CreateLdcI4(4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, msCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, msLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0)); // CompressionMode.Decompress == 0
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, deflateCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, dsLocal));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, totalReadLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, outputLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, totalReadLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, totalReadLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, deflateRead));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, nLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, loopDone));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, totalReadLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, nLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, totalReadLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+
+        body.Instructions.Add(loopDone);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, leaveTry));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Truncated compressed dependency payload."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Throw));
+        body.Instructions.Add(leaveTry);
+
+        // finally { ds?.Dispose(); ms?.Dispose(); }
+        body.Instructions.Add(finallyStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, checkMs));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, dsLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, streamDispose));
+
+        body.Instructions.Add(checkMs);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, endFinally));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, streamDispose));
+        body.Instructions.Add(endFinally);
+
+        body.Instructions.Add(afterTry);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = tryStart,
+            TryEnd = finallyStart,
+            HandlerStart = finallyStart,
+            HandlerEnd = afterTry
+        });
+
+        body.KeepOldMaxStack = true;
+        body.MaxStack = 8;
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateLoadAssemblyMethod(ModuleDef module, TypeDef embedType)
+    {
+        var asmType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
+        var asmLoad = new MemberRefUser(module, "Load",
+            MethodSig.CreateStatic(new ClassSig(asmType), new SZArraySig(module.CorLibTypes.Byte)),
+            asmType);
+
+        var method = new MethodDefUser(
+            "LoadAssembly",
+            MethodSig.CreateStatic(new ClassSig(asmType), new SZArraySig(module.CorLibTypes.Byte)),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        if (!FrameworkReferences.IsModernNet(module))
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, asmLoad));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            body.UpdateInstructionOffsets();
+            return method;
+        }
+
+        var typeType = FrameworkReferences.Type(module, "System", "Type");
+        var runtimeTypeHandleType = FrameworkReferences.Type(module, "System", "RuntimeTypeHandle");
+        var alcType = FrameworkReferences.Type(module, "System.Runtime.Loader", "AssemblyLoadContext");
+        var msType = FrameworkReferences.Type(module, "System.IO", "MemoryStream");
+        var streamType = FrameworkReferences.Type(module, "System.IO", "Stream");
+
+        var getTypeFromHandle = new MemberRefUser(module, "GetTypeFromHandle",
+            MethodSig.CreateStatic(new ClassSig(typeType), new ValueTypeSig(runtimeTypeHandleType)),
+            typeType);
+        var getTypeAssembly = new MemberRefUser(module, "get_Assembly",
+            MethodSig.CreateInstance(new ClassSig(asmType)),
+            typeType);
+        var getLoadContext = new MemberRefUser(module, "GetLoadContext",
+            MethodSig.CreateStatic(new ClassSig(alcType), new ClassSig(asmType)),
+            alcType);
+        var msCtor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, new SZArraySig(module.CorLibTypes.Byte)),
+            msType);
+        var loadFromStream = new MemberRefUser(module, "LoadFromStream",
+            MethodSig.CreateInstance(new ClassSig(asmType), new ClassSig(streamType)),
+            alcType);
+        var streamDispose = new MemberRefUser(module, "Dispose",
+            MethodSig.CreateInstance(module.CorLibTypes.Void),
+            streamType);
+
+        var alcLocal = new Local(new ClassSig(alcType));
+        var msLocal = new Local(new ClassSig(msType));
+        var resultLocal = new Local(new ClassSig(asmType));
+        body.Variables.Add(alcLocal);
+        body.Variables.Add(msLocal);
+        body.Variables.Add(resultLocal);
+
+        var tryStart = Instruction.Create(OpCodes.Ldarg_0);
+        var finallyStart = Instruction.Create(OpCodes.Ldloc, msLocal);
+        var endFinally = Instruction.Create(OpCodes.Endfinally);
+        var afterTry = Instruction.Create(OpCodes.Ldloc, resultLocal);
+
+        // var alc = AssemblyLoadContext.GetLoadContext(typeof(<Embed>).Assembly);
+        // if (alc == null) return Assembly.Load(pe);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, embedType));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getTypeFromHandle));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getTypeAssembly));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getLoadContext));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, alcLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, alcLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, tryStart));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, asmLoad));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        // try { ms = new MemoryStream(pe); result = alc.LoadFromStream(ms); }
+        body.Instructions.Add(tryStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, msCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, msLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, alcLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, loadFromStream));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterTry));
+
+        // finally { ms?.Dispose(); }
+        body.Instructions.Add(finallyStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, endFinally));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, msLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, streamDispose));
+        body.Instructions.Add(endFinally);
+
+        body.Instructions.Add(afterTry);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = tryStart,
+            TryEnd = finallyStart,
+            HandlerStart = finallyStart,
+            HandlerEnd = afterTry
+        });
+
+        body.KeepOldMaxStack = true;
+        body.MaxStack = 8;
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateOnResolvingMethod(ModuleDef module, MethodDef resolve)
+    {
+        var alcType = FrameworkReferences.Type(module, "System.Runtime.Loader", "AssemblyLoadContext");
+        var asmNameType = FrameworkReferences.Type(module, "System.Reflection", "AssemblyName");
+        var asmType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
+        var argsType = FrameworkReferences.Type(module, "System", "ResolveEventArgs");
+        var stringType = FrameworkReferences.Type(module, "System", "String");
+
+        var getFullName = new MemberRefUser(module, "get_FullName",
+            MethodSig.CreateInstance(module.CorLibTypes.String), asmNameType);
+        var isNullOrEmpty = new MemberRefUser(module, "IsNullOrEmpty",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String), stringType);
+        var argsCtor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), argsType);
+
+        var method = new MethodDefUser(
+            "OnResolving",
+            MethodSig.CreateStatic(
+                new ClassSig(asmType),
+                new ClassSig(alcType),
+                new ClassSig(asmNameType)),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+        var fullNameLocal = new Local(module.CorLibTypes.String);
+        body.Variables.Add(fullNameLocal);
+
+        var hasName = Instruction.Create(OpCodes.Ldarg_1);
+        var callResolve = Instruction.Create(OpCodes.Ldnull);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, hasName));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(hasName);
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getFullName));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, fullNameLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fullNameLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, isNullOrEmpty));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, callResolve));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(callResolve);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, fullNameLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argsCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, resolve));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.KeepOldMaxStack = true;
+        body.MaxStack = 8;
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static (TypeRefUser AlcType, TypeSig Func3Sig, MemberRefUser Func3Ctor, TypeSig Action1Sig, MemberRefUser Action1Ctor)
+        CreateAlcEventTypes(ModuleDef module)
+    {
+        var alcType = FrameworkReferences.Type(module, "System.Runtime.Loader", "AssemblyLoadContext");
+        var asmNameType = FrameworkReferences.Type(module, "System.Reflection", "AssemblyName");
+        var asmType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
+        var func3Type = FrameworkReferences.Type(module, "System", "Func`3");
+        var action1Type = FrameworkReferences.Type(module, "System", "Action`1");
+
+        var func3InstSig = new GenericInstSig(
+            new ClassSig(func3Type),
+            new ClassSig(alcType),
+            new ClassSig(asmNameType),
+            new ClassSig(asmType));
+        var func3Ctor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.Object, module.CorLibTypes.IntPtr),
+            new TypeSpecUser(func3InstSig));
+
+        var action1InstSig = new GenericInstSig(new ClassSig(action1Type), new ClassSig(alcType));
+        var action1Ctor = new MemberRefUser(module, ".ctor",
+            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.Object, module.CorLibTypes.IntPtr),
+            new TypeSpecUser(action1InstSig));
+
+        return (alcType, func3InstSig, func3Ctor, action1InstSig, action1Ctor);
+    }
+
+    private static void EmitAlcEventAccessor(
+        CilBody body,
+        ModuleDef module,
+        TypeRefUser alcType,
+        string accessorName,
+        TypeSig delegateSig,
+        MemberRefUser delegateCtor,
+        MethodDef targetMethod)
+    {
+        var accessor = new MemberRefUser(module, accessorName,
+            MethodSig.CreateInstance(module.CorLibTypes.Void, delegateSig),
+            alcType);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldftn, targetMethod));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, delegateCtor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, accessor));
+    }
+
+    private static MethodDef CreateOnUnloadingMethod(ModuleDef module, MethodDef onResolving)
+    {
+        var (alcType, func3Sig, func3Ctor, action1Sig, action1Ctor) = CreateAlcEventTypes(module);
+
+        var method = new MethodDefUser(
+            "OnUnloading",
+            MethodSig.CreateStatic(module.CorLibTypes.Void, new ClassSig(alcType)),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var detach = Instruction.Create(OpCodes.Ldarg_0);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, detach));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(detach);
+        EmitAlcEventAccessor(body, module, alcType, "remove_Resolving", func3Sig, func3Ctor, onResolving);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        EmitAlcEventAccessor(body, module, alcType, "remove_Unloading", action1Sig, action1Ctor, method);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.KeepOldMaxStack = true;
+        body.MaxStack = 8;
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateRegisterMethod(
+        ModuleDef module,
+        TypeDef embedType,
+        MethodDef resolve,
+        MethodDef? onResolving,
+        MethodDef? onUnloading)
     {
         var domain = FrameworkReferences.Type(module, "System", "AppDomain");
         var handler = FrameworkReferences.Type(module, "System", "ResolveEventHandler");
@@ -333,19 +804,71 @@ public class DependencyEmbeddingObfuscator : IObfuscator
             "Register",
             MethodSig.CreateStatic(module.CorLibTypes.Void),
             MethodAttributes.Assembly | MethodAttributes.Static);
-        var body = new CilBody();
+        var body = new CilBody { InitLocals = true };
         method.Body = body;
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, getDomain));
+
+        if (onResolving is not null && onUnloading is not null)
+        {
+            var typeType = FrameworkReferences.Type(module, "System", "Type");
+            var runtimeTypeHandleType = FrameworkReferences.Type(module, "System", "RuntimeTypeHandle");
+            var asmType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
+            var (alcType, func3Sig, func3Ctor, action1Sig, action1Ctor) = CreateAlcEventTypes(module);
+
+            var getTypeFromHandle = new MemberRefUser(module, "GetTypeFromHandle",
+                MethodSig.CreateStatic(new ClassSig(typeType), new ValueTypeSig(runtimeTypeHandleType)),
+                typeType);
+            var getTypeAssembly = new MemberRefUser(module, "get_Assembly",
+                MethodSig.CreateInstance(new ClassSig(asmType)),
+                typeType);
+            var getLoadContext = new MemberRefUser(module, "GetLoadContext",
+                MethodSig.CreateStatic(new ClassSig(alcType), new ClassSig(asmType)),
+                alcType);
+
+            var alcLocal = new Local(new ClassSig(alcType));
+            body.Variables.Add(alcLocal);
+
+            var fallback = Instruction.Create(OpCodes.Call, getDomain);
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldtoken, embedType));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, getTypeFromHandle));
+            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getTypeAssembly));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, getLoadContext));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, alcLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, alcLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, fallback));
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, alcLocal));
+            EmitAlcEventAccessor(body, module, alcType, "add_Resolving", func3Sig, func3Ctor, onResolving);
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, alcLocal));
+            EmitAlcEventAccessor(body, module, alcType, "add_Unloading", action1Sig, action1Ctor, onUnloading);
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+            body.Instructions.Add(fallback);
+        }
+        else
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, getDomain));
+        }
+
         body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldftn, resolve));
         body.Instructions.Add(Instruction.Create(OpCodes.Newobj, handlerCtor));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, addResolve));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.KeepOldMaxStack = true;
+        body.MaxStack = 8;
         body.UpdateInstructionOffsets();
         return method;
     }
 
-    private static MethodDef CreateResolveMethod(ModuleDef module, FieldDef keyField, MethodDef decryptMethod)
+    private static MethodDef CreateResolveMethod(
+        ModuleDef module,
+        FieldDef keyField,
+        MethodDef decryptMethod,
+        MethodDef inflateMethod,
+        MethodDef loadAssemblyMethod)
     {
         var assemblyType = FrameworkReferences.Type(module, "System.Reflection", "Assembly");
         var assemblyNameType = FrameworkReferences.Type(module, "System.Reflection", "AssemblyName");
@@ -397,9 +920,6 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         var read = new MemberRefUser(module, "Read",
             MethodSig.CreateInstance(module.CorLibTypes.Int32, new SZArraySig(module.CorLibTypes.Byte),
                 module.CorLibTypes.Int32, module.CorLibTypes.Int32), streamType);
-        var load = new MemberRefUser(module, "Load",
-            MethodSig.CreateStatic(new ClassSig(assemblyType), new SZArraySig(module.CorLibTypes.Byte)),
-            assemblyType);
         var dispose = new MemberRefUser(module, "Dispose",
             MethodSig.CreateInstance(module.CorLibTypes.Void), streamType);
 
@@ -492,7 +1012,8 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, decryptMethod));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, load));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, inflateMethod));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, loadAssemblyMethod));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
         body.Instructions.Add(leaveStreamTry);
 

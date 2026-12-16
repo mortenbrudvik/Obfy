@@ -293,6 +293,7 @@ public class ConfigurationWizard
         || a.StringEncryption.EncryptResourceStrings != b.StringEncryption.EncryptResourceStrings
         || a.StringEncryption.MinStringLength != b.StringEncryption.MinStringLength
         || a.StringEncryption.InlineStrings != b.StringEncryption.InlineStrings
+        || a.StringEncryption.CacheStrings != b.StringEncryption.CacheStrings
         || a.ControlFlow.Enabled != b.ControlFlow.Enabled
         || a.ControlFlow.Mode != b.ControlFlow.Mode
         || a.ControlFlow.Intensity != b.ControlFlow.Intensity
@@ -310,6 +311,7 @@ public class ConfigurationWizard
         || a.SymbolRenaming.RenameEntryPoint != b.SymbolRenaming.RenameEntryPoint
         || a.SymbolRenaming.RenameInternalVirtuals != b.SymbolRenaming.RenameInternalVirtuals
         || a.Protection.AntiDebug != b.Protection.AntiDebug
+        || a.Protection.AntiDebugStealth != b.Protection.AntiDebugStealth
         || a.Protection.AntiTamper.Enabled != b.Protection.AntiTamper.Enabled
         || a.Protection.AntiTamper.CheckEntryPoint != b.Protection.AntiTamper.CheckEntryPoint
         || a.Protection.AntiTamper.CheckModuleInitializer != b.Protection.AntiTamper.CheckModuleInitializer

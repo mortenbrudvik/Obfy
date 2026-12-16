@@ -98,7 +98,6 @@ internal static class ProtectedInputGuard
     {
         var byteArrayCount = 0;
         var byteArrayArrayCount = 0;
-        var stringArrayCount = 0;
         var int32Count = 0;
         var intArrayCount = 0;
         var longArrayCount = 0;
@@ -137,9 +136,6 @@ internal static class ProtectedInputGuard
             {
                 case ElementType.U1:
                     byteArrayCount++;
-                    break;
-                case ElementType.String:
-                    stringArrayCount++;
                     break;
                 case ElementType.I4:
                     intArrayCount++;
@@ -208,19 +204,29 @@ internal static class ProtectedInputGuard
                     hasBytesToString = true;
                 }
             }
-            else if (sig.Params.Count == 2 &&
-                     sig.Params[0]?.RemovePinnedAndModifiers()?.ElementType == ElementType.I4 &&
-                     IsArrayOf(sig.Params[1], ElementType.Object) &&
-                     ret.ElementType == ElementType.Object)
+            else if (sig.Params.Count == 2)
             {
-                hasVmRun = true;
+                var p0 = sig.Params[0]?.RemovePinnedAndModifiers();
+                var p1 = sig.Params[1]?.RemovePinnedAndModifiers();
+                if (p0?.ElementType == ElementType.I4 &&
+                    IsArrayOf(p1, ElementType.Object) &&
+                    ret.ElementType == ElementType.Object)
+                {
+                    hasVmRun = true;
+                }
+                else if (p0?.ElementType == ElementType.I4 &&
+                         p1?.ElementType == ElementType.I4 &&
+                         ret.ElementType == ElementType.String)
+                {
+                    hasIntToString = true;
+                }
             }
         }
 
+        // CacheStrings == false omits the string[] _c field, so string[] is optional here.
         var isStringDecryptor =
             byteArrayCount >= 1 &&
             byteArrayArrayCount >= 1 &&
-            stringArrayCount >= 1 &&
             int32Count >= 3 &&
             hasIntToString &&
             hasBytesToString;

@@ -12,8 +12,11 @@ namespace Obfy.Core.Services;
 /// </summary>
 public class SourceProcessor : ISourceProcessor
 {
+    private static readonly Lazy<ImmutableArray<(string SimpleName, MetadataReference Reference)>> BaseRuntimeReferences =
+        new(CreateBaseRuntimeReferences);
+
     private static readonly Lazy<ImmutableArray<MetadataReference>> RuntimeReferences =
-        new(CreateRuntimeReferences);
+        new(() => BaseRuntimeReferences.Value.Select(static r => r.Reference).ToImmutableArray());
 
     private readonly ILogger<SourceProcessor> _logger;
 
@@ -27,25 +30,21 @@ public class SourceProcessor : ISourceProcessor
     {
         _logger.LogDebug("Loading source code");
 
+        var projectContext = TryLoadProjectContext(path);
+        var parseOptions = projectContext?.ParseOptions;
         var syntaxTrees = new List<SyntaxTree>();
 
         if (File.Exists(path))
         {
             // Single file
             var sourceText = await File.ReadAllTextAsync(path, cancellationToken).ConfigureAwait(false);
-            var syntaxTree = CSharpSyntaxTree.ParseText(sourceText, path: path);
+            var syntaxTree = CSharpSyntaxTree.ParseText(sourceText, options: parseOptions, path: path);
             syntaxTrees.Add(syntaxTree);
         }
         else if (Directory.Exists(path))
         {
             // Directory with multiple files
-            var files = Directory.GetFiles(path, "*.cs", SearchOption.AllDirectories);
-            foreach (var file in files)
-            {
-                var sourceText = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
-                var syntaxTree = CSharpSyntaxTree.ParseText(sourceText, path: file);
-                syntaxTrees.Add(syntaxTree);
-            }
+            await LoadDirectoryAsync(path, projectContext, syntaxTrees, cancellationToken).ConfigureAwait(false);
         }
         else
         {
@@ -58,8 +57,46 @@ public class SourceProcessor : ISourceProcessor
         }
 
         _logger.LogDebug("Loaded {Count} source files", syntaxTrees.Count);
-        return CreateContext(syntaxTrees, settings, path);
+        return CreateContext(syntaxTrees, settings, path, projectContext);
     }
+
+    private static async Task LoadDirectoryAsync(
+        string directoryPath,
+        SourceProjectContext? projectContext,
+        List<SyntaxTree> syntaxTrees,
+        CancellationToken cancellationToken)
+    {
+        var parseOptions = projectContext?.ParseOptions;
+        var files = Directory.GetFiles(directoryPath, "*.cs", SearchOption.AllDirectories);
+        foreach (var file in files)
+        {
+            if (projectContext is not null && IsInBuildOutputDirectory(directoryPath, file))
+                continue;
+
+            var sourceText = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+            var syntaxTree = CSharpSyntaxTree.ParseText(sourceText, options: parseOptions, path: file);
+            syntaxTrees.Add(syntaxTree);
+        }
+    }
+
+    private static bool IsInBuildOutputDirectory(string rootDirectory, string filePath)
+    {
+        var relative = Path.GetRelativePath(rootDirectory, filePath);
+        var segments = relative.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < segments.Length - 1; i++)
+        {
+            if (segments[i].Equals("bin", StringComparison.OrdinalIgnoreCase) ||
+                segments[i].Equals("obj", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    internal static SourceProjectContext? TryLoadProjectContext(string path) =>
+        SourceProjectContext.TryLoad(path, BaseRuntimeReferences.Value);
 
     /// <inheritdoc/>
     public async Task<PipelineContext> LoadFilesAsync(
@@ -70,6 +107,10 @@ public class SourceProcessor : ISourceProcessor
         if (paths == null || paths.Count == 0)
             throw new ArgumentException("No source files were provided.", nameof(paths));
 
+        var commonDirectory = CommonDirectory(paths);
+        var projectContext = TryLoadProjectContext(commonDirectory ?? Path.GetFullPath(paths[0]));
+        var parseOptions = projectContext?.ParseOptions;
+
         var syntaxTrees = new List<SyntaxTree>(paths.Count);
         foreach (var file in paths)
         {
@@ -78,23 +119,35 @@ public class SourceProcessor : ISourceProcessor
                 throw new FileNotFoundException($"Source path not found: {file}", file);
 
             var sourceText = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
-            syntaxTrees.Add(CSharpSyntaxTree.ParseText(sourceText, path: Path.GetFullPath(file)));
+            syntaxTrees.Add(CSharpSyntaxTree.ParseText(sourceText, options: parseOptions, path: Path.GetFullPath(file)));
         }
 
         _logger.LogDebug("Loaded {Count} source files into one compilation", syntaxTrees.Count);
-        return CreateContext(syntaxTrees, settings, CommonDirectory(paths));
+        return CreateContext(syntaxTrees, settings, commonDirectory, projectContext);
     }
 
     private static PipelineContext CreateContext(
         IReadOnlyList<SyntaxTree> syntaxTrees,
         ObfySettings settings,
-        string? inputPath)
+        string? inputPath,
+        SourceProjectContext? projectContext)
     {
+        var assemblyName = !string.IsNullOrWhiteSpace(projectContext?.AssemblyName)
+            ? projectContext.AssemblyName
+            : "ObfuscatedAssembly";
+        var references = projectContext?.MetadataReferences ?? RuntimeReferences.Value;
+        var compilationOptions = projectContext is null
+            ? new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary)
+            : new CSharpCompilationOptions(
+                projectContext.OutputKind,
+                allowUnsafe: projectContext.AllowUnsafeBlocks,
+                nullableContextOptions: projectContext.NullableContextOptions);
+
         var compilation = CSharpCompilation.Create(
-            "ObfuscatedAssembly",
+            assemblyName,
             syntaxTrees,
-            RuntimeReferences.Value,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary));
+            references,
+            compilationOptions);
 
         var context = PipelineContext.ForSourceCode(compilation, settings);
         context.InputPath = inputPath;
@@ -230,22 +283,24 @@ public class SourceProcessor : ISourceProcessor
         return Path.GetFileName(treePath);
     }
 
-    private static ImmutableArray<MetadataReference> CreateRuntimeReferences()
+    private static ImmutableArray<(string SimpleName, MetadataReference Reference)> CreateBaseRuntimeReferences()
     {
         var tpa = AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") as string;
         if (!string.IsNullOrEmpty(tpa))
         {
             return tpa.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
                 .Where(File.Exists)
-                .Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))
+                .Select(p => (
+                    SimpleName: Path.GetFileNameWithoutExtension(p),
+                    Reference: (MetadataReference)MetadataReference.CreateFromFile(p)))
                 .ToImmutableArray();
         }
 
         return
         [
-            MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Console).Assembly.Location),
-            MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location)
+            (typeof(object).Assembly.GetName().Name ?? "System.Private.CoreLib", MetadataReference.CreateFromFile(typeof(object).Assembly.Location)),
+            (typeof(Console).Assembly.GetName().Name ?? "System.Console", MetadataReference.CreateFromFile(typeof(Console).Assembly.Location)),
+            (typeof(Enumerable).Assembly.GetName().Name ?? "System.Linq", MetadataReference.CreateFromFile(typeof(Enumerable).Assembly.Location))
         ];
     }
 }

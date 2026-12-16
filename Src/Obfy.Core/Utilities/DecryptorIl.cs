@@ -605,32 +605,42 @@ internal static class DecryptorIl
         ModuleDef module,
         FieldDef keyField,
         FieldDef stringsField,
-        FieldDef cacheField,
+        FieldDef? cacheField,
         FieldDef indexXorField,
         MethodDef bytesDecrypt,
         MethodDef utf16ToString,
         string name = "Decrypt",
-        int indexOffset = 0)
+        int indexOffset = 0,
+        bool cacheStrings = true,
+        bool useSiteSalt = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        if (cacheStrings)
+            ArgumentNullException.ThrowIfNull(cacheField);
+
+        var sig = useSiteSalt
+            ? MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.Int32, module.CorLibTypes.Int32)
+            : MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.Int32);
+
         var method = new MethodDefUser(
             name,
-            MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.Int32),
+            sig,
             MethodAttributes.Assembly | MethodAttributes.Static);
 
         var body = new CilBody { InitLocals = true };
         method.Body = body;
 
-        var resultLocal = new Local(module.CorLibTypes.String);
         var indexLocal = new Local(module.CorLibTypes.Int32);
-        var cacheLocal = new Local(new SZArraySig(module.CorLibTypes.String));
-        body.Variables.Add(resultLocal);
         body.Variables.Add(indexLocal);
-        body.Variables.Add(cacheLocal);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, indexXorField));
         body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        if (useSiteSalt)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        }
         if (indexOffset != 0)
         {
             body.Instructions.Add(Instruction.CreateLdcI4(indexOffset));
@@ -638,11 +648,33 @@ internal static class DecryptorIl
         }
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, indexLocal));
 
+        if (!cacheStrings)
+        {
+            // No plaintext cache array: decrypt fresh on each call.
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, stringsField));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, indexLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, bytesDecrypt));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, utf16ToString));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+            body.KeepOldMaxStack = true;
+            body.MaxStack = 8;
+            body.UpdateInstructionOffsets();
+            return method;
+        }
+
+        var resultLocal = new Local(module.CorLibTypes.String);
+        var cacheLocal = new Local(new SZArraySig(module.CorLibTypes.String));
+        body.Variables.Add(resultLocal);
+        body.Variables.Add(cacheLocal);
+
         var decryptLabel = Instruction.Create(OpCodes.Ldsfld, stringsField);
         var afterCacheWrite = Instruction.Create(OpCodes.Ldloc, resultLocal);
 
         // var cache = _c; if (cache != null) { result = cache[index]; if (result != null) return result; }
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, cacheField!));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, cacheLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, cacheLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, decryptLabel));

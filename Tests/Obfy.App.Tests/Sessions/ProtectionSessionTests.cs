@@ -1238,6 +1238,24 @@ public class ProtectionSessionTests
     }
 
     [Fact]
+    public void AntiDebugStealth_TurnsAntiDebugOn_AndTurningAntiDebugOffClearsIt()
+    {
+        var session = new ProtectionSession();
+
+        session.UpdateSetting("antiDebug.antiDebugStealth", true);
+        Settings(session).Protection.AntiDebug.ShouldBeTrue();
+        Settings(session).Protection.AntiDebugStealth.ShouldBeTrue();
+
+        session.UpdateSetting("antiDebug.enabled", false);
+        Settings(session).Protection.AntiDebug.ShouldBeFalse();
+        Settings(session).Protection.AntiDebugStealth.ShouldBeFalse();
+
+        session.Update(Patch(("antiDebug.enabled", false), ("antiDebug.antiDebugStealth", true)));
+        Settings(session).Protection.AntiDebug.ShouldBeFalse();
+        Settings(session).Protection.AntiDebugStealth.ShouldBeFalse();
+    }
+
+    [Fact]
     public void Snapshot_ProfileGatesIlProtections_ButKeepsStoredValues()
     {
         var session = new ProtectionSession();

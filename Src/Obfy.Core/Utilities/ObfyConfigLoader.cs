@@ -137,6 +137,7 @@ public static class ObfyConfigLoader
 
         return normalized.StringEncryption.Enabled != preset.StringEncryption.Enabled
             || normalized.StringEncryption.InlineStrings != preset.StringEncryption.InlineStrings
+            || normalized.StringEncryption.CacheStrings != preset.StringEncryption.CacheStrings
             || normalized.ControlFlow.Enabled != preset.ControlFlow.Enabled
             || normalized.ControlFlow.Mode != preset.ControlFlow.Mode
             || normalized.ControlFlow.Intensity != preset.ControlFlow.Intensity
@@ -146,6 +147,7 @@ public static class ObfyConfigLoader
             || normalized.SymbolRenaming.RenameEntryPoint != preset.SymbolRenaming.RenameEntryPoint
             || normalized.SymbolRenaming.RenameInternalVirtuals != preset.SymbolRenaming.RenameInternalVirtuals
             || normalized.Protection.AntiDebug != preset.Protection.AntiDebug
+            || normalized.Protection.AntiDebugStealth != preset.Protection.AntiDebugStealth
             || normalized.Protection.AntiTamper.Enabled != preset.Protection.AntiTamper.Enabled
             || normalized.Protection.AntiTamper.VerifyInMemoryIl != preset.Protection.AntiTamper.VerifyInMemoryIl
             || normalized.Protection.AntiDecompiler.Enabled != preset.Protection.AntiDecompiler.Enabled

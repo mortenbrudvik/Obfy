@@ -30,6 +30,7 @@ internal static class FrameworkReferences
     private const string Mscorlib = "mscorlib";
     private const string AesFullName = "System.Security.Cryptography.Aes";
     private static readonly PublicKeyToken MicrosoftPublicKeyToken = new("b03f5f7f11d50a3a");
+    private static readonly PublicKeyToken EcmaPublicKeyToken = new("b77a5c561934e089");
 
     /// <summary>
     /// Where a type lives for core libraries up to <paramref name="UpToMajor"/> (the major version of the core
@@ -38,7 +39,11 @@ internal static class FrameworkReferences
     /// assembly carries the release's version. Before that the assemblies have their own contract versions, and a
     /// reference may not name a higher version than the runtime has.
     /// </summary>
-    private sealed record Home(int UpToMajor, string Assembly, Version? Version = null);
+    private sealed record Home(
+        int UpToMajor,
+        string Assembly,
+        Version? Version = null,
+        PublicKeyToken? PublicKeyToken = null);
 
     private static readonly Version NetCore3Extensions = new(4, 2, 2, 0);
     private static readonly Version NetCore3Debug = new(4, 1, 2, 0);
@@ -49,6 +54,7 @@ internal static class FrameworkReferences
     private static readonly Version NetCore3Algorithms = new(4, 3, 2, 0);
     private static readonly Version NetCore3Primitives = new(4, 1, 2, 0);
     private static readonly Version NetCore3Concurrent = new(4, 0, 15, 0);
+    private static readonly Version NetCore3RuntimeLoader = new(4, 1, 1, 0);
 
     private static readonly Home[] Extensions = { new(4, "System.Runtime.Extensions", NetCore3Extensions) };
     private static readonly Home[] RuntimeInformationHomes =
@@ -79,6 +85,7 @@ internal static class FrameworkReferences
         ["System.Runtime.InteropServices.Architecture"] = RuntimeInformationHomes,
         ["System.DllNotFoundException"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
         ["System.Runtime.InteropServices.Marshal"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
+        ["System.Threading.Interlocked"] = new Home[] { new(4, "System.Threading", NetCore3Threading), new(int.MaxValue, "System.Threading") },
         ["System.Threading.Monitor"] = new Home[] { new(4, "System.Threading", NetCore3Threading), new(int.MaxValue, "System.Threading") },
         ["System.Threading.Volatile"] = new Home[] { new(4, "System.Threading", NetCore3Threading), new(int.MaxValue, "System.Threading") },
     };
@@ -109,6 +116,21 @@ internal static class FrameworkReferences
         {
             new(4, "System.Collections.Concurrent", NetCore3Concurrent),
             new(int.MaxValue, "System.Collections.Concurrent")
+        },
+        ["System.IO.Compression.DeflateStream"] = new Home[]
+        {
+            new(4, "System.IO.Compression", NetCore3Extensions, EcmaPublicKeyToken),
+            new(int.MaxValue, "System.IO.Compression", PublicKeyToken: EcmaPublicKeyToken)
+        },
+        ["System.IO.Compression.CompressionMode"] = new Home[]
+        {
+            new(4, "System.IO.Compression", NetCore3Extensions, EcmaPublicKeyToken),
+            new(int.MaxValue, "System.IO.Compression", PublicKeyToken: EcmaPublicKeyToken)
+        },
+        ["System.Runtime.Loader.AssemblyLoadContext"] = new Home[]
+        {
+            new(4, "System.Runtime.Loader", NetCore3RuntimeLoader),
+            new(int.MaxValue, "System.Runtime.Loader")
         }
     };
 
@@ -150,7 +172,13 @@ internal static class FrameworkReferences
         switch (CorlibName(module))
         {
             case Mscorlib:
-                return fullName == AesFullName ? Get(module, "System.Core", null) : corlib;
+                return fullName switch
+                {
+                    AesFullName => Get(module, "System.Core", null),
+                    "System.IO.Compression.DeflateStream" or "System.IO.Compression.CompressionMode"
+                        => Get(module, "System", null),
+                    _ => corlib
+                };
             case SystemRuntime:
                 home = Find(FacadeHomes, fullName, major)
                     ?? Find(CryptographyHomes, fullName, major)
@@ -162,7 +190,7 @@ internal static class FrameworkReferences
                 break;
         }
 
-        return home is null ? corlib : Get(module, home.Assembly, home.Version);
+        return home is null ? corlib : Get(module, home.Assembly, home.Version, home.PublicKeyToken);
     }
 
     /// <summary>
@@ -308,7 +336,11 @@ internal static class FrameworkReferences
     private static string CorlibName(ModuleDef module) =>
         UTF8String.ToSystemStringOrEmpty(module.CorLibTypes.AssemblyRef.Name);
 
-    private static AssemblyRef Get(ModuleDef module, string simpleName, Version? version)
+    private static AssemblyRef Get(
+        ModuleDef module,
+        string simpleName,
+        Version? version,
+        PublicKeyToken? publicKeyToken = null)
     {
         foreach (var existing in module.GetAssemblyRefs())
         {
@@ -322,11 +354,12 @@ internal static class FrameworkReferences
             if (!made.TryGetValue(simpleName, out var assembly))
             {
                 var corlib = module.CorLibTypes.AssemblyRef;
-                var publicKeyOrToken = CorlibName(module) == PrivateCoreLib
-                    ? MicrosoftPublicKeyToken
-                    : corlib.PublicKeyOrToken;
+                var resolvedToken = publicKeyToken
+                    ?? (CorlibName(module) == PrivateCoreLib
+                        ? MicrosoftPublicKeyToken
+                        : corlib.PublicKeyOrToken);
                 made[simpleName] = assembly = new AssemblyRefUser(
-                    simpleName, version ?? corlib.Version, publicKeyOrToken, corlib.Culture);
+                    simpleName, version ?? corlib.Version, resolvedToken, corlib.Culture);
             }
 
             return assembly;

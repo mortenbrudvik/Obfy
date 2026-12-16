@@ -4205,7 +4205,7 @@ public class AssemblyObfuscatorTests
         check.Body.Instructions.Any(i => i.Operand is IMethod m && m.Name == "IsLogging").ShouldBeTrue();
         check.Body.Instructions.Any(i => i.Operand is IMethod m && m.Name == "get_TickCount").ShouldBeTrue();
         check.Body.ExceptionHandlers.ShouldBeEmpty();
-        context.Warnings.ShouldContain(w => w.Contains("kernel32", StringComparison.OrdinalIgnoreCase));
+        context.Warnings.ShouldContain(w => w.Contains("native P/Invoke", StringComparison.OrdinalIgnoreCase));
         module.EntryPoint.Body.Instructions.Any(i =>
             i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "Check").ShouldBeTrue();
     }
@@ -4234,7 +4234,7 @@ public class AssemblyObfuscatorTests
         check.Body.Instructions.Any(i => i.Operand is IMethod m && m.Name == "get_IsAttached").ShouldBeTrue();
         check.Body.Instructions.Any(i => i.Operand is IMethod m && m.Name == "IsLogging").ShouldBeTrue();
         check.Body.Instructions.Any(i => i.Operand is IMethod m && m.Name == "get_TickCount").ShouldBeTrue();
-        context.Warnings.ShouldContain(w => w.Contains("kernel32", StringComparison.OrdinalIgnoreCase));
+        context.Warnings.ShouldContain(w => w.Contains("native P/Invoke", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
@@ -4958,10 +4958,11 @@ public class AssemblyObfuscatorTests
     {
         if (method.IsConstructor || method.MethodSig == null)
             return false;
-        if (method.MethodSig.Params.Count != 1)
+        if (method.MethodSig.Params.Count != 2)
             return false;
         return method.MethodSig.RetType.ElementType == ElementType.String
-            && method.MethodSig.Params[0].ElementType == ElementType.I4;
+            && method.MethodSig.Params[0].ElementType == ElementType.I4
+            && method.MethodSig.Params[1].ElementType == ElementType.I4;
     }
 
     private static int? TryReadLdcI4(Instruction instruction)

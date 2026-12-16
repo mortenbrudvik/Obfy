@@ -117,6 +117,10 @@
         {
           "key": "inlineStrings", "type": "check", "label": "Inline string decoders",
           "help": "Decodes strings in distributed per-string helper methods with no central table or AES dependency. Works across NativeAOT, IL2CPP and Blazor WebAssembly."
+        },
+        {
+          "key": "cacheStrings", "type": "check", "label": "Cache decrypted strings",
+          "help": "Keeps decrypted strings in memory after first use. Turn off to decrypt on each call instead of storing a plaintext cache."
         }
       ]
     },
@@ -279,7 +283,12 @@
         "On NativeAOT, Unity IL2CPP and Blazor WebAssembly it stays available, but leaves out the Windows-specific check."
       ],
       "guideTopic": "techniques",
-      "options": []
+      "options": [
+        {
+          "key": "antiDebugStealth", "type": "check", "label": "Stealth debugger response",
+          "help": "Replaces immediate Environment.Exit/FailFast calls with delayed tainting (throwing InvalidOperationException after repeated checks) and silently corrupts the AntiTamper integrity-bridge key when Integrity check is active. Turning this on turns the debugger check on too."
+        }
+      ]
     },
 
     "antiTamper": {

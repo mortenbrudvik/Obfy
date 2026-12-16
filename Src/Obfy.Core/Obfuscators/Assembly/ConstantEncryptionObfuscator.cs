@@ -1157,19 +1157,45 @@ public class ConstantEncryptionObfuscator : IObfuscator
         int index,
         PipelineContext context)
     {
-        if (index + 1 >= instructions.Count)
-            return false;
+        if (index + 1 < instructions.Count &&
+            IsStringDecryptorCall(instructions[index + 1], context, out var paramCount1) &&
+            paramCount1 is 1 or 2)
+        {
+            return true;
+        }
 
-        var next = instructions[index + 1];
-        if (next.OpCode.Code != Code.Call || next.Operand is not IMethod method)
+        if (index + 2 < instructions.Count &&
+            ExtractInt32Value(instructions[index + 1]).HasValue &&
+            IsStringDecryptorCall(instructions[index + 2], context, out var paramCount2) &&
+            paramCount2 == 2)
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsStringDecryptorCall(
+        Instruction instruction,
+        PipelineContext context,
+        out int paramCount)
+    {
+        paramCount = 0;
+        if (instruction.OpCode.Code != Code.Call || instruction.Operand is not IMethod method)
             return false;
 
         if (method.DeclaringType is not TypeDef declaringType)
             return false;
 
-        return declaringType.Namespace.String == "Obfy.Runtime" &&
-               declaringType.Name.String == "<StringDecryptor>" &&
-               RuntimeInjection.IsInjectedHelper(context, declaringType);
+        if (declaringType.Namespace.String != "Obfy.Runtime" ||
+            declaringType.Name.String != "<StringDecryptor>" ||
+            !RuntimeInjection.IsInjectedHelper(context, declaringType))
+        {
+            return false;
+        }
+
+        paramCount = method.MethodSig?.Params.Count ?? 0;
+        return true;
     }
 
     internal sealed class PendingFallback

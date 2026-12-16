@@ -252,7 +252,11 @@ public class SourceSymbolRenamer : IObfuscator
 
                 var rewriter = new TokenRenamingRewriter(tokenRenames, model);
                 var newRoot = rewriter.Visit(root);
-                newTrees.Add(newRoot.SyntaxTree.WithFilePath(tree.FilePath));
+                newTrees.Add(CSharpSyntaxTree.Create(
+                    (CSharpSyntaxNode)newRoot,
+                    options: tree.Options as CSharpParseOptions,
+                    path: tree.FilePath,
+                    encoding: tree.Encoding));
             }
 
             // Keys are symbol identities. Locals and parameters print as just their name, so they carry

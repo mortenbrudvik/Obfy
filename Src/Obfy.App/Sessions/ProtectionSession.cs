@@ -151,6 +151,13 @@ public sealed class ProtectionSession
             else if (working.Protection.LazyMethodEncryption)
                 working.Protection.MethodEncryption = true;
 
+            // The stealth anti-debug rule: stealth mode needs anti-debug on, and turning anti-debug off clears stealth mode.
+            // A patch that touches antiDebug.enabled decides; otherwise antiDebugStealth pulls it on.
+            if (patch.ContainsKey("antiDebug.enabled") && !working.Protection.AntiDebug)
+                working.Protection.AntiDebugStealth = false;
+            else if (working.Protection.AntiDebugStealth)
+                working.Protection.AntiDebug = true;
+
             // Judge by the result, so a patch that nets out to nothing changes nothing.
             var differing = SettingFields.All.Where(f => !f.SameValue(_settings, working)).ToList();
             changed = differing.Count > 0;

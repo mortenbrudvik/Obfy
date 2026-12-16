@@ -182,6 +182,28 @@ public class WizardDefaultsTests
     }
 
     [Fact]
+    public async Task RunStepsAsync_CacheStringsOrAntiDebugStealthDeltaOnly_MarksLevelCustom()
+    {
+        var wizard = new ConfigurationWizard();
+
+        var cacheContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(cacheContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.StringEncryption.CacheStrings = false)
+        ])).ShouldBe(0);
+        cacheContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        cacheContext.Settings.StringEncryption.CacheStrings.ShouldBeFalse();
+
+        var stealthContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(stealthContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.Protection.AntiDebugStealth = true)
+        ])).ShouldBe(0);
+        stealthContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        stealthContext.Settings.Protection.AntiDebugStealth.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task RunStepsAsync_AdvancedUnmodifiedPreset_KeepsPresetLevel()
     {
         var wizard = new ConfigurationWizard();

@@ -71,6 +71,8 @@ public class StringEncryptionObfuscator : IObfuscator
                 module,
                 settings.Algorithm,
                 variantParams,
+                settings.CacheStrings,
+                useSiteSalt: true,
                 out var keyField,
                 out var indexXorFields,
                 out var decryptVariants);
@@ -232,6 +234,8 @@ public class StringEncryptionObfuscator : IObfuscator
                 module,
                 settings.Algorithm,
                 variantParams,
+                settings.CacheStrings,
+                useSiteSalt: true,
                 out var keyField,
                 out var indexXorFields,
                 out _);
@@ -595,12 +599,20 @@ public class StringEncryptionObfuscator : IObfuscator
 
             var variantIndex = (int)(unchecked((uint)cursor.NextIndex++) % (uint)decryptVariants.Count);
             var variant = decryptVariants[variantIndex];
-            var encodedIndex = unchecked((index + variant.Offset) ^ variant.XorKey);
+            int siteSalt;
+            int encodedIndex;
+            do
+            {
+                siteSalt = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+                encodedIndex = unchecked((index + variant.Offset) ^ variant.XorKey ^ siteSalt);
+            }
+            while (siteSalt == 0 || encodedIndex == index);
 
             var originalInstr = instructions[i];
             ObfuscatorHelpers.SetLdcI4(originalInstr, encodedIndex);
-            instructions.Insert(i + 1, Instruction.Create(OpCodes.Call, variant.Method));
-            i++;
+            instructions.Insert(i + 1, Instruction.CreateLdcI4(siteSalt));
+            instructions.Insert(i + 2, Instruction.Create(OpCodes.Call, variant.Method));
+            i += 2;
             encryptedCount++;
         }
 
@@ -739,6 +751,8 @@ public class StringEncryptionObfuscator : IObfuscator
         ModuleDef module,
         EncryptionAlgorithm algorithm,
         (int XorKey, int Offset)[] variantParams,
+        bool cacheStrings,
+        bool useSiteSalt,
         out FieldDef keyField,
         out FieldDef[] indexXorFields,
         out IReadOnlyList<DecryptVariant> decryptVariants)
@@ -764,12 +778,16 @@ public class StringEncryptionObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(stringsField);
 
-        // Add cache field for decrypted strings
-        var cacheField = new FieldDefUser(
-            "_c",
-            new FieldSig(new SZArraySig(module.CorLibTypes.String)),
-            FieldAttributes.Private | FieldAttributes.Static);
-        typeDef.Fields.Add(cacheField);
+        // Optional cache field for decrypted strings; omitted completely when CacheStrings == false.
+        FieldDef? cacheField = null;
+        if (cacheStrings)
+        {
+            cacheField = new FieldDefUser(
+                "_c",
+                new FieldSig(new SZArraySig(module.CorLibTypes.String)),
+                FieldAttributes.Private | FieldAttributes.Static);
+            typeDef.Fields.Add(cacheField);
+        }
 
         var bytesDecrypt = algorithm == EncryptionAlgorithm.Aes256
             ? DecryptorIl.CreateAesDecryptBytes(module, "AesDecrypt", MethodAttributes.Private | MethodAttributes.Static)
@@ -793,7 +811,17 @@ public class StringEncryptionObfuscator : IObfuscator
             var (xorKey, offset) = variantParams[v];
             var methodName = v == 0 ? "Decrypt" : "Decrypt" + (v + 1);
             var decryptMethod = DecryptorIl.CreateStringDecrypt(
-                module, keyField, stringsField, cacheField, indexXorField, bytesDecrypt, utf16, methodName, offset);
+                module,
+                keyField,
+                stringsField,
+                cacheField,
+                indexXorField,
+                bytesDecrypt,
+                utf16,
+                methodName,
+                offset,
+                cacheStrings: cacheStrings,
+                useSiteSalt: useSiteSalt);
             typeDef.Methods.Add(decryptMethod);
             variants.Add(new DecryptVariant(decryptMethod, xorKey, offset));
         }

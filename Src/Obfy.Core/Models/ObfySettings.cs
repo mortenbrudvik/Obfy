@@ -243,6 +243,7 @@ public class ObfySettings
     {
         StringEncryption.Enabled = stringEncryption;
         StringEncryption.InlineStrings = false;
+        StringEncryption.CacheStrings = true;
         ControlFlow.Enabled = controlFlow;
         ControlFlow.Mode = ControlFlowMode.Switch;
         ControlFlow.Intensity = intensity;
@@ -252,6 +253,7 @@ public class ObfySettings
         SymbolRenaming.RenameEntryPoint = false;
         SymbolRenaming.RenameInternalVirtuals = false;
         Protection.AntiDebug = antiDebug;
+        Protection.AntiDebugStealth = false;
         Protection.AntiTamper.Enabled = antiTamper;
         Protection.AntiTamper.VerifyInMemoryIl = false;
         Protection.AntiDecompiler.Enabled = antiDecompiler;
@@ -417,6 +419,12 @@ public class StringEncryptionSettings
     /// </summary>
     public bool InlineStrings { get; set; } = false;
 
+    /// <summary>
+    /// Whether decrypted strings are cached in an in-memory <c>string[]</c> table after first use.
+    /// Set to <c>false</c> to avoid retaining a global plaintext string cache in memory.
+    /// </summary>
+    public bool CacheStrings { get; set; } = true;
+
     public StringEncryptionSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -424,7 +432,8 @@ public class StringEncryptionSettings
         EncryptConstantStrings = EncryptConstantStrings,
         EncryptResourceStrings = EncryptResourceStrings,
         MinStringLength = MinStringLength,
-        InlineStrings = InlineStrings
+        InlineStrings = InlineStrings,
+        CacheStrings = CacheStrings
     };
 }
 
@@ -650,6 +659,14 @@ public class ProtectionSettings
     public bool AntiDebug { get; set; } = false;
 
     /// <summary>
+    /// When <see cref="AntiDebug"/> is enabled, replaces conspicuous immediate
+    /// <c>Environment.Exit</c> / <c>Environment.FailFast</c> termination with delayed stealth tainting
+    /// (<c>_tainted</c> + delayed <see cref="InvalidOperationException"/>) and silently corrupts
+    /// the <c>&lt;AntiTamper&gt;</c> integrity-bridge key when <see cref="AntiTamper"/> is active.
+    /// </summary>
+    public bool AntiDebugStealth { get; set; } = false;
+
+    /// <summary>
     /// Anti-tamper detection settings.
     /// </summary>
     public AntiTamperSettings AntiTamper { get; set; } = new();
@@ -696,6 +713,7 @@ public class ProtectionSettings
     public ProtectionSettings Clone() => new()
     {
         AntiDebug = AntiDebug,
+        AntiDebugStealth = AntiDebugStealth,
         AntiTamper = AntiTamper?.Clone()!,
         AntiDecompiler = AntiDecompiler?.Clone()!,
         AntiDump = AntiDump,

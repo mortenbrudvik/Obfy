@@ -64,8 +64,16 @@ public class AntiTamperObfuscator : IObfuscator
                 bridgeSecret,
                 verifyInMemoryIl,
                 out var unmaskMethod,
+                out var corruptBridgeMethod,
                 out var metadata);
             RuntimeInjection.Register(context, antiTamperType);
+
+            if (context.Settings.Protection.AntiDebug &&
+                context.Settings.Protection.AntiDebugStealth &&
+                corruptBridgeMethod is not null)
+            {
+                WireStealthBridgeCorruption(context, corruptBridgeMethod);
+            }
 
             context.AntiTamperMetadata = metadata;
 
@@ -166,6 +174,7 @@ public class AntiTamperObfuscator : IObfuscator
         byte[]? bridgeSecret,
         bool verifyInMemoryIl,
         out MethodDef? unmaskMethod,
+        out MethodDef? corruptBridgeMethod,
         out AntiTamperMetadata metadata)
     {
         var hasBridge = bridgeSecret is { Length: 32 };
@@ -208,6 +217,7 @@ public class AntiTamperObfuscator : IObfuscator
 
         FieldDef? bridgeField = null;
         unmaskMethod = null;
+        corruptBridgeMethod = null;
         if (hasBridge)
         {
             bridgeField = new FieldDefUser(
@@ -255,6 +265,18 @@ public class AntiTamperObfuscator : IObfuscator
         {
             unmaskMethod = CreateUnmaskKeyMethod(module, bridgeField, verifyMethod);
             typeDef.Methods.Add(unmaskMethod);
+
+            if (context.Settings.Protection.AntiDebug && context.Settings.Protection.AntiDebugStealth)
+            {
+                var bridgeCorruptedField = new FieldDefUser(
+                    "_bridgeCorrupted",
+                    new FieldSig(module.CorLibTypes.Int32),
+                    FieldAttributes.Private | FieldAttributes.Static);
+                typeDef.Fields.Add(bridgeCorruptedField);
+
+                corruptBridgeMethod = CreateCorruptBridgeMethod(module, bridgeField, bridgeCorruptedField);
+                typeDef.Methods.Add(corruptBridgeMethod);
+            }
         }
 
         MethodDef? verifyInMemoryIlMethod = null;
@@ -397,6 +419,105 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(retLabel);
         body.UpdateInstructionOffsets();
         return method;
+    }
+
+    private static MethodDef CreateCorruptBridgeMethod(
+        ModuleDef module,
+        FieldDef bridgeField,
+        FieldDef bridgeCorruptedField)
+    {
+        var method = new MethodDefUser(
+            "CorruptBridge",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Assembly | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var bridgeLocal = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var iLocal = new Local(module.CorLibTypes.Int32);
+        body.Variables.Add(bridgeLocal);
+        body.Variables.Add(iLocal);
+
+        var interlockedType = FrameworkReferences.Type(module, "System.Threading", "Interlocked");
+        var compareExchange = new MemberRefUser(
+            module,
+            "CompareExchange",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Int32,
+                new ByRefSig(module.CorLibTypes.Int32),
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.Int32),
+            interlockedType);
+
+        var mask = (byte)RandomNumberGenerator.GetInt32(1, 256);
+        var retLabel = Instruction.Create(OpCodes.Ret);
+        var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var loopBody = Instruction.Create(OpCodes.Ldloc, bridgeLocal);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bridgeField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retLabel));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsflda, bridgeCorruptedField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, compareExchange));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, retLabel));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
+
+        body.Instructions.Add(loopBody);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.CreateLdcI4(mask));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Add));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        body.Instructions.Add(loopCheck);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, bridgeLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, loopBody));
+
+        body.Instructions.Add(retLabel);
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static void WireStealthBridgeCorruption(PipelineContext context, MethodDef corruptBridgeMethod)
+    {
+        foreach (var helperType in context.InjectedHelperMap.Keys)
+        {
+            if (helperType.Namespace != "Obfy.Runtime" || helperType.Name != "<AntiDebug>")
+                continue;
+
+            var onDetected = helperType.FindMethod("OnDetected");
+            if (onDetected?.Body is not { Instructions: { Count: > 0 } instructions })
+                continue;
+
+            instructions.Insert(0, Instruction.Create(OpCodes.Call, corruptBridgeMethod));
+            if (onDetected.Body.KeepOldMaxStack && onDetected.Body.MaxStack < 8)
+                onDetected.Body.MaxStack = 8;
+            onDetected.Body.UpdateInstructionOffsets();
+            break;
+        }
     }
 
     private static void InjectUnmaskCall(MethodDef cctor, FieldDef keyField, MethodDef unmaskMethod)

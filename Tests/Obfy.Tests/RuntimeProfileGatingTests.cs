@@ -176,6 +176,20 @@ public class RuntimeProfileGatingTests
     }
 
     [Fact]
+    public void Apply_WarnsWhenAntiDebugStealthIsOnWithoutAntiDebug()
+    {
+        var settings = new ObfySettings
+        {
+            Protection = { AntiDebugStealth = true, AntiDebug = false }
+        };
+        var context = PipelineContext.ForAssembly(new dnlib.DotNet.ModuleDefUser("t"), settings);
+
+        RuntimeProfileGating.Apply(settings, context);
+
+        context.Warnings.ShouldContain(w => w.Contains("antiDebugStealth is ignored", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
     public void SettingsPreparer_TryPrepare_ClonesAppliesLevelValidatesAndGatesWithoutMutatingInput()
     {
         var original = new ObfySettings

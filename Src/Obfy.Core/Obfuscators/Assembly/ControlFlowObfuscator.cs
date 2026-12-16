@@ -169,13 +169,20 @@ public class ControlFlowObfuscator : IObfuscator
         var hasEh = method.Body.HasExceptionHandlers;
         if (hasEh && !ControlFlowFlattener.TryGetLeadingEhPreambleEnd(method, out startIndex))
         {
-            // Flattening rebuilds the body and would invalidate EH ranges. Opaque predicates
-            // still raise the bar for try/catch/using/await methods.
+            if (random.Next(100) < intensity && ControlFlowFlattener.TryFlattenEhRegions(method, random))
+                return true;
+
+            // Fallback to opaque predicates when no inner EH region is safely flattenable.
             return ApplyOpaquePredicates(method, intensity, random, predicateRefs);
         }
 
         if (method.Body.Instructions.Count - startIndex < 10)
+        {
+            if (hasEh && random.Next(100) < intensity && ControlFlowFlattener.TryFlattenEhRegions(method, random))
+                return true;
+
             return (isHelper || hasEh) && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
+        }
 
         if (random.Next(100) >= intensity)
             return false;
@@ -185,20 +192,25 @@ public class ControlFlowObfuscator : IObfuscator
 
         var instructions = method.Body.Instructions;
         var lastIndex = instructions.Count - 1;
+        var hasControlTransfer = false;
         for (var i = startIndex; i < lastIndex; i++)
         {
             if (instructions[i].OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch
                 or FlowControl.Return or FlowControl.Throw ||
                 instructions[i].OpCode.Code == Code.Jmp)
             {
-                return (isHelper || hasEh) && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
+                hasControlTransfer = true;
+                break;
             }
         }
 
-        if (FlattenLinearMethod(method, random, startIndex))
+        if (!hasControlTransfer && FlattenLinearMethod(method, random, startIndex))
             return true;
 
-        return hasEh && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
+        if (hasEh && ControlFlowFlattener.TryFlattenEhRegions(method, random))
+            return true;
+
+        return (isHelper || hasEh) && ApplyOpaquePredicates(method, intensity, random, predicateRefs);
     }
 
     private static bool FlattenLinearMethod(MethodDef method, Random random, int startIndex = 0)
@@ -219,66 +231,17 @@ public class ControlFlowObfuscator : IObfuscator
         if (ret.OpCode != OpCodes.Ret)
             return false;
 
-        const int chunkSize = 4;
-        var work = instructions.Skip(startIndex).Take(suffixCount - 1).ToList();
-        if (work.Count < 4)
+        if (!ControlFlowFlattener.TryBuildLinearBlocks(
+                method,
+                instructions,
+                startIndex,
+                instructions.Count - 1,
+                ret,
+                chunkSize: 4,
+                out var chunks,
+                out var exits))
+        {
             return false;
-
-        // The dispatcher is re-entered via `br dispatcher` between chunks, so every chunk boundary
-        // that precedes such a branch MUST sit on an empty evaluation stack; otherwise the dispatcher
-        // is reachable at differing stack depths and the JIT rejects the body as unverifiable.
-        // Compute the running stack depth after each instruction and split only at depth 0.
-        var hasReturnValue = method.ReturnType?.RemovePinnedAndModifiers()?.ElementType is { } retType &&
-                             retType != ElementType.Void;
-        var depthAfter = new int[work.Count];
-        var depth = 0;
-        foreach (var (instr, index) in work.Select((instr, index) => (instr, index)))
-        {
-            instr.CalculateStackUsage(hasReturnValue, out var pushes, out var pops);
-            depth = pops < 0 ? pushes : depth - pops + pushes;
-            if (depth < 0)
-                return false; // unexpected underflow — refuse rather than emit invalid IL
-            depthAfter[index] = depth;
-        }
-
-        // Greedily group instructions into chunks that each end on an empty stack (targeting chunkSize).
-        // The final trailing segment falls through to `ret` and need not end on an empty stack (it may
-        // carry the single return value that ret consumes). Prefix opcodes (volatile., constrained.,
-        // tail., ...) have stack delta 0, so never split after one — the prefix must stay glued to
-        // the instruction it modifies.
-        var chunks = new List<List<Instruction>>();
-        var current = new List<Instruction>();
-        for (var i = 0; i < work.Count; i++)
-        {
-            current.Add(work[i]);
-            if (depthAfter[i] == 0 &&
-                current.Count >= chunkSize &&
-                i + 1 < work.Count &&
-                work[i].OpCode.FlowControl != FlowControl.Meta &&
-                !ControlFlowFlattener.HasTailPrefixBefore(work, i))
-            {
-                chunks.Add(current);
-                current = new List<Instruction>();
-            }
-        }
-        if (current.Count > 0)
-            chunks.Add(current);
-
-        // Flattening only adds value with multiple chunks. Leave the method untouched unless there
-        // are at least two chunks (an empty-stack boundary at or after chunkSize instructions).
-        if (chunks.Count < 2)
-            return false;
-
-        // Keep the trailing ret inside the final logical chunk so shuffling physical chunk order
-        // never separates a tail. call from ret or leaves a fallthrough off the end.
-        chunks[^1].Add(ret);
-
-        var exits = new ControlFlowFlattener.BlockExit[chunks.Count];
-        for (var c = 0; c < chunks.Count; c++)
-        {
-            exits[c] = c + 1 < chunks.Count
-                ? new ControlFlowFlattener.BlockExit(ControlFlowFlattener.BlockExitKind.Fallthrough, TargetBlock: c + 1)
-                : new ControlFlowFlattener.BlockExit(ControlFlowFlattener.BlockExitKind.ReturnOrThrow);
         }
 
         return ControlFlowFlattener.FlattenPreparedBlocks(method, chunks, exits, random, startIndex);

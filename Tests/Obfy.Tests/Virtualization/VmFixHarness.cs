@@ -94,27 +94,34 @@ internal static class VmFixHarness
             ids[methods[i]] = i;
 
         var tables = new VmMemberTables();
-        var blobs = new byte[methods.Count][];
+        var encoded = new List<EncodedMethod>(methods.Count);
         var starts = new int[methods.Count];
         var offset = 0;
         for (var i = 0; i < methods.Count; i++)
         {
-            VmEncoder.TryEncode(methods[i], ids, tables, out blobs[i], out var reason)
+            VmEncoder.TryEncode(
+                    methods[i], ids, tables,
+                    out var mCode, out var localCount, out var maxStack, out var ehClauses, out var reason)
                 .ShouldBeTrue($"expected '{methods[i].Name}' to encode, skipReason={reason}");
+            encoded.Add(new EncodedMethod(methods[i], mCode, localCount, maxStack, ehClauses));
             starts[i] = offset;
-            offset += blobs[i].Length;
+            offset += mCode.Length;
         }
 
         var code = new byte[offset];
         offset = 0;
-        foreach (var blob in blobs)
+        foreach (var item in encoded)
         {
-            Buffer.BlockCopy(blob, 0, code, offset, blob.Length);
-            offset += blob.Length;
+            Buffer.BlockCopy(item.Code, 0, code, offset, item.Code.Length);
+            offset += item.Code.Length;
         }
 
         var identity = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
         var xorKey = new byte[8];
+        var poolKey = new byte[32];
+        var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
+        var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
+        var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
         VmSeed.Apply(code, starts, identity, xorKey);
         var returnTypeSigs = methods.Select(m => Strip(m.MethodSig.RetType)).ToList();
         var returnTypes = returnTypeSigs.Select(s => s.ToTypeDefOrRef()).ToList();
@@ -128,7 +135,9 @@ internal static class VmFixHarness
         var vmType = VmImporter.Import(
             context, code, starts, identity, xorKey,
             tables.Methods, tables.Fields, tables.Types, returnTypes, argumentTypes, argumentCounts,
-            returnTypeSigs: returnTypeSigs, argumentTypeSigs: argumentTypeSigs, methodCallFlags: tables.MethodCallFlags);
+            returnTypeSigs: returnTypeSigs, argumentTypeSigs: argumentTypeSigs, methodCallFlags: tables.MethodCallFlags,
+            strPoolBlob: strPoolBlob, constPoolBlob: constPoolBlob, poolKey: poolKey,
+            ehStarts: ehStarts, ehTable: ehTable);
         var run = vmType.FindMethod("Run");
         run.ShouldNotBeNull();
         for (var i = 0; i < methods.Count; i++)

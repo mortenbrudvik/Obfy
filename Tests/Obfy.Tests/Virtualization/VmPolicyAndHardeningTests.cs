@@ -477,9 +477,9 @@ public class VmPolicyAndHardeningTests
     public async Task Pipeline_BorderlineMethodMutatedByAntiDebug_IsEncryptedInsteadOfDroppedWithPlaintext()
     {
         var (module, borderline) = CreateBorderlineMethodModule(
-            "Borderline", "Lib", "Borderline", "Sec45", callCount: 21_837);
+            "Borderline", "Lib", "Borderline", "Sec45", callCount: 21_839);
 
-        // Sanity check: without AntiDebug reserve, borderline encodes cleanly at offset 65534 <= 65535.
+        // Sanity check: without AntiDebug reserve, borderline encodes cleanly at offset 65533 <= 65535.
         VmEncoder.TryEncode(borderline, new Dictionary<MethodDef, int>(), new VmMemberTables(), out _, out var sanityReason)
             .ShouldBeTrue(sanityReason);
 
@@ -519,10 +519,10 @@ public class VmPolicyAndHardeningTests
     public async Task Pipeline_BorderlineEntryPointMutatedByAntiTamper_IsEncryptedInsteadOfDroppedWithPlaintext()
     {
         var (module, main) = CreateBorderlineMethodModule(
-            "BorderlineEntry", "Program", "Main", "Ent45", callCount: 21_837);
+            "BorderlineEntry", "Program", "Main", "Ent45", callCount: 21_839);
         module.EntryPoint = main;
 
-        // Sanity check: without AntiTamper reserve, Main fits at 65,534 <= 65,535.
+        // Sanity check: without AntiTamper reserve, Main fits at 65,533 <= 65,535.
         VmEncoder.TryEncode(main, new Dictionary<MethodDef, int>(), new VmMemberTables(), out _, out var sanityReason)
             .ShouldBeTrue(sanityReason);
 

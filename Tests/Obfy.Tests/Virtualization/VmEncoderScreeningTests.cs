@@ -106,9 +106,12 @@ public class VmEncoderScreeningTests
         VmFixHarness.RunOnce(source, OptimizationLevel.Release, "Lib", "Emoji").ShouldBe("x\U0001F600y");
 
         using var module = VmFixHarness.Compile(source, OptimizationLevel.Release);
-        VmEncoder.TryEncode(VmFixHarness.Find(module, "Lib", "Emoji"), EmptyIds, new VmMemberTables(), out var code, out _)
+        var tables = new VmMemberTables();
+        VmEncoder.TryEncode(VmFixHarness.Find(module, "Lib", "Emoji"), EmptyIds, tables, out var code, out _)
             .ShouldBeTrue();
-        Encoding.UTF8.GetString(code, 3, BitConverter.ToUInt16(code, 1)).ShouldBe("x\U0001F600y");
+        code[0].ShouldBe((byte)VmOp.LdstrPool);
+        var idx = BitConverter.ToUInt16(code, 1);
+        Encoding.UTF8.GetString(tables.StringPool[idx]).ShouldBe("x\U0001F600y");
     }
 
     // --- Precise static initialization (finding 9) ----------------------------------------
@@ -208,13 +211,17 @@ public class VmEncoderScreeningTests
             ids[methods[i]] = i;
 
         var tables = new VmMemberTables();
+        var encoded = new List<EncodedMethod>(methods.Length);
         var blobs = new byte[methods.Length][];
         var starts = new int[methods.Length];
         var offset = 0;
         for (var i = 0; i < methods.Length; i++)
         {
-            VmEncoder.TryEncode(methods[i], ids, tables, out blobs[i], out var reason)
+            VmEncoder.TryEncode(
+                    methods[i], ids, tables,
+                    out blobs[i], out var localCount, out var maxStack, out var ehClauses, out var reason)
                 .ShouldBeTrue($"{methods[i].Name}: {reason}");
+            encoded.Add(new EncodedMethod(methods[i], blobs[i], localCount, maxStack, ehClauses));
             starts[i] = offset;
             offset += blobs[i].Length;
         }
@@ -222,6 +229,10 @@ public class VmEncoderScreeningTests
         var code = blobs.SelectMany(b => b).ToArray();
         var identity = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
         var xorKey = new byte[8];
+        var poolKey = new byte[32];
+        var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
+        var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
+        var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
         VmSeed.Apply(code, starts, identity, xorKey);
         var context = Obfy.Core.Pipeline.PipelineContext.ForAssembly(module, new Obfy.Core.Models.ObfySettings());
         var vmType = VmImporter.Import(
@@ -229,7 +240,12 @@ public class VmEncoderScreeningTests
             tables.Methods, tables.Fields, tables.Types,
             methods.Select(m => VmFixHarness.Strip(m.MethodSig.RetType).ToTypeDefOrRef()).ToList(),
             methods.SelectMany(m => m.Parameters).Select(p => VmFixHarness.Strip(p.Type).ToTypeDefOrRef()).ToList(),
-            methods.Select(m => m.Parameters.Count).ToArray());
+            methods.Select(m => m.Parameters.Count).ToArray(),
+            strPoolBlob: strPoolBlob,
+            constPoolBlob: constPoolBlob,
+            poolKey: poolKey,
+            ehStarts: ehStarts,
+            ehTable: ehTable);
         var run = vmType.FindMethod("Run")!;
         for (var i = 0; i < methods.Length; i++)
             VmImporter.WriteStub(methods[i], run, i);

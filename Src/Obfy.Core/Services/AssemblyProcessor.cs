@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using dnlib.DotNet;
 using dnlib.DotNet.Writer;
 using Microsoft.Extensions.Logging;
@@ -14,6 +15,8 @@ namespace Obfy.Core.Services;
 /// </summary>
 public class AssemblyProcessor : IAssemblyProcessor
 {
+    private static readonly ConditionalWeakTable<ModuleDef, WebcilMetadata> WebcilMetadataByModule = new();
+
     private readonly ILogger<AssemblyProcessor> _logger;
     private readonly IReadOnlyList<IPePostProcessor> _postProcessors;
 
@@ -42,8 +45,24 @@ public class AssemblyProcessor : IAssemblyProcessor
         // memory-maps and locks the file for the module's lifetime, which blocks in-place output and
         // leaves the input locked if a later stage fails. Reading the bytes up front avoids the lock.
         var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken).ConfigureAwait(false);
+        WebcilMetadata? webcilMetadata = null;
+        var isWasmExtension = Path.GetExtension(fullPath).Equals(".wasm", StringComparison.OrdinalIgnoreCase);
+        if (WebcilContainer.IsWebcilWasm(bytes))
+        {
+            if (!WebcilContainer.TryUnwrap(bytes, out var peBytes, out webcilMetadata))
+                throw new InvalidOperationException("File is a WebAssembly module but not a .NET Webcil container.");
+            bytes = peBytes;
+        }
+        else if (isWasmExtension || WebcilContainer.HasWasmMagic(bytes))
+        {
+            throw new InvalidOperationException("File is a WebAssembly module but not a .NET Webcil container.");
+        }
+
         var module = ModuleDefMD.Load(bytes, moduleContext);
         module.Location = fullPath;
+
+        if (webcilMetadata is not null)
+            WebcilMetadataByModule.AddOrUpdate(module, webcilMetadata);
 
         if (moduleContext.AssemblyResolver is AssemblyResolver resolver)
         {
@@ -58,6 +77,7 @@ public class AssemblyProcessor : IAssemblyProcessor
 
         var context = PipelineContext.ForAssembly(module, settings);
         context.InputPath = path;
+        context.WebcilMetadata = webcilMetadata;
 
         return context;
     }
@@ -189,7 +209,7 @@ public class AssemblyProcessor : IAssemblyProcessor
     /// temporary file and leaves an existing target (including an in-place output that is also the
     /// input) exactly as it was.
     /// </remarks>
-    public Task SaveAsync(PipelineContext context, string outputPath, CancellationToken cancellationToken = default)
+    public async Task SaveAsync(PipelineContext context, string outputPath, CancellationToken cancellationToken = default)
     {
         if (context.Module == null)
         {
@@ -198,6 +218,10 @@ public class AssemblyProcessor : IAssemblyProcessor
 
         cancellationToken.ThrowIfCancellationRequested();
         _logger.LogDebug("Saving obfuscated assembly");
+
+        var webcilMetadata = context.WebcilMetadata;
+        if (webcilMetadata is null)
+            WebcilMetadataByModule.TryGetValue(context.Module, out webcilMetadata);
 
         var targetPath = Path.GetFullPath(outputPath);
 
@@ -268,6 +292,13 @@ public class AssemblyProcessor : IAssemblyProcessor
             if (strongNameKey is not null)
                 AssemblySigner.SignInPlace(tempPath, strongNameKey);
 
+            if (webcilMetadata is not null)
+            {
+                var peBytes = await File.ReadAllBytesAsync(tempPath, cancellationToken).ConfigureAwait(false);
+                var wasmBytes = WebcilContainer.Wrap(peBytes, webcilMetadata);
+                await File.WriteAllBytesAsync(tempPath, wasmBytes, cancellationToken).ConfigureAwait(false);
+            }
+
             ReplaceTarget(tempPath, targetPath, targetExisted);
         }
         catch (Exception ex) when (targetExisted && ex is not OperationCanceledException)
@@ -287,8 +318,6 @@ public class AssemblyProcessor : IAssemblyProcessor
         }
 
         _logger.LogDebug("Assembly saved successfully");
-
-        return Task.CompletedTask;
     }
 
     /// <summary>

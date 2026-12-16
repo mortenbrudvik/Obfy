@@ -64,7 +64,7 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-025](#obf-025--in-memory-il-integrity-hashing-multi-point-verification--authenticode-compatibility) | Wave 2 | P1 | Hardening | `AntiTamper` | Done | In-memory IL integrity hashing, multi-point verification & Authenticode compatibility |
 | [OBF-026](#obf-026--live-method-decompiler-breaking-il-constructs) | Wave 2 | P2 | Hardening | `AntiDecompiler` | Done | Live-method decompiler-breaking IL constructs |
 | [OBF-027](#obf-027--csprng-stream-cipher-encrypted-rva-table-memory-scrubbing--lazy-per-type-decryption) | Wave 2 | P0 | Hardening | `MethodEncryption` | In Progress | CSPRNG stream cipher, encrypted RVA table, memory scrubbing & lazy per-type decryption |
-| [OBF-028](#obf-028--rolling-keystream-encrypted-vm-pools-superoperators--obfuscated-member-resolvers) | Wave 2 | P0 | Hardening | `Virtualization` | In Progress | Rolling keystream, encrypted VM pools, superoperators & obfuscated member resolvers |
+| [OBF-028](#obf-028--rolling-keystream-encrypted-vm-pools-superoperators--obfuscated-member-resolvers) | Wave 2 | P0 | Hardening | `Virtualization` | Done | Rolling keystream, encrypted VM pools, superoperators & obfuscated member resolvers |
 | [OBF-029](#obf-029--native-packer-bootstrap-encryption-white-box-key-derivation--host-integrity-forwarding) | Wave 2 | P0 | Hardening | `NativePacker` / `host.c` / `PackedBootstrap` | In Progress | Bootstrap encryption, white-box key derivation, native anti-debug & host integrity forwarding |
 | [OBF-030](#obf-030--managed-launcher-payload-encryption-self-obfuscation--secure-memory-zeroing) | Wave 2 | P0 | Hardening | `ManagedLauncherPacker` | In Progress | Managed launcher payload encryption, launcher self-obfuscation & secure memory zeroing |
 | [OBF-031](#obf-031--genericparam--entrypoint-renaming-internal-virtual-renaming--metadata-granularity) | Wave 2 | P1 | Hardening | `SymbolRenaming` / `MetadataRemoval` | Done | `GenericParam`/entry-point/internal-virtual renaming & split metadata settings |
@@ -73,8 +73,8 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-034](#obf-034--distributed-stack-allocated-inline-strings-stackalloc-char) | Wave 3 | P1 | New Technique | IL / AOT | Done | Distributed stack-allocated inline strings (`stackalloc char[]`) |
 | [OBF-035](#obf-035--noinlining-method-outlining--encoded-call-trampolines) | Wave 3 | P1 | New Technique | IL / AOT | Done | `[NoInlining]` method outlining & encoded call trampolines |
 | [OBF-036](#obf-036--overload-induction-renaming) | Wave 3 | P1 | New Technique | IL | Done | Overload induction renaming |
-| [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Wave 3 | P1 | New Technique | AOT / Blazor / Unity | Open | Native Webcil (`.wasm`) container support + Unity/Blazor exclusions & `link.xml` generation |
-| [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | Open | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
+| [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Wave 3 | P1 | New Technique | AOT / Blazor / Unity | Done | Native Webcil (`.wasm`) container support + Unity/Blazor exclusions & `link.xml` generation |
+| [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | In Progress | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
 | [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Wave 3 | P2 | New Technique | Metadata | Open | Full XAML / BAML resource rewriting (WPF / WinUI / MAUI) |
 | [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | Wave 3 | P2 | New Technique | Native / JIT | Open | On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` |
 | [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Open | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
@@ -966,8 +966,9 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-028 — Rolling keystream, encrypted VM pools, superoperators & obfuscated member resolvers
 
-- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `Virtualization` (`Vm.cs`, `VmImporter.cs`, `VmSeed.cs`, `VmEncoder.cs`) · **Status:** In Progress
-- **Progress (Wave 2 Phase 1):** Added IP-dependent rolling keystream (`VmSeed.KeyByte` / `Vm.KeyByte`), masked `_opMap`/`_xorKey`/method-ID dispatch (`_idMask`), exact-size `_localCounts`/`_maxStacks` frames, `VmOp.Switch` support (with stack-underflow guard in `VmEncoder`), and cached `Ldstr` literals (`ConcurrentDictionary`). Remaining: removing static `_opMap`/`_xorKey` arrays from `Vm..cctor`, encrypted VM string/constant pools, superoperators & polymorphic handlers, scrambled method IDs/obfuscated resolvers, and complexity-prioritized method selection.
+- **Wave:** Wave 2 · **Priority:** P0 · **Category:** Hardening · **Area:** `Virtualization` (`Vm.cs`, `VmImporter.cs`, `VmSeed.cs`, `VmEncoder.cs`) · **Status:** Done
+- **Progress (Wave 2 Phase 1):** Added IP-dependent rolling keystream (`VmSeed.KeyByte` / `Vm.KeyByte`), masked `_opMap`/`_xorKey`/method-ID dispatch (`_idMask`), exact-size `_localCounts`/`_maxStacks` frames, `VmOp.Switch` support (with stack-underflow guard in `VmEncoder`), and cached `Ldstr` literals (`ConcurrentDictionary`).
+- **Progress (Wave 5B):** Completed encrypted VM string & constant pools (`_strPoolBlob` / `_constPoolBlob` / `_poolKey` bound to `<AntiTamper>.UnmaskKey()` with `Volatile` cached `ReadPoolString`), 8 merged superoperators (`LdlocLdcI4Add`, `LdlocIncStloc`, `LdlocLdlocAdd`, `Ldarg0Ldarg1Add`, `LdlocLdcI4Blt`, `LdlocLdlocBlt`, `LdargLdcI4Add`, `LdcI4Stloc`), masked `_opMap`/`_xorKey`/`_poolKey`/`_idMask` RVA initialization, and complexity-prioritized method selection.
 - **Where:**
   - [Vm.cs:21-43, 55-120](../Src/Obfy.VmRuntime/Vm.cs#L21-L120)
   - [VmSeed.cs:40-99](../Src/Obfy.Core/Virtualization/VmSeed.cs#L40-L99)
@@ -1229,7 +1230,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-037 — Native Webcil (`.wasm`) container support + automatic Unity/Blazor exclusions & `link.xml`
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** AOT / Blazor / Unity · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** AOT / Blazor / Unity · **Status:** Done
+- **Progress (Wave 5A):** Implemented pure-C# Webcil v0/v1 `.wasm` unwrap/rewrap (`WebcilContainer`, active & passive data segments, memory growth & imported-global-aware `webcilSize` global patching, overflow/LEB128 validation), automatic `BlazorWasm` profile gating for `.wasm` targets across single-file and closed-set pipelines (and clean rejection in `MergeAndObfuscateAsync`), scoped Unity/Blazor rename-only exclusions (`PlatformExclusions` + `SymbolRenamingObfuscator` so component/lifecycle method bodies stay fully protected), and post-rename Unity `link.xml` generation (`UnityLinkXmlGenerator`).
 - **Threat Addressed:**
   - Modern .NET 8/9/10 Blazor WebAssembly publishes `_framework/*.wasm` assemblies packaged inside **Webcil** containers (`.wasm` wrapping CLI metadata instead of PE `MZ` headers), which `ModuleDefMD.Load` cannot load directly today.
   - Unity IL2CPP stripping (`UnityLinker`) and .NET trimming (`ILLink`) aggressively strip reflection targets (such as `Obfy.Runtime.Vm` or reflection-accessed types) unless preserved via `link.xml` / `[DynamicDependency]` / `TrimmerRootDescriptor.xml`.
@@ -1252,7 +1254,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-038 — Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs)
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** VM (`Obfy.VmRuntime`, `VmEncoder`, `VmImporter`) · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** VM (`Obfy.VmRuntime`, `VmEncoder`, `VmImporter`) · **Status:** In Progress
+- **Progress (Wave 5B):** Completed managed EH (`catch`/`finally`/`fault`/`using`/`rethrow`, nested `finally`/abort unwinding, and `CallVm` cross-frame unwind), `OpCodes.Switch`, encrypted VM pools, and 8 superoperators across both `Default` and reflection-free AOT/Unity/Blazor profiles; remaining: polymorphic Approach-B per-build handler mutation and generics/`byref`/custom structs.
 - **Threat Addressed:** As noted in [Roadmap.md](Roadmap.md) (`PF-08 remaining`), `Obfy.VmRuntime` currently compiles one fixed `Obfy.VmRuntime.dll` (`Vm.cs`) shipped as an embedded resource — every Obfy-protected app shares the exact same interpreter C# structure, 77-opcode ISA (`VmOp`), `switch` loop, and `VmValue`/`Frame` layout. Additionally, any method using `try/catch/finally`, `switch`, generics, `byref` (`ref`/`out`), or custom structs/`Nullable<T>` is skipped!
 - **Architecture Fit:** Evolve `Obfy.VmRuntime` into a **per-build polymorphic VM generator ("Approach B")** emitted dynamically (using Roslyn/IL generation, or IL-templated handler recombination + dead/shuffled handlers) paired with ISA expansions in `VmIsa`/`VmEncoder`:
 - **Profile Compatibility:**
@@ -1447,7 +1450,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [ ] **OBF-025** _(In Progress)_ Implement Authenticode `CheckSum` & `DataDirectory[4]` exclusion in `AntiTamper` / `AssemblyHashComputer` _(remaining: in-memory IL hashing / `AllowInMemoryLoad`, remove single `_v`, multi-point verification)_
 - [x] **OBF-026** Replace dead junk loops in `AntiDecompiler` with verifiable live-method decompiler-breaking constructs (`ExceptionHandlerType.Filter`, `endfilter`, dead `Switch`, irreducible 2-entry loop, and `ControlFlowFlattener` preamble compatibility)
 - [ ] **OBF-027** Upgrade `MethodEncryption` to per-method CSPRNG stream cipher, encrypted RVA-located metadata table, batched `VirtualProtect`, post-decrypt `_blob` zeroing, and lazy per-type mode
-- [ ] **OBF-028** _(In Progress)_ Harden `Virtualization`: rolling IP-dependent keystream, masked dispatch, `VmOp.Switch`, exact-size frames, and cached `Ldstr` _(remaining: removing static `_opMap`/`_xorKey`, encrypted pools, superoperators, obfuscated resolvers, complexity selection)_
+- [x] **OBF-028** Harden `Virtualization`: rolling IP-dependent keystream, masked `_opMap`/`_xorKey`/`_poolKey`/`_idMask`, encrypted VM string/constant pools bound to `AntiTamper`, 8 merged superoperators, `VmOp.Switch`, complexity-prioritized method selection, exact-sized frames, and cached `Ldstr` / `ReadPoolString`
 - [ ] **OBF-029** Harden `NativePacker` / `host.c` / `PackedBootstrap`: encrypt & obfuscate `BOOTSTRAP`, white-box/host-hash key derivation, authenticate `.runtimeconfig.json`, strip `DOTNET_*` hook vars, add native anti-debug, `FILE_SHARE_READ`, pinned `byte[]`, and forward host integrity digest
 - [ ] **OBF-030** _(In Progress)_ Harden `ManagedLauncherPacker`: AES-256-GCM encrypt payload under randomized resource name, self-obfuscate launcher (`StringEncryption` + `ControlFlow` + `SymbolRenaming`), pin & zero memory, and respect `.NET 8+` payload TFMs _(remaining: compression, `ConstantEncryption`/`MetadataRemoval` on launcher, clean/replace raw payload option)_
 - [ ] **OBF-031** _(In Progress)_ Harden `SymbolRenaming` & `MetadataRemoval`: `GenericParam` renaming, granular XAML preservation, 6 extra removable attributes, and opt-in `StripAssemblyMetadata` done _(remaining: `EntryPoint` renaming, closed-set internal virtual/interface renaming, opt-in `StripNullabilityAttributes` settings split)_
@@ -1459,8 +1462,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [x] **OBF-034** Implement distributed inline `char[]` string decoding (`StringEncryption.InlineStrings`) with zero central table or `Aes` across all 4 profiles
 - [x] **OBF-035** Implement `[NoInlining]` method outlining & encoded call trampolines (all 4 profiles)
 - [x] **OBF-036** Implement overload induction renaming (signature-scoped name reuse across single-module and closed-set pipelines)
-- [ ] **OBF-037** Add native Webcil (`.wasm`) container support + automatic Unity/Blazor exclusions and `link.xml` / `ILLink.Descriptors.xml` generation
-- [ ] **OBF-038** Build polymorphic Approach-B VM generator and expand ISA (EH `try/catch/finally`, `switch`, generics, `byref`/structs)
+- [x] **OBF-037** Add native Webcil (`.wasm`) container support + automatic Unity/Blazor rename exclusions and `link.xml` generation
+- [ ] **OBF-038** _(In Progress)_ Expanded ISA (`catch`/`finally`/`fault`/`using`/`rethrow` EH, `OpCodes.Switch`, encrypted VM pools, and 8 superoperators across `Default` and reflection-free AOT/Unity/Blazor profiles) _(remaining: polymorphic Approach-B per-build handler mutation and generics/`byref`/custom structs)_
 - [ ] **OBF-039** Implement full XAML / BAML resource rewriting (WPF / WinUI / MAUI opt-in)
 - [ ] **OBF-040** Implement on-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` (Windows x64)
 - [ ] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`

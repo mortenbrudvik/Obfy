@@ -2,6 +2,7 @@ using dnlib.DotNet;
 using Microsoft.CodeAnalysis.CSharp;
 using Obfy.Core.Models;
 using Obfy.Core.Obfuscators.Assembly;
+using Obfy.Core.Utilities;
 
 namespace Obfy.Core.Pipeline;
 
@@ -69,6 +70,12 @@ public class PipelineContext
     /// Set when method-body encryption was injected. The writer XOR-encrypts IL after RVAs are known.
     /// </summary>
     public MethodEncryptionMetadata? MethodEncryptionMetadata { get; set; }
+
+    /// <summary>
+    /// Original Webcil WASM container metadata when the input assembly was unwrapped from a <c>.wasm</c>
+    /// container. When non-null, <see cref="Services.AssemblyProcessor"/> wraps the saved PE back into Webcil <c>.wasm</c>.
+    /// </summary>
+    public WebcilMetadata? WebcilMetadata { get; set; }
 
     /// <summary>
     /// Injected <c>Obfy.Runtime</c> helper types and their flatten/rename/encrypt policy.

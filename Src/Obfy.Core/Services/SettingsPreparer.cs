@@ -53,17 +53,60 @@ internal static class SettingsPreparer
     }
 
     /// <summary>
-    /// Applies <see cref="RuntimeProfileGating"/> to <paramref name="settings"/> in place, logs each
-    /// warning (safe fixed text, no user data), and returns the generated warnings.
+    /// Applies <see cref="RuntimeProfileGating"/> and <see cref="PlatformExclusions.ApplyProfileExclusions"/>
+    /// to <paramref name="settings"/> in place, logs each warning (safe fixed text, no user data),
+    /// and returns the generated warnings.
     /// </summary>
     public static List<string> ApplyRuntimeProfileGating(ObfySettings settings, ILogger logger)
     {
         var warnings = new List<string>();
         RuntimeProfileGating.Apply(settings, warnings);
+        PlatformExclusions.ApplyProfileExclusions(settings, warnings);
         foreach (var warning in warnings)
             logger.LogWarning("{Warning}", warning);
 
         return warnings;
+    }
+
+    /// <summary>
+    /// Forces <see cref="RuntimeProfile.BlazorWasm"/> gating on <paramref name="settings"/> when a Webcil
+    /// (<c>.wasm</c>) target was loaded under another profile, disabling PE-only passes and recording warnings.
+    /// </summary>
+    public static List<string> ApplyWebcilBlazorGating(
+        ObfySettings settings,
+        ICollection<string> warnings,
+        ILogger logger)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        ArgumentNullException.ThrowIfNull(warnings);
+        ArgumentNullException.ThrowIfNull(logger);
+
+        if (settings.RuntimeProfile == RuntimeProfile.BlazorWasm)
+            return [];
+
+        var previous = settings.RuntimeProfile;
+        settings.RuntimeProfile = RuntimeProfile.BlazorWasm;
+
+        var added = new List<string>();
+        var switchWarning =
+            $"Webcil (.wasm) target detected with {RuntimeProfileGating.Describe(previous)} profile: " +
+            $"switching to {RuntimeProfileGating.Describe(RuntimeProfile.BlazorWasm)} " +
+            "(PE-only passes MethodEncryption, AntiTamper, AntiDump, DependencyEmbedding, and Packing are disabled for Webcil .wasm targets).";
+        warnings.Add(switchWarning);
+        added.Add(switchWarning);
+        logger.LogWarning("{Warning}", switchWarning);
+
+        var gatingWarnings = ApplyRuntimeProfileGating(settings, logger);
+        foreach (var warning in gatingWarnings)
+        {
+            if (!warnings.Contains(warning, StringComparer.Ordinal))
+            {
+                warnings.Add(warning);
+                added.Add(warning);
+            }
+        }
+
+        return added;
     }
 
     /// <summary>

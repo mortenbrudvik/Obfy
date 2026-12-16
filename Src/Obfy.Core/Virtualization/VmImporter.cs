@@ -38,7 +38,13 @@ public static class VmImporter
         bool staticDispatchOnly = false,
         IReadOnlyList<TypeSig>? returnTypeSigs = null,
         IReadOnlyList<TypeSig>? argumentTypeSigs = null,
-        IReadOnlyList<byte>? methodCallFlags = null)
+        IReadOnlyList<byte>? methodCallFlags = null,
+        byte[]? strPoolBlob = null,
+        byte[]? constPoolBlob = null,
+        byte[]? poolKey = null,
+        byte poolKeyMask = 0,
+        int[]? ehStarts = null,
+        int[]? ehTable = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(code);
@@ -99,7 +105,13 @@ public static class VmImporter
         ReplaceCctor(
             context, vmType, dest, code, starts, opMap, xorKey, methods, fields, fieldIsStatic, types, returnTypes,
             argumentTypes, argumentCounts, localCounts, maxStacks, opMapMask, xorKeyMask, idMask, effectiveStaticOnly,
-            returnTypeSigs, argumentTypeSigs, methodCallFlags);
+            returnTypeSigs, argumentTypeSigs, methodCallFlags,
+            strPoolBlob ?? Array.Empty<byte>(),
+            constPoolBlob ?? Array.Empty<byte>(),
+            poolKey,
+            poolKeyMask,
+            ehStarts ?? Array.Empty<int>(),
+            ehTable ?? Array.Empty<int>());
         RuntimeInjection.Register(context, vmType, RuntimeHelperOptions.Interpreter);
         return vmType;
     }
@@ -550,7 +562,13 @@ public static class VmImporter
         bool staticDispatchOnly,
         IReadOnlyList<TypeSig>? returnTypeSigs,
         IReadOnlyList<TypeSig>? argumentTypeSigs,
-        IReadOnlyList<byte>? methodCallFlags)
+        IReadOnlyList<byte>? methodCallFlags,
+        byte[] strPoolBlob,
+        byte[] constPoolBlob,
+        byte[]? poolKey,
+        byte poolKeyMask,
+        int[] ehStarts,
+        int[] ehTable)
     {
         var existing = vmType.FindStaticConstructor();
         if (existing is not null)
@@ -559,6 +577,12 @@ public static class VmImporter
         var init = vmType.FindMethod("Init")
             ?? throw new InvalidOperationException(
                 "Virtualization failed: Obfy.Runtime.Vm.Init was not found after import.");
+        var initPools = vmType.FindMethod("InitPools")
+            ?? throw new InvalidOperationException(
+                "Virtualization failed: Obfy.Runtime.Vm.InitPools was not found after import.");
+        var initEh = vmType.FindMethod("InitEh")
+            ?? throw new InvalidOperationException(
+                "Virtualization failed: Obfy.Runtime.Vm.InitEh was not found after import.");
         var initStatic = vmType.FindMethod("InitStatic")
             ?? throw new InvalidOperationException(
                 "Virtualization failed: Obfy.Runtime.Vm.InitStatic was not found after import.");
@@ -600,6 +624,19 @@ public static class VmImporter
         for (var i = 0; i < effectiveXorKey.Length; i++)
             maskedXorKey[i] = (byte)(effectiveXorKey[i] ^ (byte)(xorKeyMask ^ (i * 17)));
 
+        var effectivePoolKey = poolKey is { Length: 32 } ? poolKey : new byte[32];
+        if (bridgeUnmask is not null && bridgeSecret is not null)
+        {
+            var bridgePoolKey = new byte[effectivePoolKey.Length];
+            for (var i = 0; i < effectivePoolKey.Length; i++)
+                bridgePoolKey[i] = (byte)(effectivePoolKey[i] ^ bridgeSecret[i % bridgeSecret.Length]);
+            effectivePoolKey = bridgePoolKey;
+        }
+
+        var maskedPoolKey = new byte[effectivePoolKey.Length];
+        for (var i = 0; i < effectivePoolKey.Length; i++)
+            maskedPoolKey[i] = (byte)(effectivePoolKey[i] ^ (byte)(poolKeyMask ^ (i * 29)));
+
         var cctor = new MethodDefUser(
             ".cctor",
             MethodSig.CreateStatic(dest.CorLibTypes.Void),
@@ -634,12 +671,28 @@ public static class VmImporter
         body.Instructions.Add(staticDispatchOnly ? Instruction.Create(OpCodes.Ldc_I4_1) : Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, initStatic));
 
+        EmitByteArray(body, dest, vmType, strPoolBlob, initArray, "rva_strPool");
+        EmitByteArray(body, dest, vmType, constPoolBlob, initArray, "rva_constPool");
+        EmitByteArray(body, dest, vmType, maskedPoolKey, initArray, "rva_poolKey");
+        body.Instructions.Add(Instruction.CreateLdcI4(poolKeyMask));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, initPools));
+
+        EmitIntArray(body, dest, vmType, ehStarts, initArray, "rva_ehStarts");
+        EmitIntArray(body, dest, vmType, ehTable, initArray, "rva_ehTable");
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, initEh));
+
         if (bridgeUnmask is not null && bridgeSecret is not null)
         {
             var xorKeyField = vmType.FindField("_xorKey")
                 ?? throw new InvalidOperationException(
                     "Virtualization failed: Obfy.Runtime.Vm._xorKey was not found after import.");
             body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, xorKeyField));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, bridgeUnmask));
+
+            var poolKeyField = vmType.FindField("_poolKey")
+                ?? throw new InvalidOperationException(
+                    "Virtualization failed: Obfy.Runtime.Vm._poolKey was not found after import.");
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, poolKeyField));
             body.Instructions.Add(Instruction.Create(OpCodes.Call, bridgeUnmask));
         }
 
@@ -749,7 +802,8 @@ public static class VmImporter
         "CoerceFloatSlotType",
         "CastRef",
         "SameUnderlyingType",
-        "UnderlyingOrSelf"
+        "UnderlyingOrSelf",
+        "MatchesExceptionTypeFallback"
     ];
 
     private static MethodDef? FindAntiTamperUnmaskMethod(ModuleDef module)

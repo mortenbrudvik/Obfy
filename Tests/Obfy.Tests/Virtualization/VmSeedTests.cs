@@ -20,7 +20,7 @@ public class VmSeedTests : IDisposable
         var map = VmSeed.CreateOpMap(new byte[32]);
         map.Length.ShouldBe(256);
         var used = map.Where(b => b != 0xFF).OrderBy(b => b).ToArray();
-        used.ShouldBe(Enumerable.Range(1, 78).Select(i => (byte)i).ToArray());
+        used.ShouldBe(Enumerable.Range(1, VmSeed.OpCount).Select(i => (byte)i).ToArray());
     }
 
     [Fact]
@@ -99,13 +99,21 @@ public class VmSeedTests : IDisposable
             var method = type!.FindMethod(methodName);
             method.ShouldNotBeNull($"method '{typeName}.{methodName}' was not found");
             var tables = new VmMemberTables();
-            VmEncoder.TryEncode(method!, new Dictionary<MethodDef, int>(), tables, out var code, out var skipReason)
+            VmEncoder.TryEncode(
+                    method!, new Dictionary<MethodDef, int>(), tables,
+                    out var code, out _, out _, out var ehClauses, out var skipReason)
                 .ShouldBeTrue($"expected encode to succeed, skipReason={skipReason}");
             skipReason.ShouldBeNull();
 
             var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
             var opMap = VmSeed.CreateOpMap(seed);
             var xorKey = VmSeed.CreateXorKey(seed);
+            var poolKey = VmSeed.CreatePoolKey(seed);
+            var poolKeyMask = VmSeed.CreatePoolKeyMask(seed);
+            var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
+            var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
+            var (ehStarts, ehTable) = VmEncoder.PackEhTables(
+                [new EncodedMethod(method!, code, 0, 0, ehClauses)]);
             opMap.SequenceEqual(Enumerable.Range(0, 256).Select(i => (byte)i)).ShouldBeFalse();
             xorKey.SequenceEqual(new byte[8]).ShouldBeFalse();
             var original = code.ToArray();
@@ -122,7 +130,13 @@ public class VmSeedTests : IDisposable
                 methods: tables.Methods,
                 fields: tables.Fields,
                 types: tables.Types,
-                returnTypes: new[] { method!.MethodSig.RetType.ToTypeDefOrRef() });
+                returnTypes: new[] { method!.MethodSig.RetType.ToTypeDefOrRef() },
+                strPoolBlob: strPoolBlob,
+                constPoolBlob: constPoolBlob,
+                poolKey: poolKey,
+                poolKeyMask: poolKeyMask,
+                ehStarts: ehStarts,
+                ehTable: ehTable);
             var run = vmType.FindMethod("Run");
             run.ShouldNotBeNull();
             VmImporter.WriteStub(method, run!, id: 0);

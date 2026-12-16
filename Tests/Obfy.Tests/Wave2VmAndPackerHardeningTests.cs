@@ -233,16 +233,16 @@ public class Wave2VmAndPackerHardeningTests
         xorKeyMask.ShouldNotBe((byte)0);
         idMask.ShouldNotBe(0);
 
-        // Raw RVA opMap blob is masked (does NOT contain the plaintext 1..78 permutation).
+        // Raw RVA opMap blob is masked (does NOT contain the plaintext 1..OpCount permutation).
         var rawUsed = opMapBlob.Where(b => b != 0xFF).OrderBy(b => b).ToArray();
-        rawUsed.ShouldNotBe(Enumerable.Range(1, 78).Select(i => (byte)i).ToArray());
+        rawUsed.ShouldNotBe(Enumerable.Range(1, VmSeed.OpCount).Select(i => (byte)i).ToArray());
 
-        // Unmasking opMap recovers the exact 1..78 permutation.
+        // Unmasking opMap recovers the exact 1..OpCount permutation.
         var unmaskedOpMap = new byte[256];
         for (var i = 0; i < 256; i++)
             unmaskedOpMap[i] = (byte)(opMapBlob[i] ^ (byte)(opMapMask ^ (i * 31)));
         unmaskedOpMap.Where(b => b != 0xFF).OrderBy(b => b).ToArray()
-            .ShouldBe(Enumerable.Range(1, 78).Select(i => (byte)i).ToArray());
+            .ShouldBe(Enumerable.Range(1, VmSeed.OpCount).Select(i => (byte)i).ToArray());
 
         // Raw xorKey differs from the unmasked key.
         var unmaskedXorKey = new byte[8];

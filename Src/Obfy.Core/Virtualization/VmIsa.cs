@@ -24,10 +24,31 @@ public enum VmOp : byte
     Newarr = 64, Ldlen = 65,
     LdelemI4 = 66, LdelemI8 = 67, LdelemR4 = 68, LdelemR8 = 69, LdelemRef = 70,
     StelemI4 = 71, StelemI8 = 72, StelemR4 = 73, StelemR8 = 74, StelemRef = 75,
-    Throw = 76, Ret = 77, Switch = 78
+    Throw = 76, Ret = 77, Switch = 78,
+    LdstrPool = 79, LdcI4Pool = 80, LdcI8Pool = 81, LdcR4Pool = 82, LdcR8Pool = 83,
+    Leave = 84, Endfinally = 85, Rethrow = 86,
+    LdlocLdcI4Add = 87, LdlocIncStloc = 88, LdlocLdlocAdd = 89, Ldarg0Ldarg1Add = 90,
+    LdlocLdcI4Blt = 91, LdlocLdlocBlt = 92, LdargLdcI4Add = 93, LdcI4Stloc = 94
 }
 
 #if !NETSTANDARD2_0
+/// <summary>
+/// Compact managed exception-handling clause emitted per virtualized method.
+/// </summary>
+internal readonly record struct VmEhClause(
+    ushort TryStart,
+    ushort TryEnd,
+    ushort HandlerStart,
+    ushort HandlerEnd,
+    byte Kind,
+    ushort CatchTypeIdx)
+{
+    public const byte KindCatch = 0;
+    public const byte KindFinally = 1;
+    public const byte KindFault = 2;
+    public const ushort NoCatchType = 0xFFFF;
+}
+
 /// <summary>
 /// Encoded widths for internal VM opcodes. Used to walk a blob before permutation/XOR.
 /// </summary>
@@ -43,8 +64,11 @@ public static class VmIsa
 
         var size = (VmOp)blob[offset] switch
         {
-            VmOp.Ldarg or VmOp.Starg or VmOp.Ldloc or VmOp.Stloc => 2,
-            VmOp.LdcI4 or VmOp.LdcR4 => 5,
+            VmOp.Ldarg or VmOp.Starg or VmOp.Ldloc or VmOp.Stloc
+                or VmOp.LdlocIncStloc => 2,
+            VmOp.LdcI4 or VmOp.LdcR4 or VmOp.LdlocLdlocBlt => 5,
+            VmOp.LdlocLdcI4Add or VmOp.LdargLdcI4Add or VmOp.LdcI4Stloc => 6,
+            VmOp.LdlocLdcI4Blt => 8,
             VmOp.LdcI8 or VmOp.LdcR8 => 9,
             VmOp.Ldstr => LdstrSize(blob, offset),
             VmOp.Switch => SwitchSize(blob, offset),
@@ -55,7 +79,10 @@ public static class VmIsa
                 or VmOp.Newobj or VmOp.Call or VmOp.Callvirt
                 or VmOp.Ldfld or VmOp.Stfld or VmOp.Ldsfld or VmOp.Stsfld
                 or VmOp.Box or VmOp.UnboxAny or VmOp.Castclass or VmOp.Isinst
-                or VmOp.Newarr => 3,
+                or VmOp.Newarr
+                or VmOp.LdstrPool or VmOp.LdcI4Pool or VmOp.LdcI8Pool
+                or VmOp.LdcR4Pool or VmOp.LdcR8Pool
+                or VmOp.Leave or VmOp.LdlocLdlocAdd => 3,
             _ => 1
         };
 

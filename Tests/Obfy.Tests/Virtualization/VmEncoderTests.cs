@@ -12,7 +12,7 @@ public class VmEncoderTests
         new Dictionary<MethodDef, int>();
 
     [Fact]
-    public void TryEncode_SimpleAdd_WritesLdcPatternAndRet()
+    public void TryEncode_SimpleAdd_FusesLdarg0Ldarg1AddAndRet()
     {
         var encoded = Encode(body =>
         {
@@ -22,10 +22,26 @@ public class VmEncoderTests
             body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         });
         encoded.ShouldNotBeNull();
+        encoded.Code[0].ShouldBe((byte)VmOp.Ldarg0Ldarg1Add);
+        encoded.Code[1].ShouldBe((byte)VmOp.Ret);
+    }
+
+    [Fact]
+    public void TryEncode_AddWithHigherArg_WritesUnfusedLdargAndAdd()
+    {
+        var encoded = Encode(
+            body =>
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
+                body.Instructions.Add(Instruction.Create(OpCodes.Add));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            },
+            paramCount: 3);
         encoded.Code[0].ShouldBe((byte)VmOp.Ldarg);
         encoded.Code[1].ShouldBe((byte)0);
         encoded.Code[2].ShouldBe((byte)VmOp.Ldarg);
-        encoded.Code[3].ShouldBe((byte)1);
+        encoded.Code[3].ShouldBe((byte)2);
         encoded.Code[4].ShouldBe((byte)VmOp.Add);
         encoded.Code[5].ShouldBe((byte)VmOp.Ret);
     }
@@ -63,7 +79,7 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_Ldstr_WritesUtf8Payload()
+    public void TryEncode_Ldstr_NonEmptyRoutesToStringPool()
     {
         var encoded = Encode(
             body =>
@@ -72,9 +88,10 @@ public class VmEncoderTests
                 body.Instructions.Add(Instruction.Create(OpCodes.Ret));
             },
             paramCount: 0);
-        encoded.Code[0].ShouldBe((byte)VmOp.Ldstr);
-        BitConverter.ToUInt16(encoded.Code, 1).ShouldBe((ushort)2);
-        Encoding.UTF8.GetString(encoded.Code, 3, 2).ShouldBe("hi");
+        encoded.Code[0].ShouldBe((byte)VmOp.LdstrPool);
+        var idx = BitConverter.ToUInt16(encoded.Code, 1);
+        idx.ShouldBe((ushort)0);
+        Encoding.UTF8.GetString(encoded.Tables.StringPool[idx]).ShouldBe("hi");
     }
 
     [Fact]
@@ -110,8 +127,9 @@ public class VmEncoderTests
                 body.Instructions.Add(Instruction.Create(OpCodes.Ret));
             },
             paramCount: 0);
-        VmIsa.EncodedSize(ldstr.Code, 0).ShouldBe(5);
-        VmIsa.EncodedSize(ldstr.Code, 5).ShouldBe(1);
+        VmIsa.EncodedSize(ldstr.Code, 0).ShouldBe(3);
+        VmIsa.EncodedSize(ldstr.Code, 3).ShouldBe(1);
+        VmIsa.EncodedSize([(byte)VmOp.Ldstr, 2, 0, (byte)'h', (byte)'i'], 0).ShouldBe(5);
 
         var ldcI8 = new byte[] { (byte)VmOp.LdcI8, 1, 0, 0, 0, 0, 0, 0, 0 };
         VmIsa.EncodedSize(ldcI8, 0).ShouldBe(9);
@@ -180,24 +198,25 @@ public class VmEncoderTests
         VmIsa.EncodedSize(encoded.Code, 2).ShouldBe(7);
         var target0 = BitConverter.ToUInt16(encoded.Code, 5);
         var target1 = BitConverter.ToUInt16(encoded.Code, 7);
-        encoded.Code[target0].ShouldBe((byte)VmOp.LdcI4);
-        BitConverter.ToInt32(encoded.Code, target0 + 1).ShouldBe(10);
-        encoded.Code[target1].ShouldBe((byte)VmOp.LdcI4);
-        BitConverter.ToInt32(encoded.Code, target1 + 1).ShouldBe(20);
+        encoded.Code[target0].ShouldBe((byte)VmOp.LdcI4Pool);
+        encoded.Tables.ConstantPool[BitConverter.ToUInt16(encoded.Code, target0 + 1)].ShouldBe(10L);
+        encoded.Code[target1].ShouldBe((byte)VmOp.LdcI4Pool);
+        encoded.Tables.ConstantPool[BitConverter.ToUInt16(encoded.Code, target1 + 1)].ShouldBe(20L);
     }
 
     [Fact]
-    public void TryEncode_Eh_Skips()
+    public void TryEncode_EhFilter_Skips()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
-        var method = CreateInt32Method(type, "WithEh", 0);
+        var method = CreateInt32Method(type, "WithFilterEh", 0);
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-        method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Filter)
         {
             TryStart = method.Body.Instructions[0],
             TryEnd = method.Body.Instructions[1],
+            FilterStart = method.Body.Instructions[0],
             HandlerStart = method.Body.Instructions[1],
             HandlerEnd = method.Body.Instructions[1]
         });
@@ -873,7 +892,9 @@ public class VmEncoderTests
         VmEncoder.TryEncode(method, EmptyIds, tables, out var code, out var skipReason)
             .ShouldBeTrue();
         skipReason.ShouldBeNull();
-        code[5].ShouldBe((byte)VmOp.Newarr);
+        code[0].ShouldBe((byte)VmOp.LdcI4Pool);
+        tables.ConstantPool[BitConverter.ToUInt16(code, 1)].ShouldBe(2L);
+        code[3].ShouldBe((byte)VmOp.Newarr);
         tables.Types.Count.ShouldBe(1);
     }
 

@@ -145,7 +145,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                     List<MethodDef>? typeOverloadCandidates = null;
                     foreach (var method in type.Methods)
                     {
-                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, virtualGraph))
+                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, virtualGraph, context.Settings.RuntimeProfile))
                             continue;
 
                         if (settings.RenameMethods)
@@ -185,14 +185,15 @@ public class SymbolRenamingObfuscator : IObfuscator
                     closedSetBamlTypes: null,
                     contextXamlTypes,
                     context.Warnings,
-                    genericParamRenames);
+                    genericParamRenames,
+                    context.Settings.RuntimeProfile);
 
                 // Rename fields
                 if (settings.RenameFields)
                 {
                     foreach (var field in type.Fields)
                     {
-                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation))
+                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile))
                         {
                             var newName = _nameGenerator.Generate(field.Name, settings.Mode);
                             fieldRenames[field] = newName;
@@ -645,7 +646,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 List<MethodDef>? typeOverloadCandidates = null;
                 foreach (var method in type.Methods)
                 {
-                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, virtualGraph))
+                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, virtualGraph, moduleSettings.RuntimeProfile))
                         continue;
 
                     if (settings.RenameMethods)
@@ -682,13 +683,14 @@ public class SymbolRenamingObfuscator : IObfuscator
                 closedSetBamlTypes,
                 contextXamlTypes,
                 moduleContext.Warnings,
-                plan.GenericParamRenames);
+                plan.GenericParamRenames,
+                moduleSettings.RuntimeProfile);
 
             if (settings.RenameFields)
             {
                 foreach (var field in type.Fields)
                 {
-                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation))
+                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, moduleSettings.RuntimeProfile))
                     {
                         var newName = _nameGenerator.Generate(field.Name, settings.Mode);
                         plan.FieldRenames[field] = newName;
@@ -2018,6 +2020,9 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (IsMemberProtected(member, scope.Settings.Exclusions, scope.Context.Warnings))
             return false;
 
+        if (PlatformExclusions.ShouldPreserveMemberNameForProfile(member, scope.Settings.RuntimeProfile))
+            return false;
+
         var effectiveInclusions = IsRenamableInjectedHelper(scope.Context, type)
             ? EmptyInclusions
             : scope.Settings.Inclusions;
@@ -2862,7 +2867,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         foreach (var property in type.Properties)
         {
             if (IsIndexer(property) &&
-                !CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation))
+                !CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile))
             {
                 blockedIndexerNames ??= new HashSet<string>(StringComparer.Ordinal);
                 blockedIndexerNames.Add(property.Name.String);
@@ -2871,7 +2876,7 @@ public class SymbolRenamingObfuscator : IObfuscator
 
         foreach (var property in type.Properties)
         {
-            if (!CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation))
+            if (!CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile))
                 continue;
 
             var originalName = property.Name.String;
@@ -2923,7 +2928,7 @@ public class SymbolRenamingObfuscator : IObfuscator
     {
         foreach (var evt in type.Events)
         {
-            if (!CanRenameEvent(evt, settings, exclusions, inclusions, context.Warnings, xamlPreservation))
+            if (!CanRenameEvent(evt, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile))
                 continue;
 
             var newName = _nameGenerator.Generate(evt.Name, settings.Mode);
@@ -2987,7 +2992,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         IReadOnlySet<string>? closedSetBamlTypes,
         IReadOnlySet<string>? contextXamlTypes,
         ICollection<string> warnings,
-        Dictionary<GenericParam, string> genericParamRenames)
+        Dictionary<GenericParam, string> genericParamRenames,
+        RuntimeProfile runtimeProfile = RuntimeProfile.Default)
     {
         if ((settings.RenameTypes || settings.RenameParameters) &&
             type.HasGenericParameters &&
@@ -3019,7 +3025,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 if (!method.HasGenericParameters)
                     continue;
 
-                if (!CanRenameMethodGenericParameters(method, settings, exclusions, inclusions, warnings, xamlPreservation))
+                if (!CanRenameMethodGenericParameters(method, settings, exclusions, inclusions, warnings, xamlPreservation, runtimeProfile))
                     continue;
 
                 foreach (var gp in method.GenericParameters)
@@ -3107,7 +3113,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         ExclusionRules exclusions,
         InclusionRules inclusions,
         ICollection<string> warnings,
-        XamlPreservationKind xamlPreservation)
+        XamlPreservationKind xamlPreservation,
+        RuntimeProfile runtimeProfile = RuntimeProfile.Default)
     {
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
@@ -3125,6 +3132,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (IsMemberProtected(method, exclusions, warnings))
+            return false;
+
+        if (PlatformExclusions.ShouldPreserveMemberNameForProfile(method, runtimeProfile))
             return false;
 
         if (!ObfuscationAttributeRules.MatchesInclusions(method.DeclaringType, method, inclusions))
@@ -3153,6 +3163,9 @@ public class SymbolRenamingObfuscator : IObfuscator
 
         for (var current = type; current != null; current = current.DeclaringType)
         {
+            if (PlatformExclusions.ShouldPreserveTypeNameForProfile(current, context.Settings.RuntimeProfile))
+                return true;
+
             if (exclusions.Namespaces.Any(n => MatchesPattern(current.Namespace, n)))
                 return true;
 
@@ -3278,7 +3291,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         InclusionRules inclusions,
         ICollection<string> warnings,
         XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
-        VirtualSlotGraph? virtualGraph = null)
+        VirtualSlotGraph? virtualGraph = null,
+        RuntimeProfile runtimeProfile = RuntimeProfile.Default)
     {
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
@@ -3296,6 +3310,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (IsMemberProtected(method, exclusions, warnings))
+            return false;
+
+        if (PlatformExclusions.ShouldPreserveMemberNameForProfile(method, runtimeProfile))
             return false;
 
         if (!ObfuscationAttributeRules.MatchesInclusions(method.DeclaringType, method, inclusions))
@@ -3433,7 +3450,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         ExclusionRules exclusions,
         InclusionRules inclusions,
         ICollection<string> warnings,
-        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
+        RuntimeProfile runtimeProfile = RuntimeProfile.Default)
     {
         if (settings.PreservePublicApi && (IsExternallyVisible(evt.AddMethod) || IsExternallyVisible(evt.RemoveMethod)))
             return false;
@@ -3442,6 +3460,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (IsMemberProtected(evt, exclusions, warnings))
+            return false;
+
+        if (PlatformExclusions.ShouldPreserveMemberNameForProfile(evt, runtimeProfile))
             return false;
 
         if (inclusions.HasAny && !TypeMatchedInclusions(evt.DeclaringType, inclusions))
@@ -3453,7 +3474,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
         }
 
-        if (!AllAccessorsRenamable(EventAccessors(evt), settings, exclusions, inclusions, warnings))
+        if (!AllAccessorsRenamable(EventAccessors(evt), settings, exclusions, inclusions, warnings, runtimeProfile))
             return false;
 
         return true;
@@ -3465,7 +3486,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         ExclusionRules exclusions,
         InclusionRules inclusions,
         ICollection<string> warnings,
-        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
+        RuntimeProfile runtimeProfile = RuntimeProfile.Default)
     {
         if (settings.PreservePublicApi && IsExternallyVisible(field))
             return false;
@@ -3482,6 +3504,9 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (IsMemberProtected(field, exclusions, warnings))
             return false;
 
+        if (PlatformExclusions.ShouldPreserveMemberNameForProfile(field, runtimeProfile))
+            return false;
+
         if (inclusions.HasAny && !TypeMatchedInclusions(field.DeclaringType, inclusions))
             return false;
 
@@ -3494,7 +3519,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         ExclusionRules exclusions,
         InclusionRules inclusions,
         ICollection<string> warnings,
-        XamlPreservationKind xamlPreservation = XamlPreservationKind.None)
+        XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
+        RuntimeProfile runtimeProfile = RuntimeProfile.Default)
     {
         var isPublic = (property.GetMethod?.IsPublic ?? false) || (property.SetMethod?.IsPublic ?? false);
         var isExternallyVisible = IsExternallyVisible(property.GetMethod) || IsExternallyVisible(property.SetMethod);
@@ -3513,6 +3539,9 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (IsMemberProtected(property, exclusions, warnings))
             return false;
 
+        if (PlatformExclusions.ShouldPreserveMemberNameForProfile(property, runtimeProfile))
+            return false;
+
         if (inclusions.HasAny && !TypeMatchedInclusions(property.DeclaringType, inclusions))
             return false;
 
@@ -3527,7 +3556,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             ObfuscatorHelpers.LooksLikeXamlBindable(property.DeclaringType))
             return false;
 
-        if (!AllAccessorsRenamable(PropertyAccessors(property), settings, exclusions, inclusions, warnings))
+        if (!AllAccessorsRenamable(PropertyAccessors(property), settings, exclusions, inclusions, warnings, runtimeProfile))
             return false;
 
         return true;
@@ -3563,11 +3592,12 @@ public class SymbolRenamingObfuscator : IObfuscator
         SymbolRenamingSettings settings,
         ExclusionRules exclusions,
         InclusionRules inclusions,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        RuntimeProfile runtimeProfile)
     {
         foreach (var accessor in accessors)
         {
-            if (!CanRenameAccessor(accessor, settings, exclusions, inclusions, warnings))
+            if (!CanRenameAccessor(accessor, settings, exclusions, inclusions, warnings, runtimeProfile))
                 return false;
         }
 
@@ -3583,7 +3613,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         SymbolRenamingSettings settings,
         ExclusionRules exclusions,
         InclusionRules inclusions,
-        ICollection<string> warnings)
+        ICollection<string> warnings,
+        RuntimeProfile runtimeProfile)
     {
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
@@ -3598,6 +3629,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (IsMemberProtected(method, exclusions, warnings))
+            return false;
+
+        if (PlatformExclusions.ShouldPreserveMemberNameForProfile(method, runtimeProfile))
             return false;
 
         if (!ObfuscationAttributeRules.MatchesInclusions(method.DeclaringType, method, inclusions))

@@ -9,12 +9,13 @@ namespace Obfy.Core.Obfuscators.Assembly;
 
 /// <summary>
 /// Replaces eligible instance and static methods with a stub that calls the imported
-/// <c>Obfy.Runtime.Vm.Run</c> interpreter. Skips EH, generic methods/types/calls, byref,
-/// custom structs, <c>Nullable{T}</c>, and constructors. Uses reflection-free static IL
-/// dispatchers on <see cref="VmImporter"/> across all runtime profiles (and restricts targets to
-/// statically dispatchable members on NativeAOT / Unity IL2CPP / Blazor WASM). Selection,
-/// encoding, seed XOR, and import are delegated to <see cref="VmEncoder"/>, <see cref="VmSeed"/>,
-/// and <see cref="VmImporter"/>.
+/// <c>Obfy.Runtime.Vm.Run</c> interpreter. Supports <c>catch</c>/<c>finally</c>/<c>fault</c> EH
+/// (skips <c>filter</c> clauses), generic methods/types/calls, byref, custom structs,
+/// <c>Nullable{T}</c>, and constructors. Uses reflection-free static IL dispatchers on
+/// <see cref="VmImporter"/> across all runtime profiles (and restricts targets to statically
+/// dispatchable members on NativeAOT / Unity IL2CPP / Blazor WASM). Selection, encoding,
+/// seed XOR / encrypted pool generation, and import are delegated to <see cref="VmEncoder"/>,
+/// <see cref="VmSeed"/>, and <see cref="VmImporter"/>.
 /// </summary>
 public class VirtualizationObfuscator : IObfuscator
 {
@@ -139,6 +140,11 @@ public class VirtualizationObfuscator : IObfuscator
             var opMap = VmSeed.CreateOpMap(seed);
             var xorKey = VmSeed.CreateXorKey(seed);
             var (opMapMask, xorKeyMask, idMask) = VmSeed.CreateMasks(seed);
+            var poolKey = VmSeed.CreatePoolKey(seed);
+            var poolKeyMask = VmSeed.CreatePoolKeyMask(seed);
+            var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
+            var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
+            var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
             VmSeed.Apply(blob, starts, opMap, xorKey);
 
             var localCounts = new byte[encoded.Count];
@@ -180,7 +186,8 @@ public class VirtualizationObfuscator : IObfuscator
                     tables.Methods, tables.Fields, tables.Types, returnTypes,
                     argumentTypes, argumentCounts, localCounts, maxStacks,
                     opMapMask, xorKeyMask, idMask, tables.FieldIsStatic, staticDispatchOnly,
-                    returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags);
+                    returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags,
+                    strPoolBlob, constPoolBlob, poolKey, poolKeyMask, ehStarts, ehTable);
                 run = vmType.FindMethod("Run")
                     ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
             }
@@ -338,7 +345,7 @@ public class VirtualizationObfuscator : IObfuscator
                 var reserve = branchOffsetReserve?.Invoke(method) ?? 0;
                 if (!VmEncoder.TryEncode(
                         method, ids, tables,
-                        out var code, out var localCount, out var maxStack, out var reason,
+                        out var code, out var localCount, out var maxStack, out var ehClauses, out var reason,
                         reserve, methodTableReserve, staticDispatchOnly))
                 {
                     onDropped?.Invoke(method, reason);
@@ -346,7 +353,7 @@ public class VirtualizationObfuscator : IObfuscator
                     break;
                 }
 
-                encoded.Add(new EncodedMethod(method, code, localCount, maxStack));
+                encoded.Add(new EncodedMethod(method, code, localCount, maxStack, ehClauses));
             }
 
             if (failed is null)

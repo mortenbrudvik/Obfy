@@ -245,13 +245,15 @@ public sealed class Wave3VmAotAndAntiDecompilerTests : IDisposable
                 {
                     private static class SecretVault
                     {
+                        private static readonly bool AlwaysFalse = false;
+
                         internal static int HiddenMethod()
                         {
                             try
                             {
                                 return 99;
                             }
-                            catch
+                            catch (System.Exception) when (AlwaysFalse)
                             {
                                 return -1;
                             }

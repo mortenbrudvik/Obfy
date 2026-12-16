@@ -108,8 +108,21 @@ public class ObfuscationService : IObfuscationService
             return ObfuscationResult.Failed(ex.Message, ex);
         }
 
-        if (!SettingsPreparer.TryPrepare(settings, _logger, out var prepared, out var gatingWarnings, out var failure))
-            return failure!;
+        if (!SettingsPreparer.TryCloneAndValidate(settings, _logger, out var prepared, out var errorMessage, out var errorException))
+            return ObfuscationResult.Failed(errorMessage!, errorException);
+
+        List<string> gatingWarnings;
+        if (target.TargetType == TargetType.Assembly &&
+            WebcilContainer.IsWebcilInputPath(inputPath) &&
+            prepared!.RuntimeProfile != RuntimeProfile.BlazorWasm)
+        {
+            gatingWarnings = new List<string>();
+            SettingsPreparer.ApplyWebcilBlazorGating(prepared, gatingWarnings, _logger);
+        }
+        else
+        {
+            gatingWarnings = SettingsPreparer.ApplyRuntimeProfileGating(prepared!, _logger);
+        }
 
         var outcome = await ObfuscatePreparedCoreAsync(
             inputPath,
@@ -166,6 +179,12 @@ public class ObfuscationService : IObfuscationService
             if (dependencySearchDirectories is { Count: > 0 })
                 context.DependencySearchDirectories.AddRange(dependencySearchDirectories);
             context.Warnings.AddRange(gatingWarnings);
+            if (target.TargetType == TargetType.Assembly &&
+                context.WebcilMetadata is not null &&
+                settings.RuntimeProfile != RuntimeProfile.BlazorWasm)
+            {
+                SettingsPreparer.ApplyWebcilBlazorGating(settings, context.Warnings, _logger);
+            }
             if (cacheCheck.CacheNote is not null)
                 context.Warnings.Add(cacheCheck.CacheNote);
         }
@@ -268,6 +287,13 @@ public class ObfuscationService : IObfuscationService
         {
             _cache.InvalidateForAssemblySave(targetType, effectiveOutput, context.Warnings);
 
+            var unityLinkSnapshot = targetType == TargetType.Assembly &&
+                                    settings.RuntimeProfile == RuntimeProfile.UnityIl2Cpp &&
+                                    context.Module is not null &&
+                                    context.InjectedHelperMap.Count > 0
+                ? UnityLinkXmlGenerator.CaptureSnapshot(context.Module, context)
+                : null;
+
             switch (targetType)
             {
                 case TargetType.Assembly:
@@ -276,6 +302,14 @@ public class ObfuscationService : IObfuscationService
                 case TargetType.SourceCode:
                     await _sourceProcessor.SaveAsync(context, effectiveOutput, cancellationToken).ConfigureAwait(false);
                     break;
+            }
+
+            if (unityLinkSnapshot is { } linkSnapshot)
+            {
+                UnityLinkXmlGenerator.WriteSnapshotAlongside(effectiveOutput, linkSnapshot);
+                _logger.LogInformation(
+                    "Unity link.xml updated for {Count} injected helper type(s)",
+                    linkSnapshot.HelperTypeFullNames.Count);
             }
 
             _logger.LogInformation("Obfuscation completed; output written");
@@ -603,7 +637,8 @@ public class ObfuscationService : IObfuscationService
     {
         var extension = Path.GetExtension(path);
         return extension.Equals(".dll", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".exe", StringComparison.OrdinalIgnoreCase);
+            || extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".wasm", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <inheritdoc/>
@@ -642,6 +677,18 @@ public class ObfuscationService : IObfuscationService
         if (inputList.Count < 2)
         {
             return ObfuscationResult.Failed("At least two assemblies are required for merging");
+        }
+
+        foreach (var input in inputList)
+        {
+            if (Path.GetExtension(input).Equals(".wasm", StringComparison.OrdinalIgnoreCase) ||
+                WebcilContainer.HasWasmMagicInFile(input))
+            {
+                _logger.LogWarning("Assembly merge rejected: Webcil (.wasm) input is not supported by ILRepack");
+                return ObfuscationResult.Failed(
+                    $"Cannot merge Webcil (.wasm) assembly '{Path.GetFileName(input)}': ILRepack cannot merge WebAssembly (.wasm) files directly. " +
+                    "Use single-file or closed-set obfuscation instead.");
+            }
         }
 
         _logger.LogInformation("Starting merge-and-obfuscate of {Count} assemblies", inputList.Count);

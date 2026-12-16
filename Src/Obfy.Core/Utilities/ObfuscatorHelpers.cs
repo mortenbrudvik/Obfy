@@ -69,14 +69,31 @@ public static class ObfuscatorHelpers
         if (MatchesPattern(shortName, pattern))
             return true;
 
-        if (!pattern.EndsWith("Attribute", StringComparison.OrdinalIgnoreCase) &&
-            MatchesPattern(shortName, pattern + "Attribute"))
-            return true;
+        if (!pattern.EndsWith("Attribute", StringComparison.OrdinalIgnoreCase))
+        {
+            var withSuffix = pattern + "Attribute";
+            if (MatchesPattern(typeFullName, withSuffix) || MatchesPattern(shortName, withSuffix))
+                return true;
+        }
 
         if (pattern.EndsWith("Attribute", StringComparison.OrdinalIgnoreCase))
         {
             var withoutSuffix = pattern[..^"Attribute".Length];
-            if (MatchesPattern(shortName, withoutSuffix))
+            if (HasNonWildcardChar(withoutSuffix) &&
+                (MatchesPattern(typeFullName, withoutSuffix) || MatchesPattern(shortName, withoutSuffix)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasNonWildcardChar(string pattern)
+    {
+        foreach (var ch in pattern)
+        {
+            if (ch is not ('*' or '?'))
                 return true;
         }
 

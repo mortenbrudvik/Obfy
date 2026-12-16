@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using System.Threading;
 using Obfy.Core.Virtualization;
 
 namespace Obfy.Runtime;
@@ -20,6 +21,17 @@ public static class Vm
     const int DefaultMaxCallDepth = 100000;
     internal static int MaxCallDepth;
 
+    const uint ConstantPoolDomain = 0x434F4E53u;
+    const uint StringPoolDomain = 0x53545250u;
+    const byte EhKindCatch = 0;
+    const byte EhKindFinally = 1;
+    const byte EhKindFault = 2;
+
+    sealed class VmFaultException : InvalidOperationException
+    {
+        public VmFaultException(string message) : base(message) { }
+    }
+
     static byte[] _code = Array.Empty<byte>();
     static int[] _starts = Array.Empty<int>();
     static byte[] _opMap = Array.Empty<byte>();
@@ -28,6 +40,14 @@ public static class Vm
     static byte[] _maxStacks = Array.Empty<byte>();
     static int _idMask;
     static ConcurrentDictionary<int, string> _strings = new ConcurrentDictionary<int, string>();
+    static byte[] _strPoolBlob = Array.Empty<byte>();
+    static int _strPoolCount;
+    static string?[] _poolStrings = Array.Empty<string?>();
+    static byte[] _constPoolBlob = Array.Empty<byte>();
+    static int _constPoolCount;
+    static byte[] _poolKey = Array.Empty<byte>();
+    static int[] _ehStarts = Array.Empty<int>();
+    static VmEhClause[] _ehClauses = new VmEhClause[0];
     // Member tables are filled on first use: slot i is resolved through ResolveX(i) the first time the
     // bytecode names it, so a member that cannot be resolved (an optional dependency that is not
     // installed) fails only the methods that use it instead of the whole VM.
@@ -81,224 +101,382 @@ public static class Vm
         public object Ref;
     }
 
+    struct VmEhClause
+    {
+        public ushort TryStart;
+        public ushort TryEnd;
+        public ushort HandlerStart;
+        public ushort HandlerEnd;
+        public byte Kind;
+        public ushort CatchTypeIdx;
+    }
+
+    struct UnwindEntry
+    {
+        public ushort HandlerStart;
+        public ushort HandlerEnd;
+        public bool IsException;
+        public bool HasResumeTarget;
+        public ushort ResumeTarget;
+        public int CatchClauseAfter;
+        public Exception? PendingException;
+        public bool Started;
+    }
+
+    struct CatchEntry
+    {
+        public ushort HandlerStart;
+        public ushort HandlerEnd;
+        public Exception ActiveException;
+    }
+
     struct Frame
     {
         public int MethodId;
         public int Ip;
+        public int InstrRelIp;
         public VmValue[] Args;
         public VmValue[] Locals;
         public VmValue[] Stack;
         public int Sp;
+        public UnwindEntry[]? UnwindStack;
+        public int UnwindCount;
+        public CatchEntry[]? CatchStack;
+        public int CatchCount;
     }
 
     public static object Run(int id, object[] args)
     {
         id ^= _idMask;
         if (_xorKey.Length == 0)
-            throw Fault("invalid xor key");
+            throw new InvalidOperationException("Obfy VM: invalid xor key");
         if (id < 0 || id >= _starts.Length)
-            throw Fault("invalid method id");
+            throw new InvalidOperationException("Obfy VM: invalid method id");
         if (args == null)
             args = new object[0];
 
         var frames = new Frame[InitialFrames];
         var depth = 0;
         frames[0] = CreateFrame(id, args);
+        Exception? exitUnhandled = null;
 
-        while (depth >= 0)
+        while (depth >= 0 && exitUnhandled == null)
         {
-            ref var f = ref frames[depth];
-            var op = Fetch(ref f);
-            switch (op)
+            try
             {
-                case (byte)VmOp.LdcI4:
-                    Push(ref f, I4(ReadI32(ref f)));
-                    break;
-                case (byte)VmOp.LdcI8:
-                    Push(ref f, I8(ReadI64(ref f)));
-                    break;
-                case (byte)VmOp.LdcR4:
-                    Push(ref f, new VmValue { Type = VmType.R4, Bits = ReadI32(ref f) });
-                    break;
-                case (byte)VmOp.LdcR8:
-                    Push(ref f, new VmValue { Type = VmType.R8, Bits = ReadI64(ref f) });
-                    break;
-                case (byte)VmOp.Ldnull:
-                    Push(ref f, O(null!));
-                    break;
-                case (byte)VmOp.Ldstr:
-                    Push(ref f, O(ReadUtf8(ref f)));
-                    break;
-                case (byte)VmOp.Ldarg:
-                    Push(ref f, Arg(ref f, ReadU8(ref f)));
-                    break;
-                case (byte)VmOp.Starg:
-                    SetArg(ref f, ReadU8(ref f), Pop(ref f));
-                    break;
-                case (byte)VmOp.Ldloc:
-                    Push(ref f, Loc(ref f, ReadU8(ref f)));
-                    break;
-                case (byte)VmOp.Stloc:
-                    SetLoc(ref f, ReadU8(ref f), Pop(ref f));
-                    break;
-                case (byte)VmOp.Dup:
-                    Dup(ref f);
-                    break;
-                case (byte)VmOp.Pop:
-                    Pop(ref f);
-                    break;
-                case (byte)VmOp.Add:
-                case (byte)VmOp.Sub:
-                case (byte)VmOp.Mul:
-                case (byte)VmOp.Div:
-                case (byte)VmOp.Rem:
-                case (byte)VmOp.DivUn:
-                case (byte)VmOp.RemUn:
-                case (byte)VmOp.And:
-                case (byte)VmOp.Or:
-                case (byte)VmOp.Xor:
-                    Bin(ref f, op);
-                    break;
-                case (byte)VmOp.Not:
-                    UnaryNot(ref f);
-                    break;
-                case (byte)VmOp.Neg:
-                    UnaryNeg(ref f);
-                    break;
-                case (byte)VmOp.Shl:
-                case (byte)VmOp.Shr:
-                case (byte)VmOp.ShrUn:
-                    Shift(ref f, op);
-                    break;
-                case (byte)VmOp.ConvI4:
-                case (byte)VmOp.ConvI8:
-                case (byte)VmOp.ConvR4:
-                case (byte)VmOp.ConvR8:
-                case (byte)VmOp.ConvU4:
-                case (byte)VmOp.ConvU8:
-                    Conv(ref f, op);
-                    break;
-                case (byte)VmOp.Ceq:
-                case (byte)VmOp.Cgt:
-                case (byte)VmOp.CgtUn:
-                case (byte)VmOp.Clt:
-                case (byte)VmOp.CltUn:
-                    Compare(ref f, op);
-                    break;
-                case (byte)VmOp.Br:
-                    Branch(ref f, ReadU16(ref f));
-                    break;
-                case (byte)VmOp.Brtrue:
-                    CondBranch(ref f, IsTrue(Pop(ref f)));
-                    break;
-                case (byte)VmOp.Brfalse:
-                    CondBranch(ref f, !IsTrue(Pop(ref f)));
-                    break;
-                case (byte)VmOp.Beq:
-                    BinBranch(ref f, Equal(PopPair(ref f, out var beqR), beqR));
-                    break;
-                case (byte)VmOp.Bne:
-                    BinBranch(ref f, !Equal(PopPair(ref f, out var bneR), bneR));
-                    break;
-                case (byte)VmOp.Blt:
-                    BinBranch(ref f, Less(PopPair(ref f, out var bltR), bltR, unsigned: false));
-                    break;
-                case (byte)VmOp.Ble:
-                    BinBranch(ref f, LessOrEqual(PopPair(ref f, out var bleR), bleR, unsigned: false));
-                    break;
-                case (byte)VmOp.Bgt:
-                    BinBranch(ref f, Greater(PopPair(ref f, out var bgtR), bgtR, unsigned: false));
-                    break;
-                case (byte)VmOp.Bge:
-                    BinBranch(ref f, GreaterOrEqual(PopPair(ref f, out var bgeR), bgeR, unsigned: false));
-                    break;
-                case (byte)VmOp.BltUn:
-                    BinBranch(ref f, Less(PopPair(ref f, out var bltuR), bltuR, unsigned: true));
-                    break;
-                case (byte)VmOp.BleUn:
-                    BinBranch(ref f, LessOrEqual(PopPair(ref f, out var bleuR), bleuR, unsigned: true));
-                    break;
-                case (byte)VmOp.BgtUn:
-                    BinBranch(ref f, Greater(PopPair(ref f, out var bgtuR), bgtuR, unsigned: true));
-                    break;
-                case (byte)VmOp.BgeUn:
-                    BinBranch(ref f, GreaterOrEqual(PopPair(ref f, out var bgeuR), bgeuR, unsigned: true));
-                    break;
-                case (byte)VmOp.Newobj:
-                    NewObj(ref f);
-                    break;
-                case (byte)VmOp.Call:
-                    Call(ref f, isVirt: false);
-                    break;
-                case (byte)VmOp.Callvirt:
-                    Call(ref f, isVirt: true);
-                    break;
-                case (byte)VmOp.CallVm:
-                    CallVm(ref frames, ref depth);
-                    break;
-                case (byte)VmOp.Ldfld:
-                    LdFld(ref f, isStatic: false);
-                    break;
-                case (byte)VmOp.Stfld:
-                    StFld(ref f, isStatic: false);
-                    break;
-                case (byte)VmOp.Ldsfld:
-                    LdFld(ref f, isStatic: true);
-                    break;
-                case (byte)VmOp.Stsfld:
-                    StFld(ref f, isStatic: true);
-                    break;
-                case (byte)VmOp.Box:
-                    Box(ref f);
-                    break;
-                case (byte)VmOp.UnboxAny:
-                    UnboxAny(ref f);
-                    break;
-                case (byte)VmOp.Castclass:
-                    CastObj(ref f, throwOnFail: true);
-                    break;
-                case (byte)VmOp.Isinst:
-                    CastObj(ref f, throwOnFail: false);
-                    break;
-                case (byte)VmOp.Newarr:
-                    Newarr(ref f);
-                    break;
-                case (byte)VmOp.Ldlen:
-                    Ldlen(ref f);
-                    break;
-                case (byte)VmOp.LdelemI4:
-                case (byte)VmOp.LdelemI8:
-                case (byte)VmOp.LdelemR4:
-                case (byte)VmOp.LdelemR8:
-                case (byte)VmOp.LdelemRef:
-                    Ldelem(ref f);
-                    break;
-                case (byte)VmOp.StelemI4:
-                case (byte)VmOp.StelemI8:
-                case (byte)VmOp.StelemR4:
-                case (byte)VmOp.StelemR8:
-                case (byte)VmOp.StelemRef:
-                    Stelem(ref f);
-                    break;
-                case (byte)VmOp.Throw:
-                    DoThrow(ref f);
-                    break;
-                case (byte)VmOp.Switch:
-                    DoSwitch(ref f);
-                    break;
-                case (byte)VmOp.Ret:
+                while (depth >= 0 && exitUnhandled == null)
                 {
-                    var boxed = DoRet(ref frames, ref depth, out var done);
-                    if (done)
-                        return boxed;
-                    break;
+                    ref var f = ref frames[depth];
+                    f.InstrRelIp = f.Ip - _starts[f.MethodId];
+                    var op = Fetch(ref f);
+                    switch (op)
+                    {
+                        case (byte)VmOp.LdcI4:
+                            Push(ref f, I4(ReadI32(ref f)));
+                            break;
+                        case (byte)VmOp.LdcI8:
+                            Push(ref f, I8(ReadI64(ref f)));
+                            break;
+                        case (byte)VmOp.LdcR4:
+                            Push(ref f, new VmValue { Type = VmType.R4, Bits = ReadI32(ref f) });
+                            break;
+                        case (byte)VmOp.LdcR8:
+                            Push(ref f, new VmValue { Type = VmType.R8, Bits = ReadI64(ref f) });
+                            break;
+                        case (byte)VmOp.Ldnull:
+                            Push(ref f, O(null!));
+                            break;
+                        case (byte)VmOp.Ldstr:
+                            Push(ref f, O(ReadUtf8(ref f)));
+                            break;
+                        case (byte)VmOp.LdstrPool:
+                            Push(ref f, O(ReadPoolString(ReadU16(ref f))));
+                            break;
+                        case (byte)VmOp.LdcI4Pool:
+                            Push(ref f, I4((int)ReadConstPoolBits(ReadU16(ref f))));
+                            break;
+                        case (byte)VmOp.LdcI8Pool:
+                            Push(ref f, I8(ReadConstPoolBits(ReadU16(ref f))));
+                            break;
+                        case (byte)VmOp.LdcR4Pool:
+                            Push(ref f, new VmValue { Type = VmType.R4, Bits = (int)ReadConstPoolBits(ReadU16(ref f)) });
+                            break;
+                        case (byte)VmOp.LdcR8Pool:
+                            Push(ref f, new VmValue { Type = VmType.R8, Bits = ReadConstPoolBits(ReadU16(ref f)) });
+                            break;
+                        case (byte)VmOp.Ldarg:
+                            Push(ref f, Arg(ref f, ReadU8(ref f)));
+                            break;
+                        case (byte)VmOp.Starg:
+                            SetArg(ref f, ReadU8(ref f), Pop(ref f));
+                            break;
+                        case (byte)VmOp.Ldloc:
+                            Push(ref f, Loc(ref f, ReadU8(ref f)));
+                            break;
+                        case (byte)VmOp.Stloc:
+                            SetLoc(ref f, ReadU8(ref f), Pop(ref f));
+                            break;
+                        case (byte)VmOp.Dup:
+                            Dup(ref f);
+                            break;
+                        case (byte)VmOp.Pop:
+                            Pop(ref f);
+                            break;
+                        case (byte)VmOp.Add:
+                        case (byte)VmOp.Sub:
+                        case (byte)VmOp.Mul:
+                        case (byte)VmOp.Div:
+                        case (byte)VmOp.Rem:
+                        case (byte)VmOp.DivUn:
+                        case (byte)VmOp.RemUn:
+                        case (byte)VmOp.And:
+                        case (byte)VmOp.Or:
+                        case (byte)VmOp.Xor:
+                            Bin(ref f, op);
+                            break;
+                        case (byte)VmOp.Not:
+                            UnaryNot(ref f);
+                            break;
+                        case (byte)VmOp.Neg:
+                            UnaryNeg(ref f);
+                            break;
+                        case (byte)VmOp.Shl:
+                        case (byte)VmOp.Shr:
+                        case (byte)VmOp.ShrUn:
+                            Shift(ref f, op);
+                            break;
+                        case (byte)VmOp.ConvI4:
+                        case (byte)VmOp.ConvI8:
+                        case (byte)VmOp.ConvR4:
+                        case (byte)VmOp.ConvR8:
+                        case (byte)VmOp.ConvU4:
+                        case (byte)VmOp.ConvU8:
+                            Conv(ref f, op);
+                            break;
+                        case (byte)VmOp.Ceq:
+                        case (byte)VmOp.Cgt:
+                        case (byte)VmOp.CgtUn:
+                        case (byte)VmOp.Clt:
+                        case (byte)VmOp.CltUn:
+                            Compare(ref f, op);
+                            break;
+                        case (byte)VmOp.Br:
+                            Branch(ref f, ReadU16(ref f));
+                            break;
+                        case (byte)VmOp.Brtrue:
+                            CondBranch(ref f, IsTrue(Pop(ref f)));
+                            break;
+                        case (byte)VmOp.Brfalse:
+                            CondBranch(ref f, !IsTrue(Pop(ref f)));
+                            break;
+                        case (byte)VmOp.Beq:
+                            BinBranch(ref f, Equal(PopPair(ref f, out var beqR), beqR));
+                            break;
+                        case (byte)VmOp.Bne:
+                            BinBranch(ref f, !Equal(PopPair(ref f, out var bneR), bneR));
+                            break;
+                        case (byte)VmOp.Blt:
+                            BinBranch(ref f, Less(PopPair(ref f, out var bltR), bltR, unsigned: false));
+                            break;
+                        case (byte)VmOp.Ble:
+                            BinBranch(ref f, LessOrEqual(PopPair(ref f, out var bleR), bleR, unsigned: false));
+                            break;
+                        case (byte)VmOp.Bgt:
+                            BinBranch(ref f, Greater(PopPair(ref f, out var bgtR), bgtR, unsigned: false));
+                            break;
+                        case (byte)VmOp.Bge:
+                            BinBranch(ref f, GreaterOrEqual(PopPair(ref f, out var bgeR), bgeR, unsigned: false));
+                            break;
+                        case (byte)VmOp.BltUn:
+                            BinBranch(ref f, Less(PopPair(ref f, out var bltuR), bltuR, unsigned: true));
+                            break;
+                        case (byte)VmOp.BleUn:
+                            BinBranch(ref f, LessOrEqual(PopPair(ref f, out var bleuR), bleuR, unsigned: true));
+                            break;
+                        case (byte)VmOp.BgtUn:
+                            BinBranch(ref f, Greater(PopPair(ref f, out var bgtuR), bgtuR, unsigned: true));
+                            break;
+                        case (byte)VmOp.BgeUn:
+                            BinBranch(ref f, GreaterOrEqual(PopPair(ref f, out var bgeuR), bgeuR, unsigned: true));
+                            break;
+                        case (byte)VmOp.Newobj:
+                            NewObj(ref f);
+                            break;
+                        case (byte)VmOp.Call:
+                            Call(ref f, isVirt: false);
+                            break;
+                        case (byte)VmOp.Callvirt:
+                            Call(ref f, isVirt: true);
+                            break;
+                        case (byte)VmOp.CallVm:
+                            CallVm(ref frames, ref depth);
+                            break;
+                        case (byte)VmOp.Ldfld:
+                            LdFld(ref f, isStatic: false);
+                            break;
+                        case (byte)VmOp.Stfld:
+                            StFld(ref f, isStatic: false);
+                            break;
+                        case (byte)VmOp.Ldsfld:
+                            LdFld(ref f, isStatic: true);
+                            break;
+                        case (byte)VmOp.Stsfld:
+                            StFld(ref f, isStatic: true);
+                            break;
+                        case (byte)VmOp.Box:
+                            Box(ref f);
+                            break;
+                        case (byte)VmOp.UnboxAny:
+                            UnboxAny(ref f);
+                            break;
+                        case (byte)VmOp.Castclass:
+                            CastObj(ref f, throwOnFail: true);
+                            break;
+                        case (byte)VmOp.Isinst:
+                            CastObj(ref f, throwOnFail: false);
+                            break;
+                        case (byte)VmOp.Newarr:
+                            Newarr(ref f);
+                            break;
+                        case (byte)VmOp.Ldlen:
+                            Ldlen(ref f);
+                            break;
+                        case (byte)VmOp.LdelemI4:
+                        case (byte)VmOp.LdelemI8:
+                        case (byte)VmOp.LdelemR4:
+                        case (byte)VmOp.LdelemR8:
+                        case (byte)VmOp.LdelemRef:
+                            Ldelem(ref f);
+                            break;
+                        case (byte)VmOp.StelemI4:
+                        case (byte)VmOp.StelemI8:
+                        case (byte)VmOp.StelemR4:
+                        case (byte)VmOp.StelemR8:
+                        case (byte)VmOp.StelemRef:
+                            Stelem(ref f);
+                            break;
+                        case (byte)VmOp.Throw:
+                            DoThrow(ref f);
+                            break;
+                        case (byte)VmOp.Leave:
+                            DoLeave(ref f, (ushort)ReadU16(ref f));
+                            break;
+                        case (byte)VmOp.Endfinally:
+                            exitUnhandled = DoEndfinally(ref frames, ref depth);
+                            break;
+                        case (byte)VmOp.Rethrow:
+                            DoRethrow(ref f);
+                            break;
+                        case (byte)VmOp.Switch:
+                            DoSwitch(ref f);
+                            break;
+                        case (byte)VmOp.LdlocLdcI4Add:
+                        {
+                            var loc = ReadU8(ref f);
+                            var imm = ReadI32(ref f);
+                            var lv = Loc(ref f, loc);
+                            if (lv.Type != VmType.I4)
+                                throw Fault("type mismatch");
+                            Push(ref f, I4(unchecked((int)lv.Bits + imm)));
+                            break;
+                        }
+                        case (byte)VmOp.LdlocIncStloc:
+                        {
+                            var loc = ReadU8(ref f);
+                            var lv = Loc(ref f, loc);
+                            if (lv.Type != VmType.I4)
+                                throw Fault("type mismatch");
+                            SetLoc(ref f, loc, I4(unchecked((int)lv.Bits + 1)));
+                            break;
+                        }
+                        case (byte)VmOp.LdlocLdlocAdd:
+                        {
+                            var locA = ReadU8(ref f);
+                            var locB = ReadU8(ref f);
+                            var l = Loc(ref f, locA);
+                            var r = Loc(ref f, locB);
+                            WidenFloatPair(ref l, ref r);
+                            if (l.Type != r.Type)
+                                throw Fault("type mismatch");
+                            Push(ref f, Add(l, r));
+                            break;
+                        }
+                        case (byte)VmOp.Ldarg0Ldarg1Add:
+                        {
+                            var l = Arg(ref f, 0);
+                            var r = Arg(ref f, 1);
+                            WidenFloatPair(ref l, ref r);
+                            if (l.Type != r.Type)
+                                throw Fault("type mismatch");
+                            Push(ref f, Add(l, r));
+                            break;
+                        }
+                        case (byte)VmOp.LdlocLdcI4Blt:
+                        {
+                            var loc = ReadU8(ref f);
+                            var imm = ReadI32(ref f);
+                            var target = ReadU16(ref f);
+                            if (Less(Loc(ref f, loc), I4(imm), unsigned: false))
+                                Branch(ref f, target);
+                            break;
+                        }
+                        case (byte)VmOp.LdlocLdlocBlt:
+                        {
+                            var locA = ReadU8(ref f);
+                            var locB = ReadU8(ref f);
+                            var target = ReadU16(ref f);
+                            if (Less(Loc(ref f, locA), Loc(ref f, locB), unsigned: false))
+                                Branch(ref f, target);
+                            break;
+                        }
+                        case (byte)VmOp.LdargLdcI4Add:
+                        {
+                            var arg = ReadU8(ref f);
+                            var imm = ReadI32(ref f);
+                            var av = Arg(ref f, arg);
+                            if (av.Type != VmType.I4)
+                                throw Fault("type mismatch");
+                            Push(ref f, I4(unchecked((int)av.Bits + imm)));
+                            break;
+                        }
+                        case (byte)VmOp.LdcI4Stloc:
+                        {
+                            var imm = ReadI32(ref f);
+                            var loc = ReadU8(ref f);
+                            SetLoc(ref f, loc, I4(imm));
+                            break;
+                        }
+                        case (byte)VmOp.Ret:
+                        {
+                            var boxed = DoRet(ref frames, ref depth, out var done);
+                            if (done)
+                                return boxed;
+                            break;
+                        }
+                        default:
+                            throw Fault("invalid opcode");
+                    }
                 }
-                default:
-                    throw Fault("invalid opcode");
+            }
+            catch (Exception ex)
+            {
+                if (!TryHandleException(ref frames, ref depth, ex))
+                {
+                    if (ex is VmFaultException)
+                        throw new InvalidOperationException(ex.Message);
+                    ExceptionDispatchInfo.Capture(ex).Throw();
+                }
             }
         }
 
-        throw Fault("missing ret");
+        if (exitUnhandled != null)
+        {
+            if (exitUnhandled is VmFaultException)
+                throw new InvalidOperationException(exitUnhandled.Message);
+            ExceptionDispatchInfo.Capture(exitUnhandled).Throw();
+        }
+
+        throw new InvalidOperationException("Obfy VM: missing ret");
     }
 
     internal static void Init(
@@ -359,6 +537,14 @@ public static class Vm
         _maxStacks = maxStacks;
         _idMask = idMask;
         _strings = new ConcurrentDictionary<int, string>();
+        _strPoolBlob = Array.Empty<byte>();
+        _strPoolCount = 0;
+        _poolStrings = Array.Empty<string?>();
+        _constPoolBlob = Array.Empty<byte>();
+        _constPoolCount = 0;
+        _poolKey = new byte[32];
+        _ehStarts = Array.Empty<int>();
+        _ehClauses = new VmEhClause[0];
         _methods = new MethodBase?[methodCount];
         _fields = new FieldInfo?[fieldCount];
         _types = new Type?[typeCount];
@@ -388,6 +574,90 @@ public static class Vm
         _typeKinds = Array.Empty<byte>();
         _hasStaticMetadata = false;
         _staticDispatchOnly = false;
+    }
+
+    internal static void InitPools(
+        byte[] strPoolBlob,
+        byte[] constPoolBlob,
+        byte[] poolKey,
+        byte poolKeyMask)
+    {
+        if (strPoolBlob == null) throw new ArgumentNullException(nameof(strPoolBlob));
+        if (constPoolBlob == null) throw new ArgumentNullException(nameof(constPoolBlob));
+        if (poolKey == null) throw new ArgumentNullException(nameof(poolKey));
+        if (poolKey.Length != 32)
+            throw new ArgumentException("poolKey must be 32 bytes.", nameof(poolKey));
+        if ((constPoolBlob.Length & 7) != 0)
+            throw new ArgumentException("constPoolBlob length must be a multiple of 8.", nameof(constPoolBlob));
+
+        var unmaskedPoolKey = new byte[poolKey.Length];
+        for (var i = 0; i < poolKey.Length; i++)
+            unmaskedPoolKey[i] = (byte)(poolKey[i] ^ (byte)(poolKeyMask ^ (i * 29)));
+
+        var strCount = 0;
+        if (strPoolBlob.Length > 0)
+        {
+            if (strPoolBlob.Length < 4)
+                throw new ArgumentException("strPoolBlob is truncated.", nameof(strPoolBlob));
+            strCount = ReadBlobI32(strPoolBlob, 0);
+            if (strCount < 0 || (long)strPoolBlob.Length < 4L + (long)strCount * 4L)
+                throw new ArgumentException("strPoolBlob header is invalid.", nameof(strPoolBlob));
+        }
+
+        _strPoolBlob = strPoolBlob;
+        _strPoolCount = strCount;
+        _poolStrings = strCount > 0 ? new string?[strCount] : Array.Empty<string?>();
+        _constPoolBlob = constPoolBlob;
+        _constPoolCount = constPoolBlob.Length / 8;
+        _poolKey = unmaskedPoolKey;
+    }
+
+    internal static void InitEh(int[] ehStarts, int[] ehTable)
+    {
+        if (ehStarts == null) throw new ArgumentNullException(nameof(ehStarts));
+        if (ehTable == null) throw new ArgumentNullException(nameof(ehTable));
+        if (ehStarts.Length == 0)
+        {
+            if (ehTable.Length != 0)
+                throw new ArgumentException("ehTable must be empty when ehStarts is empty.", nameof(ehTable));
+            _ehStarts = Array.Empty<int>();
+            _ehClauses = new VmEhClause[0];
+            return;
+        }
+
+        if (ehStarts.Length != _starts.Length + 1)
+            throw new ArgumentException("ehStarts length must equal methodCount + 1.", nameof(ehStarts));
+        if (ehTable.Length % 3 != 0)
+            throw new ArgumentException("ehTable length must be a multiple of 3.", nameof(ehTable));
+
+        var clauseCount = ehTable.Length / 3;
+        if (ehStarts[0] != 0 || ehStarts[ehStarts.Length - 1] != clauseCount)
+            throw new ArgumentException("ehStarts boundaries are invalid.", nameof(ehStarts));
+        for (var i = 0; i < ehStarts.Length - 1; i++)
+        {
+            if (ehStarts[i] > ehStarts[i + 1])
+                throw new ArgumentException("ehStarts must be non-decreasing.", nameof(ehStarts));
+        }
+
+        var clauses = new VmEhClause[clauseCount];
+        for (var i = 0; i < clauseCount; i++)
+        {
+            var w0 = ehTable[i * 3 + 0];
+            var w1 = ehTable[i * 3 + 1];
+            var w2 = ehTable[i * 3 + 2];
+            clauses[i] = new VmEhClause
+            {
+                TryStart = unchecked((ushort)(w0 & 0xFFFF)),
+                TryEnd = unchecked((ushort)((w0 >> 16) & 0xFFFF)),
+                HandlerStart = unchecked((ushort)(w1 & 0xFFFF)),
+                HandlerEnd = unchecked((ushort)((w1 >> 16) & 0xFFFF)),
+                Kind = unchecked((byte)(w2 & 0xFF)),
+                CatchTypeIdx = unchecked((ushort)((w2 >> 16) & 0xFFFF))
+            };
+        }
+
+        _ehStarts = ehStarts;
+        _ehClauses = clauses;
     }
 
     internal static void InitStatic(
@@ -714,6 +984,7 @@ public static class Vm
                 VmValue value = default;
                 if (!isVoid)
                     value = Pop(ref f);
+                frames[depth] = default;
                 depth--;
                 if (depth < 0)
                 {
@@ -743,6 +1014,7 @@ public static class Vm
         VmValue value = default;
         if (!isVoid)
             value = Pop(ref f);
+        frames[depth] = default;
         depth--;
         if (depth < 0)
         {
@@ -1240,6 +1512,387 @@ public static class Vm
         ExceptionDispatchInfo.Capture(ex).Throw();
     }
 
+    static void DoLeave(ref Frame f, ushort target)
+    {
+        f.Sp = 0;
+
+        var start = _starts[f.MethodId];
+        var end = MethodEnd(f.MethodId);
+        if ((int)target >= end - start)
+            throw Fault("branch out of range");
+
+        var leaveIp = f.InstrRelIp;
+        var hasBound = f.UnwindCount > 0 && f.UnwindStack != null && f.UnwindStack[f.UnwindCount - 1].Started;
+        var boundStart = hasBound ? f.UnwindStack![f.UnwindCount - 1].HandlerStart : (ushort)0;
+        var boundEnd = hasBound ? (int)f.UnwindStack![f.UnwindCount - 1].HandlerEnd : int.MaxValue;
+
+        VmEhClause[]? finallyBatch = null;
+        var finallyCount = 0;
+
+        if ((uint)f.MethodId + 1 < (uint)_ehStarts.Length)
+        {
+            var ehBegin = _ehStarts[f.MethodId];
+            var ehEnd = _ehStarts[f.MethodId + 1];
+            for (var i = ehBegin; i < ehEnd; i++)
+            {
+                var c = _ehClauses[i];
+                if (c.Kind != EhKindFinally)
+                    continue;
+                if (c.TryStart < boundStart || c.TryEnd > boundEnd)
+                    continue;
+                if (c.TryStart <= leaveIp && leaveIp < c.TryEnd
+                    && !(c.TryStart <= target && target < c.TryEnd))
+                {
+                    AppendClause(ref finallyBatch, ref finallyCount, c);
+                }
+            }
+        }
+
+        if (finallyCount == 0)
+        {
+            PruneCatchStack(ref f, target);
+            Branch(ref f, target);
+            return;
+        }
+
+        PruneCatchStack(ref f, finallyBatch![0].HandlerStart);
+        for (var i = finallyCount - 1; i >= 0; i--)
+        {
+            var c = finallyBatch[i];
+            var isOuterLast = i == finallyCount - 1;
+            var isInnerFirst = i == 0;
+            PushUnwind(ref f, new UnwindEntry
+            {
+                HandlerStart = c.HandlerStart,
+                HandlerEnd = c.HandlerEnd,
+                IsException = false,
+                HasResumeTarget = isOuterLast,
+                ResumeTarget = isOuterLast ? target : (ushort)0,
+                CatchClauseAfter = -1,
+                PendingException = null,
+                Started = isInnerFirst
+            });
+        }
+
+        Branch(ref f, finallyBatch[0].HandlerStart);
+    }
+
+    static Exception? DoEndfinally(ref Frame[] frames, ref int depth)
+    {
+        ref var f = ref frames[depth];
+        if (f.UnwindCount <= 0 || f.UnwindStack == null)
+            throw Fault("endfinally outside handler");
+
+        f.Sp = 0;
+        f.UnwindCount--;
+        var popped = f.UnwindStack[f.UnwindCount];
+        f.UnwindStack[f.UnwindCount] = default;
+
+        if (f.UnwindCount > 0 && !f.UnwindStack[f.UnwindCount - 1].Started)
+        {
+            ref var next = ref f.UnwindStack[f.UnwindCount - 1];
+            next.Started = true;
+            PruneCatchStack(ref f, next.HandlerStart);
+            Branch(ref f, next.HandlerStart);
+            return null;
+        }
+
+        if (popped.HasResumeTarget)
+        {
+            PruneCatchStack(ref f, popped.ResumeTarget);
+            Branch(ref f, popped.ResumeTarget);
+            return null;
+        }
+
+        if (popped.CatchClauseAfter >= 0)
+        {
+            var c = _ehClauses[popped.CatchClauseAfter];
+            var caughtEx = popped.PendingException!;
+            PruneCatchStack(ref f, c.HandlerStart);
+            PushCatch(ref f, new CatchEntry
+            {
+                HandlerStart = c.HandlerStart,
+                HandlerEnd = c.HandlerEnd,
+                ActiveException = caughtEx
+            });
+            Push(ref f, O(caughtEx));
+            Branch(ref f, c.HandlerStart);
+            return null;
+        }
+
+        if (popped.IsException)
+        {
+            var pending = popped.PendingException!;
+            if (f.UnwindCount > 0)
+            {
+                if (!TryHandleException(ref frames, ref depth, pending, abortTopUnwind: true))
+                    return pending;
+                return null;
+            }
+
+            frames[depth] = default;
+            depth--;
+            if (depth < 0)
+                return pending;
+            if (!TryHandleException(ref frames, ref depth, pending))
+                return pending;
+            return null;
+        }
+
+        throw Fault("corrupt unwind entry");
+    }
+
+    static void DoRethrow(ref Frame f)
+    {
+        var ip = f.InstrRelIp;
+        if (f.CatchStack != null)
+        {
+            for (var i = f.CatchCount - 1; i >= 0; i--)
+            {
+                var ce = f.CatchStack[i];
+                if (ce.HandlerStart <= ip && ip < ce.HandlerEnd)
+                {
+                    ExceptionDispatchInfo.Capture(ce.ActiveException).Throw();
+                    return;
+                }
+            }
+        }
+
+        throw Fault("rethrow outside catch");
+    }
+
+    static bool TryHandleException(ref Frame[] frames, ref int depth, Exception ex, bool abortTopUnwind = false)
+    {
+        if (ex is VmFaultException)
+            return false;
+
+        while (depth >= 0)
+        {
+            ref var f = ref frames[depth];
+            f.Sp = 0;
+            var ip = f.InstrRelIp;
+
+            var ehBegin = (uint)f.MethodId + 1 < (uint)_ehStarts.Length ? _ehStarts[f.MethodId] : 0;
+            var ehEnd = (uint)f.MethodId + 1 < (uint)_ehStarts.Length ? _ehStarts[f.MethodId + 1] : 0;
+
+            if (ehBegin < ehEnd)
+            {
+                VmEhClause[]? batch = null;
+                var batchCount = 0;
+                var matchedCatchIdx = -1;
+                var hasPrevBound = false;
+                var prevBoundStart = 0;
+                var prevBoundEnd = 0;
+
+                if (abortTopUnwind)
+                {
+                    abortTopUnwind = false;
+                    if (f.UnwindCount > 0 && f.UnwindStack != null && f.UnwindStack[f.UnwindCount - 1].Started)
+                    {
+                        var aborted = PopCurrentUnwindBatch(ref f);
+                        hasPrevBound = true;
+                        prevBoundStart = aborted.HandlerStart;
+                        prevBoundEnd = aborted.HandlerEnd;
+                    }
+                }
+
+                while (true)
+                {
+                    var hasBound = f.UnwindCount > 0 && f.UnwindStack != null && f.UnwindStack[f.UnwindCount - 1].Started;
+                    var boundStart = hasBound ? (int)f.UnwindStack![f.UnwindCount - 1].HandlerStart : 0;
+                    var boundEnd = hasBound ? (int)f.UnwindStack![f.UnwindCount - 1].HandlerEnd : int.MaxValue;
+
+                    for (var i = ehBegin; i < ehEnd; i++)
+                    {
+                        var c = _ehClauses[i];
+                        if (c.TryStart < boundStart || c.TryEnd > boundEnd)
+                            continue;
+                        if (hasPrevBound && c.TryStart >= prevBoundStart && c.TryEnd <= prevBoundEnd)
+                            continue;
+                        if (ip < c.TryStart || ip >= c.TryEnd)
+                            continue;
+
+                        if (c.Kind == EhKindCatch)
+                        {
+                            if (MatchesCatchType(c.CatchTypeIdx, ex))
+                            {
+                                matchedCatchIdx = i;
+                                break;
+                            }
+                        }
+                        else if (c.Kind == EhKindFinally || c.Kind == EhKindFault)
+                        {
+                            AppendClause(ref batch, ref batchCount, c);
+                        }
+                    }
+
+                    // Keep enclosing Started unwind entries intact when inner handlers (batch) or an inner catch
+                    // keep execution inside their [HandlerStart, HandlerEnd) range.
+                    if (matchedCatchIdx >= 0 || batchCount > 0 || !hasBound)
+                        break;
+
+                    var aborted = PopCurrentUnwindBatch(ref f);
+                    prevBoundStart = aborted.HandlerStart;
+                    prevBoundEnd = aborted.HandlerEnd;
+                    hasPrevBound = true;
+                }
+
+                if (batchCount > 0)
+                {
+                    PruneCatchStack(ref f, batch![0].HandlerStart);
+                    for (var i = batchCount - 1; i >= 0; i--)
+                    {
+                        var c = batch[i];
+                        var isOuterLast = i == batchCount - 1;
+                        var isInnerFirst = i == 0;
+                        PushUnwind(ref f, new UnwindEntry
+                        {
+                            HandlerStart = c.HandlerStart,
+                            HandlerEnd = c.HandlerEnd,
+                            IsException = isOuterLast,
+                            HasResumeTarget = false,
+                            ResumeTarget = 0,
+                            CatchClauseAfter = isOuterLast ? matchedCatchIdx : -1,
+                            PendingException = isOuterLast ? ex : null,
+                            Started = isInnerFirst
+                        });
+                    }
+
+                    Branch(ref f, batch[0].HandlerStart);
+                    return true;
+                }
+
+                if (matchedCatchIdx >= 0)
+                {
+                    var catchClause = _ehClauses[matchedCatchIdx];
+                    PruneCatchStack(ref f, catchClause.HandlerStart);
+                    PushCatch(ref f, new CatchEntry
+                    {
+                        HandlerStart = catchClause.HandlerStart,
+                        HandlerEnd = catchClause.HandlerEnd,
+                        ActiveException = ex
+                    });
+                    Push(ref f, O(ex));
+                    Branch(ref f, catchClause.HandlerStart);
+                    return true;
+                }
+            }
+            else
+            {
+                abortTopUnwind = false;
+                if (f.UnwindCount > 0 && f.UnwindStack != null)
+                {
+                    Array.Clear(f.UnwindStack, 0, f.UnwindCount);
+                    f.UnwindCount = 0;
+                }
+            }
+
+            frames[depth] = default;
+            depth--;
+        }
+
+        return false;
+    }
+
+    static UnwindEntry PopCurrentUnwindBatch(ref Frame f)
+    {
+        f.UnwindCount--;
+        var popped = f.UnwindStack![f.UnwindCount];
+        f.UnwindStack[f.UnwindCount] = default;
+        while (f.UnwindCount > 0 && !f.UnwindStack[f.UnwindCount - 1].Started)
+        {
+            f.UnwindCount--;
+            f.UnwindStack[f.UnwindCount] = default;
+        }
+        return popped;
+    }
+
+    static void AppendClause(ref VmEhClause[]? arr, ref int count, VmEhClause clause)
+    {
+        if (arr == null)
+        {
+            arr = new VmEhClause[4];
+        }
+        else if (count >= arr.Length)
+        {
+            var next = new VmEhClause[arr.Length * 2];
+            Array.Copy(arr, next, count);
+            arr = next;
+        }
+
+        arr[count++] = clause;
+    }
+
+    static void PushUnwind(ref Frame f, UnwindEntry entry)
+    {
+        if (f.UnwindStack == null)
+        {
+            f.UnwindStack = new UnwindEntry[4];
+        }
+        else if (f.UnwindCount >= f.UnwindStack.Length)
+        {
+            var next = new UnwindEntry[f.UnwindStack.Length * 2];
+            Array.Copy(f.UnwindStack, next, f.UnwindCount);
+            f.UnwindStack = next;
+        }
+
+        f.UnwindStack[f.UnwindCount++] = entry;
+    }
+
+    static void PushCatch(ref Frame f, CatchEntry entry)
+    {
+        if (f.CatchStack == null)
+        {
+            f.CatchStack = new CatchEntry[4];
+        }
+        else if (f.CatchCount >= f.CatchStack.Length)
+        {
+            var next = new CatchEntry[f.CatchStack.Length * 2];
+            Array.Copy(f.CatchStack, next, f.CatchCount);
+            f.CatchStack = next;
+        }
+
+        f.CatchStack[f.CatchCount++] = entry;
+    }
+
+    static void PruneCatchStack(ref Frame f, ushort ip)
+    {
+        if (f.CatchStack == null || f.CatchCount == 0)
+            return;
+        while (f.CatchCount > 0)
+        {
+            var top = f.CatchStack[f.CatchCount - 1];
+            if (top.HandlerStart <= ip && ip < top.HandlerEnd)
+                break;
+            f.CatchCount--;
+            f.CatchStack[f.CatchCount] = default;
+        }
+    }
+
+    static bool MatchesCatchType(int typeIndex, Exception ex)
+    {
+        if (typeIndex == 0xFFFF)
+            return true;
+        if ((uint)typeIndex >= (uint)_types.Length)
+            throw Fault("invalid type");
+        if (_hasStaticMetadata && (_typeKinds[typeIndex] & 0x80) != 0)
+        {
+            if (TryIsinstDirect(typeIndex, ex, out var matched))
+                return matched != null;
+        }
+
+        return MatchesExceptionTypeFallback(typeIndex, ex);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static bool MatchesExceptionTypeFallback(int typeIndex, Exception ex)
+    {
+        if (_staticDispatchOnly)
+            throw Fault("reflection disabled");
+        var type = ResolveTypeByIndex(typeIndex);
+        return type.IsInstanceOfType(ex);
+    }
+
     static Array RequireArray(VmValue v)
     {
         if (v.Type == VmType.O && v.Ref == null)
@@ -1707,6 +2360,99 @@ public static class Vm
         _strings.TryAdd(ip, text);
         return text;
     }
+
+    static string ReadPoolString(int index)
+    {
+        if ((uint)index >= (uint)_strPoolCount || _poolKey.Length != 32)
+            throw Fault("invalid string pool index");
+        var cached = Volatile.Read(ref _poolStrings[index]);
+        if (cached != null)
+            return cached;
+
+        var headerOffset = 4L + (long)index * 4L;
+        if (headerOffset > _strPoolBlob.Length - 4)
+            throw Fault("corrupt string pool");
+        var cursor = ReadBlobI32(_strPoolBlob, (int)headerOffset);
+        var tableEnd = 4L + (long)_strPoolCount * 4L;
+        if (cursor < tableEnd || cursor > _strPoolBlob.Length - 8)
+            throw Fault("corrupt string pool entry");
+
+        var salt = unchecked((uint)ReadBlobI32(_strPoolBlob, cursor));
+        var expectedSalt = unchecked((uint)PoolMask64(_poolKey, index ^ unchecked((int)0x517CC1B7)));
+        if (salt != expectedSalt)
+            throw Fault("invalid string pool key");
+
+        var maskedLen = ReadBlobI32(_strPoolBlob, cursor + 4);
+        var len = maskedLen ^ unchecked((int)(PoolMask64(_poolKey, index) ^ salt));
+        var dataPos = cursor + 8;
+        if (len < 0 || len > _strPoolBlob.Length - dataPos)
+            throw Fault("corrupt string pool length");
+
+        var bytes = new byte[len];
+        for (var j = 0; j < len; j += 8)
+        {
+            var block = Arx64(_poolKey, StringPoolDomain, index, salt, (uint)(j >> 3));
+            var limit = len - j < 8 ? len - j : 8;
+            for (var k = 0; k < limit; k++)
+                bytes[j + k] = (byte)(_strPoolBlob[dataPos + j + k] ^ (byte)(block >> (k * 8)));
+        }
+
+        var text = string.Intern(Encoding.UTF8.GetString(bytes));
+        Volatile.Write(ref _poolStrings[index], text);
+        return text;
+    }
+
+    static long ReadConstPoolBits(int index)
+    {
+        if ((uint)index >= (uint)_constPoolCount || _poolKey.Length != 32)
+            throw Fault("invalid constant pool index");
+        var pos = (long)index * 8L;
+        if (pos > _constPoolBlob.Length - 8)
+            throw Fault("corrupt constant pool");
+        var lo = (uint)ReadBlobI32(_constPoolBlob, (int)pos);
+        var hi = (uint)ReadBlobI32(_constPoolBlob, (int)pos + 4);
+        var masked = (long)lo | ((long)hi << 32);
+        return masked ^ PoolMask64(_poolKey, index);
+    }
+
+    static long PoolMask64(byte[] poolKey, int entryIndex)
+    {
+        unchecked
+        {
+            return (long)Arx64(poolKey, ConstantPoolDomain, entryIndex, (uint)entryIndex * 0x85EBCA6Bu, 0u);
+        }
+    }
+
+    static ulong Arx64(byte[] poolKey, uint domain, int entryIndex, uint salt, uint blockIndex)
+    {
+        unchecked
+        {
+            var a = ReadKeyU32(poolKey, 0) ^ ReadKeyU32(poolKey, 16) ^ domain;
+            var b = ReadKeyU32(poolKey, 4) ^ ReadKeyU32(poolKey, 20) ^ (uint)entryIndex;
+            var c = ReadKeyU32(poolKey, 8) ^ ReadKeyU32(poolKey, 24) ^ salt;
+            var d = ReadKeyU32(poolKey, 12) ^ ReadKeyU32(poolKey, 28) ^ blockIndex;
+
+            for (var r = 0; r < 8; r++)
+            {
+                a += b; d ^= a; d = (d << 16) | (d >> 16);
+                c += d; b ^= c; b = (b << 12) | (b >> 20);
+                a += b; d ^= a; d = (d << 8) | (d >> 24);
+                c += d; b ^= c; b = (b << 7) | (b >> 25);
+                a ^= ReadKeyU32(poolKey, (r & 7) * 4);
+                c += ReadKeyU32(poolKey, ((r + 3) & 7) * 4) + 0x9E3779B9u;
+            }
+
+            var lo = a ^ c;
+            var hi = b ^ d;
+            return (ulong)lo | ((ulong)hi << 32);
+        }
+    }
+
+    static uint ReadKeyU32(byte[] key, int offset) =>
+        (uint)(key[offset] | (key[offset + 1] << 8) | (key[offset + 2] << 16) | (key[offset + 3] << 24));
+
+    static int ReadBlobI32(byte[] blob, int offset) =>
+        blob[offset] | (blob[offset + 1] << 8) | (blob[offset + 2] << 16) | (blob[offset + 3] << 24);
 
     static void Push(ref Frame f, VmValue v)
     {
@@ -2373,5 +3119,5 @@ public static class Vm
     internal static double UnpackR8(long bits) => Int64BitsToDouble(bits);
 
     static InvalidOperationException Fault(string message) =>
-        new InvalidOperationException("Obfy VM: " + message);
+        new VmFaultException("Obfy VM: " + message);
 }

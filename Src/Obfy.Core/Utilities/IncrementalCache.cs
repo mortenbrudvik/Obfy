@@ -128,6 +128,7 @@ public static class IncrementalCache
         if (prepared.Level != ObfuscationLevel.Custom)
             prepared.ApplyLevel();
         RuntimeProfileGating.Apply(prepared, []);
+        PlatformExclusions.ApplyProfileExclusions(prepared);
         prepared.PostBuildEnabled = false;
         return prepared;
     }

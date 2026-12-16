@@ -627,22 +627,32 @@ public class VmRuntimeExecuteTests
             using var module = ModuleDefMD.Load(File.ReadAllBytes(input));
             var method = FindMethod(module, typeName, methodName);
             var tables = new VmMemberTables();
-            VmEncoder.TryEncode(method, new Dictionary<MethodDef, int>(), tables, out var code, out var skipReason)
+            VmEncoder.TryEncode(
+                    method, new Dictionary<MethodDef, int>(), tables,
+                    out var code, out _, out _, out var ehClauses, out var skipReason)
                 .ShouldBeTrue($"expected encode to succeed, skipReason={skipReason}");
             skipReason.ShouldBeNull();
 
             var identity = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
             var opMap = identity;
             var xorKey = new byte[8];
+            var poolKey = new byte[32];
+            byte poolKeyMask = 0;
             if (applySeed)
             {
                 var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
                 opMap = VmSeed.CreateOpMap(seed);
                 xorKey = VmSeed.CreateXorKey(seed);
+                poolKey = VmSeed.CreatePoolKey(seed);
+                poolKeyMask = VmSeed.CreatePoolKeyMask(seed);
                 opMap.SequenceEqual(identity).ShouldBeFalse();
                 xorKey.SequenceEqual(new byte[8]).ShouldBeFalse();
             }
 
+            var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
+            var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
+            var (ehStarts, ehTable) = VmEncoder.PackEhTables(
+                [new EncodedMethod(method, code, 0, 0, ehClauses)]);
             VmSeed.Apply(code, opMap, xorKey);
 
             var retType = method.MethodSig.RetType.ToTypeDefOrRef();
@@ -659,7 +669,13 @@ public class VmRuntimeExecuteTests
                 types: tables.Types,
                 returnTypes: new[] { retType },
                 argumentTypes: argumentTypes,
-                argumentCounts: new[] { method.Parameters.Count });
+                argumentCounts: new[] { method.Parameters.Count },
+                strPoolBlob: strPoolBlob,
+                constPoolBlob: constPoolBlob,
+                poolKey: poolKey,
+                poolKeyMask: poolKeyMask,
+                ehStarts: ehStarts,
+                ehTable: ehTable);
             var run = vmType.FindMethod("Run");
             run.ShouldNotBeNull();
             VmImporter.WriteStub(method, run!, id: 0);
@@ -705,15 +721,19 @@ public class VmRuntimeExecuteTests
                 ids[selected[i]] = i;
 
             var tables = new VmMemberTables();
+            var encoded = new List<EncodedMethod>(selected.Count);
             var blobs = new byte[selected.Count][];
             var starts = new int[selected.Count];
             var returnTypes = new ITypeDefOrRef[selected.Count];
             var offset = 0;
             for (var i = 0; i < selected.Count; i++)
             {
-                VmEncoder.TryEncode(selected[i], ids, tables, out blobs[i], out var skipReason)
+                VmEncoder.TryEncode(
+                        selected[i], ids, tables,
+                        out blobs[i], out var localCount, out var maxStack, out var ehClauses, out var skipReason)
                     .ShouldBeTrue($"expected encode of '{selected[i].Name}' to succeed, skipReason={skipReason}");
                 skipReason.ShouldBeNull();
+                encoded.Add(new EncodedMethod(selected[i], blobs[i], localCount, maxStack, ehClauses));
                 starts[i] = offset;
                 offset += blobs[i].Length;
                 returnTypes[i] = selected[i].MethodSig.RetType.ToTypeDefOrRef();
@@ -740,15 +760,22 @@ public class VmRuntimeExecuteTests
             var identity = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
             var opMap = identity;
             var xorKey = new byte[8];
+            var poolKey = new byte[32];
+            byte poolKeyMask = 0;
             if (applySeed)
             {
                 var seed = Enumerable.Range(1, 32).Select(i => (byte)i).ToArray();
                 opMap = VmSeed.CreateOpMap(seed);
                 xorKey = VmSeed.CreateXorKey(seed);
+                poolKey = VmSeed.CreatePoolKey(seed);
+                poolKeyMask = VmSeed.CreatePoolKeyMask(seed);
                 opMap.SequenceEqual(identity).ShouldBeFalse();
                 xorKey.SequenceEqual(new byte[8]).ShouldBeFalse();
             }
 
+            var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
+            var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
+            var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
             VmSeed.Apply(code, starts, opMap, xorKey);
 
             var argumentCounts = new int[selected.Count];
@@ -772,7 +799,13 @@ public class VmRuntimeExecuteTests
                 types: tables.Types,
                 returnTypes: returnTypes,
                 argumentTypes: argumentTypes,
-                argumentCounts: argumentCounts);
+                argumentCounts: argumentCounts,
+                strPoolBlob: strPoolBlob,
+                constPoolBlob: constPoolBlob,
+                poolKey: poolKey,
+                poolKeyMask: poolKeyMask,
+                ehStarts: ehStarts,
+                ehTable: ehTable);
             var run = vmType.FindMethod("Run");
             run.ShouldNotBeNull();
             for (var i = 0; i < selected.Count; i++)

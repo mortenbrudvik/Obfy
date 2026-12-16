@@ -41,7 +41,8 @@ internal static class CliOutputPlanner
 
         var extension = Path.GetExtension(path);
         return extension.Equals(".dll", StringComparison.OrdinalIgnoreCase)
-            || extension.Equals(".exe", StringComparison.OrdinalIgnoreCase);
+            || extension.Equals(".exe", StringComparison.OrdinalIgnoreCase)
+            || extension.Equals(".wasm", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static bool IsSourceFile(string path)

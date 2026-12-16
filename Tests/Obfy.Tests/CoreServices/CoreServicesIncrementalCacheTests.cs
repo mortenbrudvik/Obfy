@@ -570,11 +570,11 @@ public class CoreServicesIncrementalCacheTests : IDisposable
     {
         using var container = CoreServicesTestSupport.BuildContainer();
         var service = container.Resolve<IObfuscationService>();
-        // Virtualization skips a method that has an exception handler and names it in a skipped item and in the
+        // Virtualization skips a method that has an exception filter and names it in a skipped item and in the
         // maxMethods warning. Those are exactly the texts that must not reach the cache file.
         var input = CoreServicesTestSupport.CompileLibrary(_dir, "Lib",
             "public class Gizmo { " +
-            "public int UnicornTryMethod(int x) { try { return x / (x - 1); } catch (System.DivideByZeroException) { return -1; } } " +
+            "public int UnicornTryMethod(int x) { try { return x / (x - 1); } catch (System.DivideByZeroException) when (x >= 0) { return -1; } } " +
             "public int PlainOne(int x) => x * 3 + 1; " +
             "public int PlainTwo(int x) => x * 5 + 2; }");
         var output = Path.Combine(_dir, "Lib.obfuscated.dll");

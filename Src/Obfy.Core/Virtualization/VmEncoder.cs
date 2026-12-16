@@ -8,13 +8,27 @@ namespace Obfy.Core.Virtualization;
 /// <summary>
 /// A virtualized method's encoded bytecode and exact runtime frame dimensions.
 /// </summary>
-internal sealed record EncodedMethod(MethodDef Method, byte[] Code, int LocalCount, int MaxStack);
+internal sealed record EncodedMethod(
+    MethodDef Method,
+    byte[] Code,
+    int LocalCount,
+    int MaxStack,
+    VmEhClause[] EhClauses);
 
 /// <summary>
 /// Encodes eligible CIL into the Obfy VM ISA. Does not mutate method bodies.
 /// </summary>
 public static class VmEncoder
 {
+    private readonly record struct InstrEffect(
+        int Pop,
+        int Push,
+        bool Terminal,
+        bool ClearsStack,
+        Instruction? Target,
+        IList<Instruction>? SwitchTargets,
+        int Advance);
+
     private const string IsByRefLikeAttribute = "System.Runtime.CompilerServices.IsByRefLikeAttribute";
     private const string NullableFullName = "System.Nullable`1";
 
@@ -120,6 +134,31 @@ public static class VmEncoder
         out string? skipReason,
         int branchOffsetReserve = 0,
         int methodTableReserve = 0,
+        bool staticDispatchOnly = false) =>
+        TryEncode(
+            method,
+            virtualizedIds,
+            tables,
+            out code,
+            out localCount,
+            out maxStack,
+            out _,
+            out skipReason,
+            branchOffsetReserve,
+            methodTableReserve,
+            staticDispatchOnly);
+
+    internal static bool TryEncode(
+        MethodDef method,
+        IReadOnlyDictionary<MethodDef, int> virtualizedIds,
+        VmMemberTables tables,
+        out byte[] code,
+        out int localCount,
+        out int maxStack,
+        out VmEhClause[] ehClauses,
+        out string? skipReason,
+        int branchOffsetReserve = 0,
+        int methodTableReserve = 0,
         bool staticDispatchOnly = false)
     {
         ArgumentNullException.ThrowIfNull(method);
@@ -129,6 +168,7 @@ public static class VmEncoder
         code = Array.Empty<byte>();
         localCount = 0;
         maxStack = 0;
+        ehClauses = Array.Empty<VmEhClause>();
         skipReason = null;
 
         if (method.Body is null || !method.HasBody || method.IsAbstract || method.IsPinvokeImpl
@@ -153,8 +193,48 @@ public static class VmEncoder
         var body = method.Body;
         if (body.HasExceptionHandlers)
         {
-            skipReason = VmSkipReasons.ExceptionHandlers;
-            return false;
+            foreach (var eh in body.ExceptionHandlers)
+            {
+                if (eh.HandlerType is not (ExceptionHandlerType.Catch or ExceptionHandlerType.Finally or ExceptionHandlerType.Fault))
+                {
+                    skipReason = VmSkipReasons.ExceptionHandlers;
+                    return false;
+                }
+
+                if (eh.TryStart is null || eh.HandlerStart is null)
+                {
+                    skipReason = VmSkipReasons.InvalidBytecode;
+                    return false;
+                }
+
+                if (eh.HandlerType == ExceptionHandlerType.Catch)
+                {
+                    if (eh.CatchType is null)
+                    {
+                        skipReason = VmSkipReasons.InvalidBytecode;
+                        return false;
+                    }
+
+                    if (HasOpenGenericParameter(eh.CatchType))
+                    {
+                        skipReason = VmSkipReasons.Generic;
+                        return false;
+                    }
+
+                    if (IsNullableType(eh.CatchType) || IsNativeIntType(eh.CatchType))
+                    {
+                        skipReason = VmSkipReasons.NonPrimitiveValuetype;
+                        return false;
+                    }
+
+                    if (staticDispatchOnly && method.Module is { } ehDest &&
+                        !VmStaticDispatchRules.CanStaticDispatchType(eh.CatchType, VmOp.Isinst, ehDest))
+                    {
+                        skipReason = VmSkipReasons.InaccessibleMember;
+                        return false;
+                    }
+                }
+            }
         }
 
         if (body.MaxStack > VmIsa.MaxEvalStack)
@@ -245,10 +325,14 @@ public static class VmEncoder
 
         var checkpoint = tables.CaptureCheckpoint();
         var buffer = new List<byte>();
-        var offsets = new Dictionary<Instruction, int>();
+        var offsets = new Dictionary<Instruction, int>(body.Instructions.Count);
         var fixups = new List<(int OperandIndex, Instruction Target)>();
-        var effects = new List<(int Pop, int Push, bool Terminal, Instruction? Target, IList<Instruction>? SwitchTargets)>(body.Instructions.Count);
+        var effects = new List<InstrEffect>(body.Instructions.Count);
         var instrIndices = new Dictionary<Instruction, int>(body.Instructions.Count);
+        for (var i = 0; i < body.Instructions.Count; i++)
+            instrIndices[body.Instructions[i]] = i;
+
+        var protectedTargets = CollectProtectedTargets(body);
         VmOp? lastOp = null;
 
         // A VM frame starts with every local as int32 zero. Locals of any other type get a typed
@@ -264,13 +348,13 @@ public static class VmEncoder
         for (var idx = 0; idx < body.Instructions.Count; idx++)
         {
             var instr = body.Instructions[idx];
-            instrIndices[instr] = idx;
-            offsets[instr] = buffer.Count;
+            var startOffset = buffer.Count;
+            offsets[instr] = startOffset;
 
             var codeName = instr.OpCode.Code;
             if (codeName is Code.Nop or Code.Unaligned)
             {
-                effects.Add((0, 0, false, null, null));
+                effects.Add(new InstrEffect(0, 0, Terminal: false, ClearsStack: false, Target: null, SwitchTargets: null, Advance: 1));
                 continue;
             }
 
@@ -281,9 +365,38 @@ public static class VmEncoder
                 return false;
             }
 
+            if (TryFuseSuperop(
+                    body.Instructions,
+                    idx,
+                    protectedTargets,
+                    buffer,
+                    out var fusedConsumed,
+                    out var fusedPop,
+                    out var fusedPush,
+                    out var fusedTarget,
+                    out var fusedOp,
+                    out var fusedMaxLocal))
+            {
+                lastOp = fusedOp;
+                if (fusedMaxLocal > maxLocalIndex)
+                    maxLocalIndex = fusedMaxLocal;
+                if (fusedTarget is not null)
+                    fixups.Add((buffer.Count - 2, fusedTarget));
+                effects.Add(new InstrEffect(fusedPop, fusedPush, Terminal: false, ClearsStack: false, fusedTarget, SwitchTargets: null, fusedConsumed));
+                for (var k = 1; k < fusedConsumed; k++)
+                {
+                    offsets[body.Instructions[idx + k]] = startOffset;
+                    effects.Add(default);
+                }
+
+                idx += fusedConsumed - 1;
+                continue;
+            }
+
             bool written;
             int pop, push;
             bool terminal;
+            bool clearsStack;
             Instruction? target;
             IList<Instruction>? switchTargets;
             string? writeReason;
@@ -292,6 +405,8 @@ public static class VmEncoder
             {
                 written = TryWrite(
                     instr,
+                    idx,
+                    instrIndices,
                     method,
                     virtualizedIds,
                     tables,
@@ -300,6 +415,7 @@ public static class VmEncoder
                     out pop,
                     out push,
                     out terminal,
+                    out clearsStack,
                     out target,
                     out switchTargets,
                     out writeReason,
@@ -338,11 +454,11 @@ public static class VmEncoder
                     fixups.Add((tableStart + k * 2, switchTargets[k]));
             }
 
-            effects.Add((pop, push, terminal, target, switchTargets));
+            effects.Add(new InstrEffect(pop, push, terminal, clearsStack, target, switchTargets, Advance: 1));
         }
 
-        // Fixed-point BFS over all reachable instructions so backward-branched loop bodies
-        // (entered after an unconditional br to the loop tail check) are measured in peakStack.
+        // Fixed-point BFS over all reachable instructions (plus EH handler entry points) so
+        // backward-branched loops and catch/finally handlers are measured in peakStack.
         var heightAt = new Dictionary<int, int>(body.Instructions.Count);
         var queue = new Queue<int>();
         if (effects.Count > 0)
@@ -351,20 +467,51 @@ public static class VmEncoder
             queue.Enqueue(0);
         }
 
+        if (body.HasExceptionHandlers)
+        {
+            foreach (var eh in body.ExceptionHandlers)
+            {
+                if (!instrIndices.TryGetValue(eh.HandlerStart!, out var handlerIdx))
+                {
+                    skipReason = VmSkipReasons.InvalidBytecode;
+                    tables.Rollback(checkpoint);
+                    return false;
+                }
+
+                var entryHeight = eh.HandlerType == ExceptionHandlerType.Catch ? 1 : 0;
+                if (!PropagateHeight(heightAt, queue, handlerIdx, entryHeight))
+                {
+                    skipReason = VmSkipReasons.StackHeightMismatch;
+                    tables.Rollback(checkpoint);
+                    return false;
+                }
+            }
+        }
+
         while (queue.Count > 0)
         {
             var idx = queue.Dequeue();
             var current = heightAt[idx];
             var effect = effects[idx];
-            var next = current - effect.Pop + effect.Push;
-            if (current < effect.Pop || next < 0)
-            {
-                skipReason = VmSkipReasons.StackHeightMismatch;
-                tables.Rollback(checkpoint);
-                return false;
-            }
             if (current > peakStack)
                 peakStack = current;
+
+            int next;
+            if (effect.ClearsStack)
+            {
+                next = 0;
+            }
+            else
+            {
+                next = current - effect.Pop + effect.Push;
+                if (current < effect.Pop || next < 0)
+                {
+                    skipReason = VmSkipReasons.StackHeightMismatch;
+                    tables.Rollback(checkpoint);
+                    return false;
+                }
+            }
+
             if (next > peakStack)
                 peakStack = next;
 
@@ -405,9 +552,9 @@ public static class VmEncoder
                 }
             }
 
-            if (!effect.Terminal && idx + 1 < effects.Count)
+            if (!effect.Terminal && idx + effect.Advance < effects.Count)
             {
-                if (!PropagateHeight(heightAt, queue, idx + 1, next))
+                if (!PropagateHeight(heightAt, queue, idx + effect.Advance, next))
                 {
                     skipReason = VmSkipReasons.StackHeightMismatch;
                     tables.Rollback(checkpoint);
@@ -442,11 +589,102 @@ public static class VmEncoder
             WriteU16At(buffer, operandIndex, (ushort)dest);
         }
 
-        if (lastOp is not (VmOp.Ret or VmOp.Throw or VmOp.Br))
+        if (lastOp is not (VmOp.Ret or VmOp.Throw or VmOp.Br or VmOp.Endfinally or VmOp.Rethrow or VmOp.Leave))
         {
             skipReason = VmSkipReasons.InvalidBytecode;
             tables.Rollback(checkpoint);
             return false;
+        }
+
+        if (body.HasExceptionHandlers)
+        {
+            if (buffer.Count > ushort.MaxValue - branchOffsetReserve)
+            {
+                skipReason = VmSkipReasons.IndexOutOfRange;
+                tables.Rollback(checkpoint);
+                return false;
+            }
+
+            var clauses = new VmEhClause[body.ExceptionHandlers.Count];
+            try
+            {
+                for (var i = 0; i < body.ExceptionHandlers.Count; i++)
+                {
+                    var eh = body.ExceptionHandlers[i];
+                    if (!offsets.TryGetValue(eh.TryStart!, out var tryStart) ||
+                        !offsets.TryGetValue(eh.HandlerStart!, out var handlerStart))
+                    {
+                        skipReason = VmSkipReasons.InvalidBytecode;
+                        tables.Rollback(checkpoint);
+                        return false;
+                    }
+
+                    int tryEnd;
+                    if (eh.TryEnd is null)
+                    {
+                        tryEnd = buffer.Count;
+                    }
+                    else if (!offsets.TryGetValue(eh.TryEnd, out tryEnd))
+                    {
+                        skipReason = VmSkipReasons.InvalidBytecode;
+                        tables.Rollback(checkpoint);
+                        return false;
+                    }
+
+                    int handlerEnd;
+                    if (eh.HandlerEnd is null)
+                    {
+                        handlerEnd = buffer.Count;
+                    }
+                    else if (!offsets.TryGetValue(eh.HandlerEnd, out handlerEnd))
+                    {
+                        skipReason = VmSkipReasons.InvalidBytecode;
+                        tables.Rollback(checkpoint);
+                        return false;
+                    }
+
+                    if (tryStart >= tryEnd || handlerStart >= handlerEnd)
+                    {
+                        skipReason = VmSkipReasons.InvalidBytecode;
+                        tables.Rollback(checkpoint);
+                        return false;
+                    }
+
+                    if (tryEnd > ushort.MaxValue - branchOffsetReserve ||
+                        handlerEnd > ushort.MaxValue - branchOffsetReserve)
+                    {
+                        skipReason = VmSkipReasons.IndexOutOfRange;
+                        tables.Rollback(checkpoint);
+                        return false;
+                    }
+
+                    var kind = eh.HandlerType switch
+                    {
+                        ExceptionHandlerType.Catch => VmEhClause.KindCatch,
+                        ExceptionHandlerType.Finally => VmEhClause.KindFinally,
+                        ExceptionHandlerType.Fault => VmEhClause.KindFault,
+                        _ => (byte)0xFF
+                    };
+                    var catchTypeIdx = eh.HandlerType == ExceptionHandlerType.Catch
+                        ? tables.AddType(eh.CatchType!)
+                        : VmEhClause.NoCatchType;
+                    clauses[i] = new VmEhClause(
+                        (ushort)tryStart,
+                        (ushort)tryEnd,
+                        (ushort)handlerStart,
+                        (ushort)handlerEnd,
+                        kind,
+                        catchTypeIdx);
+                }
+            }
+            catch (VmMemberTableOverflowException)
+            {
+                skipReason = VmSkipReasons.IndexOutOfRange;
+                tables.Rollback(checkpoint);
+                return false;
+            }
+
+            ehClauses = clauses;
         }
 
         if (methodTableReserve > 0 && tables.Methods.Count > (ushort.MaxValue + 1) - methodTableReserve)
@@ -463,6 +701,267 @@ public static class VmEncoder
         return true;
     }
 
+    private static HashSet<Instruction> CollectProtectedTargets(CilBody body)
+    {
+        var protectedTargets = new HashSet<Instruction>();
+        for (var i = 0; i < body.Instructions.Count; i++)
+        {
+            var operand = body.Instructions[i].Operand;
+            if (operand is Instruction target)
+            {
+                protectedTargets.Add(target);
+            }
+            else if (operand is IList<Instruction> targets)
+            {
+                for (var k = 0; k < targets.Count; k++)
+                {
+                    if (targets[k] is not null)
+                        protectedTargets.Add(targets[k]);
+                }
+            }
+        }
+
+        if (body.HasExceptionHandlers)
+        {
+            foreach (var eh in body.ExceptionHandlers)
+            {
+                if (eh.TryStart is not null) protectedTargets.Add(eh.TryStart);
+                if (eh.TryEnd is not null) protectedTargets.Add(eh.TryEnd);
+                if (eh.HandlerStart is not null) protectedTargets.Add(eh.HandlerStart);
+                if (eh.HandlerEnd is not null) protectedTargets.Add(eh.HandlerEnd);
+                if (eh.FilterStart is not null) protectedTargets.Add(eh.FilterStart);
+            }
+        }
+
+        return protectedTargets;
+    }
+
+    private static bool TryFuseSuperop(
+        IList<Instruction> instructions,
+        int idx,
+        HashSet<Instruction> protectedTargets,
+        List<byte> buffer,
+        out int consumed,
+        out int pop,
+        out int push,
+        out Instruction? target,
+        out VmOp op,
+        out int maxLocal)
+    {
+        consumed = 0;
+        pop = 0;
+        push = 0;
+        target = null;
+        op = default;
+        maxLocal = -1;
+
+        var remaining = instructions.Count - idx;
+        var i0 = instructions[idx];
+
+        if (remaining >= 4 && NoProtectedInside(instructions, idx, 4, protectedTargets))
+        {
+            if (TryReadLdloc(i0, out var loc) && loc is >= 0 and <= 255
+                && TryReadLdcI4(instructions[idx + 1], out var incImm) && incImm == 1
+                && instructions[idx + 2].OpCode.Code == Code.Add
+                && TryReadStloc(instructions[idx + 3], out var stLoc) && stLoc == loc)
+            {
+                buffer.Add((byte)VmOp.LdlocIncStloc);
+                buffer.Add((byte)loc);
+                consumed = 4;
+                op = VmOp.LdlocIncStloc;
+                maxLocal = loc;
+                return true;
+            }
+        }
+
+        if (remaining >= 3 && NoProtectedInside(instructions, idx, 3, protectedTargets))
+        {
+            var i1 = instructions[idx + 1];
+            var i2 = instructions[idx + 2];
+
+            if (i2.OpCode.Code == Code.Add)
+            {
+                if (TryReadLdarg(i0, out var a0) && a0 == 0
+                    && TryReadLdarg(i1, out var a1) && a1 == 1)
+                {
+                    buffer.Add((byte)VmOp.Ldarg0Ldarg1Add);
+                    consumed = 3;
+                    push = 1;
+                    op = VmOp.Ldarg0Ldarg1Add;
+                    return true;
+                }
+
+                if (TryReadLdloc(i0, out var locA) && locA is >= 0 and <= 255
+                    && TryReadLdloc(i1, out var locB) && locB is >= 0 and <= 255)
+                {
+                    buffer.Add((byte)VmOp.LdlocLdlocAdd);
+                    buffer.Add((byte)locA);
+                    buffer.Add((byte)locB);
+                    consumed = 3;
+                    push = 1;
+                    op = VmOp.LdlocLdlocAdd;
+                    maxLocal = Math.Max(locA, locB);
+                    return true;
+                }
+
+                if (TryReadLdloc(i0, out var loc) && loc is >= 0 and <= 255
+                    && TryReadLdcI4(i1, out var imm) && IsSmallSuperopImm(imm))
+                {
+                    buffer.Add((byte)VmOp.LdlocLdcI4Add);
+                    buffer.Add((byte)loc);
+                    WriteI32(buffer, imm);
+                    consumed = 3;
+                    push = 1;
+                    op = VmOp.LdlocLdcI4Add;
+                    maxLocal = loc;
+                    return true;
+                }
+
+                if (TryReadLdarg(i0, out var arg) && arg is >= 0 and <= 255
+                    && TryReadLdcI4(i1, out var argImm) && IsSmallSuperopImm(argImm))
+                {
+                    buffer.Add((byte)VmOp.LdargLdcI4Add);
+                    buffer.Add((byte)arg);
+                    WriteI32(buffer, argImm);
+                    consumed = 3;
+                    push = 1;
+                    op = VmOp.LdargLdcI4Add;
+                    return true;
+                }
+            }
+
+            if (i2.OpCode.Code is Code.Blt or Code.Blt_S && i2.Operand is Instruction bltTarget)
+            {
+                if (TryReadLdloc(i0, out var locA) && locA is >= 0 and <= 255
+                    && TryReadLdloc(i1, out var locB) && locB is >= 0 and <= 255)
+                {
+                    buffer.Add((byte)VmOp.LdlocLdlocBlt);
+                    buffer.Add((byte)locA);
+                    buffer.Add((byte)locB);
+                    WriteU16(buffer, 0);
+                    consumed = 3;
+                    target = bltTarget;
+                    op = VmOp.LdlocLdlocBlt;
+                    maxLocal = Math.Max(locA, locB);
+                    return true;
+                }
+
+                if (TryReadLdloc(i0, out var loc) && loc is >= 0 and <= 255
+                    && TryReadLdcI4(i1, out var bltImm) && IsSmallSuperopImm(bltImm))
+                {
+                    buffer.Add((byte)VmOp.LdlocLdcI4Blt);
+                    buffer.Add((byte)loc);
+                    WriteI32(buffer, bltImm);
+                    WriteU16(buffer, 0);
+                    consumed = 3;
+                    target = bltTarget;
+                    op = VmOp.LdlocLdcI4Blt;
+                    maxLocal = loc;
+                    return true;
+                }
+            }
+        }
+
+        if (remaining >= 2 && NoProtectedInside(instructions, idx, 2, protectedTargets))
+        {
+            if (TryReadLdcI4(i0, out var imm) && IsSmallSuperopImm(imm)
+                && TryReadStloc(instructions[idx + 1], out var loc) && loc is >= 0 and <= 255)
+            {
+                buffer.Add((byte)VmOp.LdcI4Stloc);
+                WriteI32(buffer, imm);
+                buffer.Add((byte)loc);
+                consumed = 2;
+                op = VmOp.LdcI4Stloc;
+                maxLocal = loc;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool NoProtectedInside(
+        IList<Instruction> instructions,
+        int start,
+        int count,
+        HashSet<Instruction> protectedTargets)
+    {
+        for (var k = 1; k < count; k++)
+        {
+            if (protectedTargets.Contains(instructions[start + k]))
+                return false;
+        }
+
+        return true;
+    }
+
+    private static bool IsSmallSuperopImm(int value) => value is >= sbyte.MinValue and <= sbyte.MaxValue;
+    private static bool IsTrivialInt32(int value) => value is >= -1 and <= 1;
+    private static bool IsTrivialInt64(long value) => value is >= -1L and <= 1L;
+    private static bool IsTrivialSingle(float value, int bits) => bits == 0 || value == 1.0f || value == -1.0f;
+    private static bool IsTrivialDouble(double value, long bits) => bits == 0L || value == 1.0d || value == -1.0d;
+
+    private static bool IsInstructionInsideHandler(
+        IList<ExceptionHandler> handlers,
+        Dictionary<Instruction, int> instrIndices,
+        int instrCount,
+        int idx,
+        bool wantCatch)
+    {
+        foreach (var eh in handlers)
+        {
+            var matchesKind = wantCatch
+                ? eh.HandlerType == ExceptionHandlerType.Catch
+                : eh.HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault;
+            if (!matchesKind || eh.HandlerStart is null || !instrIndices.TryGetValue(eh.HandlerStart, out var start))
+                continue;
+            var end = eh.HandlerEnd is not null && instrIndices.TryGetValue(eh.HandlerEnd, out var endIdx)
+                ? endIdx
+                : instrCount;
+            if (idx >= start && idx < end)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasOpenGenericParameter(ITypeDefOrRef type)
+    {
+        if (type is TypeSpec spec)
+            return HasOpenGenericSig(spec.TypeSig);
+        return false;
+    }
+
+    private static bool HasOpenGenericSig(TypeSig? sig)
+    {
+        while (sig is not null)
+        {
+            sig = sig.RemovePinnedAndModifiers();
+            if (sig is GenericSig)
+                return true;
+            if (sig is GenericInstSig gi)
+            {
+                foreach (var arg in gi.GenericArguments)
+                {
+                    if (HasOpenGenericSig(arg))
+                        return true;
+                }
+
+                return false;
+            }
+
+            if (sig is NonLeafSig nonLeaf)
+            {
+                sig = nonLeaf.Next;
+                continue;
+            }
+
+            return false;
+        }
+
+        return false;
+    }
+
     private static bool PropagateHeight(Dictionary<int, int> heightAt, Queue<int> queue, int targetIdx, int next)
     {
         if (heightAt.TryGetValue(targetIdx, out var existing))
@@ -474,6 +973,8 @@ public static class VmEncoder
 
     private static bool TryWrite(
         Instruction instr,
+        int instrIndex,
+        Dictionary<Instruction, int> instrIndices,
         MethodDef method,
         IReadOnlyDictionary<MethodDef, int> virtualizedIds,
         VmMemberTables tables,
@@ -482,6 +983,7 @@ public static class VmEncoder
         out int pop,
         out int push,
         out bool terminal,
+        out bool clearsStack,
         out Instruction? target,
         out IList<Instruction>? switchTargets,
         out string? skipReason,
@@ -490,6 +992,7 @@ public static class VmEncoder
         pop = 0;
         push = 0;
         terminal = false;
+        clearsStack = false;
         target = null;
         switchTargets = null;
         skipReason = null;
@@ -497,27 +1000,43 @@ public static class VmEncoder
         var codeName = instr.OpCode.Code;
 
         if (TryReadLdcI4(instr, out var i4))
-            return WriteSimple(buffer, VmOp.LdcI4, 0, 1, out pop, out push, out op, WriteI32Action(i4));
+        {
+            if (IsTrivialInt32(i4))
+                return WriteSimple(buffer, VmOp.LdcI4, 0, 1, out pop, out push, out op, WriteI32Action(i4));
+            var poolIdx = tables.AddConstant(i4);
+            return WriteSimple(buffer, VmOp.LdcI4Pool, 0, 1, out pop, out push, out op, b => WriteU16(b, poolIdx));
+        }
 
         if (codeName is Code.Ldc_I8)
         {
             if (!TryReadI8(instr, out var i8))
                 return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
-            return WriteSimple(buffer, VmOp.LdcI8, 0, 1, out pop, out push, out op, b => WriteI64(b, i8));
+            if (IsTrivialInt64(i8))
+                return WriteSimple(buffer, VmOp.LdcI8, 0, 1, out pop, out push, out op, b => WriteI64(b, i8));
+            var poolIdx = tables.AddConstant(i8);
+            return WriteSimple(buffer, VmOp.LdcI8Pool, 0, 1, out pop, out push, out op, b => WriteU16(b, poolIdx));
         }
 
         if (codeName is Code.Ldc_R4)
         {
             if (!TryReadR4(instr, out var r4))
                 return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
-            return WriteSimple(buffer, VmOp.LdcR4, 0, 1, out pop, out push, out op, b => WriteI32(b, BitConverter.SingleToInt32Bits(r4)));
+            var bits32 = BitConverter.SingleToInt32Bits(r4);
+            if (IsTrivialSingle(r4, bits32))
+                return WriteSimple(buffer, VmOp.LdcR4, 0, 1, out pop, out push, out op, b => WriteI32(b, bits32));
+            var poolIdx = tables.AddConstant(bits32);
+            return WriteSimple(buffer, VmOp.LdcR4Pool, 0, 1, out pop, out push, out op, b => WriteU16(b, poolIdx));
         }
 
         if (codeName is Code.Ldc_R8)
         {
             if (!TryReadR8(instr, out var r8))
                 return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
-            return WriteSimple(buffer, VmOp.LdcR8, 0, 1, out pop, out push, out op, b => WriteI64(b, BitConverter.DoubleToInt64Bits(r8)));
+            var bits64 = BitConverter.DoubleToInt64Bits(r8);
+            if (IsTrivialDouble(r8, bits64))
+                return WriteSimple(buffer, VmOp.LdcR8, 0, 1, out pop, out push, out op, b => WriteI64(b, bits64));
+            var poolIdx = tables.AddConstant(bits64);
+            return WriteSimple(buffer, VmOp.LdcR8Pool, 0, 1, out pop, out push, out op, b => WriteU16(b, poolIdx));
         }
 
         if (codeName is Code.Ldnull)
@@ -545,15 +1064,22 @@ public static class VmEncoder
                 return Fail(VmSkipReasons.InvalidStringLiteral, out skipReason);
             }
 
-            if (utf8.Length > ushort.MaxValue)
-                return Fail(VmSkipReasons.IndexOutOfRange, out skipReason);
+            if (text.Length == 0)
+            {
+                buffer.Add((byte)VmOp.Ldstr);
+                WriteU16(buffer, 0);
+                pop = 0;
+                push = 1;
+                op = VmOp.Ldstr;
+                return true;
+            }
 
-            buffer.Add((byte)VmOp.Ldstr);
-            WriteU16(buffer, (ushort)utf8.Length);
-            buffer.AddRange(utf8);
+            var poolIdx = tables.AddString(text, utf8);
+            buffer.Add((byte)VmOp.LdstrPool);
+            WriteU16(buffer, poolIdx);
             pop = 0;
             push = 1;
-            op = VmOp.Ldstr;
+            op = VmOp.LdstrPool;
             return true;
         }
 
@@ -593,6 +1119,21 @@ public static class VmEncoder
             WriteU16(buffer, 0);
             target = dest;
             push = 0;
+            return true;
+        }
+
+        if (codeName is Code.Leave or Code.Leave_S)
+        {
+            if (instr.Operand is not Instruction leaveTarget)
+                return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
+            buffer.Add((byte)VmOp.Leave);
+            WriteU16(buffer, 0);
+            target = leaveTarget;
+            pop = 0;
+            push = 0;
+            terminal = true;
+            clearsStack = true;
+            op = VmOp.Leave;
             return true;
         }
 
@@ -639,6 +1180,32 @@ public static class VmEncoder
                 push = 0;
                 terminal = true;
                 op = VmOp.Throw;
+                return true;
+            case Code.Rethrow:
+                if (!method.Body.HasExceptionHandlers ||
+                    !IsInstructionInsideHandler(method.Body.ExceptionHandlers, instrIndices, method.Body.Instructions.Count, instrIndex, wantCatch: true))
+                {
+                    return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
+                }
+
+                buffer.Add((byte)VmOp.Rethrow);
+                pop = 0;
+                push = 0;
+                terminal = true;
+                op = VmOp.Rethrow;
+                return true;
+            case Code.Endfinally:
+                if (!method.Body.HasExceptionHandlers ||
+                    !IsInstructionInsideHandler(method.Body.ExceptionHandlers, instrIndices, method.Body.Instructions.Count, instrIndex, wantCatch: false))
+                {
+                    return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
+                }
+
+                buffer.Add((byte)VmOp.Endfinally);
+                pop = 0;
+                push = 0;
+                terminal = true;
+                op = VmOp.Endfinally;
                 return true;
             case Code.Ret:
                 buffer.Add((byte)VmOp.Ret);
@@ -1589,6 +2156,36 @@ public static class VmEncoder
         buffer.Add(tmp[1]);
         buffer.Add(tmp[2]);
         buffer.Add(tmp[3]);
+    }
+
+    internal static (int[] EhStarts, int[] EhTable) PackEhTables(IReadOnlyList<EncodedMethod> encoded)
+    {
+        var total = 0;
+        for (var i = 0; i < encoded.Count; i++)
+            total += encoded[i].EhClauses.Length;
+
+        if (total == 0)
+            return (Array.Empty<int>(), Array.Empty<int>());
+
+        var ehStarts = new int[encoded.Count + 1];
+        var ehTable = new int[checked(total * 3)];
+        var cursor = 0;
+        for (var i = 0; i < encoded.Count; i++)
+        {
+            ehStarts[i] = cursor;
+            var clauses = encoded[i].EhClauses;
+            for (var j = 0; j < clauses.Length; j++)
+            {
+                var c = clauses[j];
+                ehTable[cursor * 3 + 0] = c.TryStart | (c.TryEnd << 16);
+                ehTable[cursor * 3 + 1] = c.HandlerStart | (c.HandlerEnd << 16);
+                ehTable[cursor * 3 + 2] = c.Kind | (c.CatchTypeIdx << 16);
+                cursor++;
+            }
+        }
+
+        ehStarts[encoded.Count] = cursor;
+        return (ehStarts, ehTable);
     }
 
     private static void WriteI64(List<byte> buffer, long value)

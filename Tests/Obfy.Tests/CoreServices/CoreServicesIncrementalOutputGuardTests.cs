@@ -351,7 +351,7 @@ public class CoreServicesIncrementalOutputGuardTests : IDisposable
         CoreServicesTestSupport.CompileLibrary(
             Path.Combine(_dir, "src"), "Lib",
             "public class Gizmo { " +
-            "public int UnicornTryMethod(int x) { try { return x / (x - 1); } catch (System.DivideByZeroException) { return -1; } } " +
+            "public int UnicornTryMethod(int x) { try { return x / (x - 1); } catch (System.DivideByZeroException) when (x >= 0) { return -1; } } " +
             "public int PlainOne(int x) => x * 3 + 1; " +
             "public int PlainTwo(int x) => x * 5 + 2; }");
 

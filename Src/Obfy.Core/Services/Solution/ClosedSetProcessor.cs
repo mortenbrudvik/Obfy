@@ -130,7 +130,15 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 var context = PipelineContext.ForAssembly(item.Module, settings);
                 context.InputPath = item.Input.AssemblyPath;
                 context.OutputPath = relativeOutputs[i];
-                context.Warnings.AddRange(SettingsPreparer.ApplyRuntimeProfileGating(settings, _logger));
+                context.WebcilMetadata = item.WebcilMetadata;
+                if (item.WebcilMetadata is not null && settings.RuntimeProfile != RuntimeProfile.BlazorWasm)
+                {
+                    SettingsPreparer.ApplyWebcilBlazorGating(settings, context.Warnings, _logger);
+                }
+                else
+                {
+                    context.Warnings.AddRange(SettingsPreparer.ApplyRuntimeProfileGating(settings, _logger));
+                }
 
                 // The cache covers a single assembly or a merge only. One note per run, so on the first module.
                 if (i == 0 && baseSettings.Incremental.Enabled)
@@ -244,14 +252,22 @@ public class ClosedSetProcessor : IClosedSetProcessor
             tempDir = Path.Combine(Path.GetTempPath(), $"obfy-closed-{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
 
+            var unitySnapshots = new List<UnityLinkXmlGenerator.UnityLinkSnapshot>();
             for (var jobIndex = 0; jobIndex < jobs.Count; jobIndex++)
             {
                 var job = jobs[jobIndex];
                 cancellationToken.ThrowIfCancellationRequested();
                 var tempPath = Path.Combine(tempDir, job.RelativeOutput);
                 job.Context.OutputPath = tempPath;
-                // SaveAsync disposes and nulls job.Context.Module, so inspect the entry point beforehand.
+                // SaveAsync disposes and nulls job.Context.Module, so inspect the entry point and link.xml helpers beforehand.
                 var jobHasEntryPoint = HasEntryPoint(job.Loaded.Module);
+                if (job.Settings.RuntimeProfile == RuntimeProfile.UnityIl2Cpp &&
+                    job.Context.Module is not null &&
+                    job.Context.InjectedHelperMap.Count > 0 &&
+                    UnityLinkXmlGenerator.CaptureSnapshot(job.Context.Module, job.Context) is { } linkSnapshot)
+                {
+                    unitySnapshots.Add(linkSnapshot);
+                }
                 try
                 {
                     await _assemblyProcessor.SaveAsync(job.Context, tempPath, cancellationToken).ConfigureAwait(false);
@@ -307,6 +323,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 outputDirectory,
                 tempDir,
                 jobs,
+                unitySnapshots,
                 loadFailures,
                 moduleResults,
                 symbolMap,
@@ -344,10 +361,23 @@ public class ClosedSetProcessor : IClosedSetProcessor
             try
             {
                 var bytes = await File.ReadAllBytesAsync(input.AssemblyPath, cancellationToken).ConfigureAwait(false);
+                WebcilMetadata? webcilMetadata = null;
+                var isWasmExtension = Path.GetExtension(input.AssemblyPath).Equals(".wasm", StringComparison.OrdinalIgnoreCase);
+                if (WebcilContainer.IsWebcilWasm(bytes))
+                {
+                    if (!WebcilContainer.TryUnwrap(bytes, out var peBytes, out webcilMetadata))
+                        throw new InvalidOperationException("File is a WebAssembly module but not a .NET Webcil container.");
+                    bytes = peBytes;
+                }
+                else if (isWasmExtension || WebcilContainer.HasWasmMagic(bytes))
+                {
+                    throw new InvalidOperationException("File is a WebAssembly module but not a .NET Webcil container.");
+                }
+
                 var module = ModuleDefMD.Load(bytes, ctx);
                 module.Location = input.AssemblyPath;
                 resolver.AddToCache(module);
-                loaded.Add(new LoadedModule(input, module));
+                loaded.Add(new LoadedModule(input, module, webcilMetadata));
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -588,12 +618,13 @@ public class ClosedSetProcessor : IClosedSetProcessor
         string outputDirectory,
         string tempDir,
         List<ModuleJob> jobs,
+        List<UnityLinkXmlGenerator.UnityLinkSnapshot> unitySnapshots,
         List<ClosedSetLoadFailure> loadFailures,
         List<ObfuscationResult> moduleResults,
         Dictionary<string, string> symbolMap,
         CancellationToken cancellationToken)
     {
-        var filesToCommit = new List<(string Source, string Destination)>(jobs.Count * 2);
+        var filesToCommit = new List<(string Source, string Destination)>(jobs.Count * 2 + 1);
         foreach (var job in jobs)
         {
             var source = Path.Combine(tempDir, job.RelativeOutput);
@@ -607,6 +638,22 @@ public class ClosedSetProcessor : IClosedSetProcessor
                     Path.GetDirectoryName(dest) ?? outputDirectory,
                     Path.GetFileName(sidecar));
                 filesToCommit.Add((sidecar, destSidecar));
+            }
+        }
+
+        if (unitySnapshots.Count > 0)
+        {
+            var destLinkXml = Path.Combine(outputDirectory, "link.xml");
+            var linkContent = File.Exists(destLinkXml) ? File.ReadAllText(destLinkXml) : null;
+            foreach (var snapshot in unitySnapshots)
+                linkContent = UnityLinkXmlGenerator.MergeXml(linkContent, snapshot.AssemblyName, snapshot.HelperTypeFullNames);
+
+            if (linkContent is not null)
+            {
+                var tempLinkXml = Path.Combine(tempDir, $"link.xml.obfy-{Guid.NewGuid():N}.tmp");
+                File.WriteAllText(tempLinkXml, linkContent, System.Text.Encoding.UTF8);
+                filesToCommit.Add((tempLinkXml, destLinkXml));
+                _logger.LogInformation("Unity link.xml prepared for {Count} assembly(ies)", unitySnapshots.Count);
             }
         }
 
@@ -748,10 +795,11 @@ public class ClosedSetProcessor : IClosedSetProcessor
         }
     }
 
-    private sealed class LoadedModule(ClosedSetInput input, ModuleDefMD module)
+    private sealed class LoadedModule(ClosedSetInput input, ModuleDefMD module, WebcilMetadata? webcilMetadata = null)
     {
         public ClosedSetInput Input { get; } = input;
         public ModuleDefMD Module { get; } = module;
+        public WebcilMetadata? WebcilMetadata { get; } = webcilMetadata;
         public bool Saved { get; set; }
     }
 

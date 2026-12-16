@@ -973,7 +973,7 @@ public class ClosedSetProcessorTests
                 public static int UnicornTryCatchLib(int x)
                 {
                     try { return x / (x - 1); }
-                    catch (DivideByZeroException) { Console.WriteLine("lib-div-zero"); return -1; }
+                    catch (DivideByZeroException) when (x >= 0) { Console.WriteLine("lib-div-zero"); return -1; }
                 }
                 public static T UnicornGenericLib<T>(T value) => value;
             }
@@ -994,7 +994,7 @@ public class ClosedSetProcessorTests
                 public static int UnicornTryCatchApp(int x)
                 {
                     try { return x + 42; }
-                    catch (Exception) { Console.WriteLine("app-catch-err"); return 0; }
+                    catch (Exception) when (x >= 0) { Console.WriteLine("app-catch-err"); return 0; }
                 }
                 public static T UnicornGenericApp<T>(T value) => value;
             }

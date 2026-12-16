@@ -14,14 +14,24 @@ public sealed class VmMemberTables
     private readonly Dictionary<string, ushort> _methodKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ushort> _fieldKeys = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ushort> _typeKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ushort> _stringKeys = new(StringComparer.Ordinal);
+    private readonly Dictionary<long, ushort> _constantKeys = new();
 
     public List<IMethod> Methods { get; } = new();
     public List<byte> MethodCallFlags { get; } = new();
     public List<IField> Fields { get; } = new();
     public List<bool> FieldIsStatic { get; } = new();
     public List<ITypeDefOrRef> Types { get; } = new();
+    public List<byte[]> StringPool { get; } = new();
+    public List<long> ConstantPool { get; } = new();
 
-    internal readonly record struct Checkpoint(int MethodCount, int FieldCount, int TypeCount, byte[] MethodCallFlags);
+    internal readonly record struct Checkpoint(
+        int MethodCount,
+        int FieldCount,
+        int TypeCount,
+        byte[] MethodCallFlags,
+        int StringCount,
+        int ConstantCount);
 
     public ushort AddMethod(IMethod method) => AddMethod(method, 0);
 
@@ -55,21 +65,53 @@ public sealed class VmMemberTables
     public ushort AddType(ITypeDefOrRef type)
     {
         ArgumentNullException.ThrowIfNull(type);
-        return Add(Types, _typeKeys, type, type.MDToken, ScopeKey(type), type.FullName);
+        // Reserve VmEhClause.NoCatchType (0xFFFF) so a real catch type index never collides with the no-catch sentinel.
+        return Add(Types, _typeKeys, type, type.MDToken, ScopeKey(type), type.FullName, maxCount: VmEhClause.NoCatchType);
+    }
+
+    public ushort AddString(string value, byte[] utf8)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        ArgumentNullException.ThrowIfNull(utf8);
+        if (_stringKeys.TryGetValue(value, out var id))
+            return id;
+        if (StringPool.Count > ushort.MaxValue)
+            throw new VmMemberTableOverflowException();
+
+        id = (ushort)StringPool.Count;
+        StringPool.Add(utf8);
+        _stringKeys[value] = id;
+        return id;
+    }
+
+    public ushort AddConstant(long bits)
+    {
+        if (_constantKeys.TryGetValue(bits, out var id))
+            return id;
+        if (ConstantPool.Count > ushort.MaxValue)
+            throw new VmMemberTableOverflowException();
+
+        id = (ushort)ConstantPool.Count;
+        ConstantPool.Add(bits);
+        _constantKeys[bits] = id;
+        return id;
     }
 
     internal Checkpoint CaptureCheckpoint() =>
-        new(Methods.Count, Fields.Count, Types.Count, MethodCallFlags.ToArray());
+        new(Methods.Count, Fields.Count, Types.Count, MethodCallFlags.ToArray(), StringPool.Count, ConstantPool.Count);
 
     internal void Rollback(Checkpoint checkpoint)
     {
-        Rollback(checkpoint.MethodCount, checkpoint.FieldCount, checkpoint.TypeCount);
+        Rollback(checkpoint.MethodCount, checkpoint.FieldCount, checkpoint.TypeCount, checkpoint.StringCount, checkpoint.ConstantCount);
         var restoreCount = Math.Min(MethodCallFlags.Count, checkpoint.MethodCallFlags.Length);
         for (var i = 0; i < restoreCount; i++)
             MethodCallFlags[i] = checkpoint.MethodCallFlags[i];
     }
 
-    internal void Rollback(int methodCount, int fieldCount, int typeCount)
+    internal void Rollback(int methodCount, int fieldCount, int typeCount) =>
+        Rollback(methodCount, fieldCount, typeCount, StringPool.Count, ConstantPool.Count);
+
+    private void Rollback(int methodCount, int fieldCount, int typeCount, int stringCount, int constantCount)
     {
         Truncate(Methods, _methodKeys, methodCount);
         if (MethodCallFlags.Count > methodCount)
@@ -78,6 +120,8 @@ public sealed class VmMemberTables
         if (FieldIsStatic.Count > fieldCount)
             FieldIsStatic.RemoveRange(fieldCount, FieldIsStatic.Count - fieldCount);
         Truncate(Types, _typeKeys, typeCount);
+        Truncate(StringPool, _stringKeys, stringCount);
+        Truncate(ConstantPool, _constantKeys, constantCount);
     }
 
     private static ushort Add<T>(
@@ -86,14 +130,15 @@ public sealed class VmMemberTables
         T item,
         MDToken token,
         string scopeName,
-        string fullName)
+        string fullName,
+        int maxCount = ushort.MaxValue + 1)
     {
         if (token.Rid != 0 && keys.TryGetValue(TokenKey(token), out var id))
             return id;
         var nameKey = NameKey(scopeName, fullName);
         if (keys.TryGetValue(nameKey, out id))
             return id;
-        if (list.Count > ushort.MaxValue)
+        if (list.Count >= maxCount)
             throw new VmMemberTableOverflowException();
 
         id = (ushort)list.Count;
@@ -104,7 +149,8 @@ public sealed class VmMemberTables
         return id;
     }
 
-    private static void Truncate<T>(List<T> list, Dictionary<string, ushort> keys, int count)
+    private static void Truncate<TItem, TKey>(List<TItem> list, Dictionary<TKey, ushort> keys, int count)
+        where TKey : notnull
     {
         if (list.Count > count)
             list.RemoveRange(count, list.Count - count);
@@ -112,7 +158,7 @@ public sealed class VmMemberTables
         if (keys.Count == 0)
             return;
 
-        var stale = new List<string>();
+        var stale = new List<TKey>();
         foreach (var pair in keys)
         {
             if (pair.Value >= count)

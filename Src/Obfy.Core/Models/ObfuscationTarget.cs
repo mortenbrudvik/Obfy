@@ -46,7 +46,7 @@ public class ObfuscationTarget
         var extension = Path.GetExtension(inputPath).ToLowerInvariant();
         return extension switch
         {
-            ".dll" or ".exe" => TargetType.Assembly,
+            ".dll" or ".exe" or ".wasm" => TargetType.Assembly,
             ".cs" => TargetType.SourceCode,
             _ => throw new ArgumentException($"Unsupported file type: {extension}", nameof(inputPath))
         };

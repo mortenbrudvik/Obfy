@@ -42,6 +42,7 @@ internal static class FrameworkReferences
 
     private static readonly Version NetCore3Extensions = new(4, 2, 2, 0);
     private static readonly Version NetCore3Debug = new(4, 1, 2, 0);
+    private static readonly Version NetCore3Threading = new(4, 1, 2, 0);
     private static readonly Version NetCore3FileSystem = new(4, 1, 2, 0);
     private static readonly Version NetCore3ResourceManager = new(4, 1, 2, 0);
     private static readonly Version NetCore3RuntimeInformation = new(4, 0, 4, 0);
@@ -78,6 +79,7 @@ internal static class FrameworkReferences
         ["System.Runtime.InteropServices.Architecture"] = RuntimeInformationHomes,
         ["System.DllNotFoundException"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
         ["System.Runtime.InteropServices.Marshal"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
+        ["System.Threading.Volatile"] = new Home[] { new(4, "System.Threading", NetCore3Threading), new(int.MaxValue, "System.Threading") },
     };
 
     /// <summary>

@@ -42,6 +42,12 @@ internal static class ProtectedInputGuard
             try
             {
                 var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+                if (WebcilContainer.IsWebcilWasm(bytes))
+                {
+                    if (!WebcilContainer.TryUnwrap(bytes, out var unwrapped, out _))
+                        continue;
+                    bytes = unwrapped;
+                }
                 using var module = ModuleDefMD.Load(bytes);
                 if (ContainsInjectedHelpers(module))
                     return path;

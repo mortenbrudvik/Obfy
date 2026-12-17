@@ -38,6 +38,11 @@
           "type": "boolean",
           "default": true,
           "description": "Cache decrypted strings in an in-memory array after first access. Set to false to avoid retaining a global plaintext string cache in memory."
+        },
+        "unmanagedStrings": {
+          "type": "boolean",
+          "default": false,
+          "description": "Pack encrypted strings into an RVA static blob and decode them onto stack memory via sbyte*/char* string constructors without #US entries or Aes. Default runtime profile only."
         }
       }
     },
@@ -135,6 +140,11 @@
           "type": "boolean",
           "default": false,
           "description": "When methodEncryption is true, decrypt each type's encrypted method bodies lazily in its static constructor (.cctor) instead of decrypting all methods at module load."
+        },
+        "antiMetadataAnalysis": {
+          "type": "boolean",
+          "default": false,
+          "description": "Apply PE and CLI metadata anti-analysis hardening (scrub DOS stub and COFF/linker build fingerprints, randomize PE section names, and inject a decoy non-standard CLI metadata stream). Default runtime profile only."
         },
         "antiTamper": {
           "type": "object",

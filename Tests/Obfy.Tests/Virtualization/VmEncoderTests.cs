@@ -262,7 +262,7 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_ByRefParam_Skips()
+    public void TryEncode_ByRefParam_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -273,6 +273,25 @@ public class VmEncoderTests
             MethodAttributes.Public | MethodAttributes.Static);
         method.Body = new CilBody();
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        type.Methods.Add(method);
+
+        VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
+            .ShouldBeTrue(skipReason);
+    }
+
+    [Fact]
+    public void TryEncode_RefReturn_Skips()
+    {
+        var module = CreateTestModule();
+        var type = CreateTestType(module);
+        var method = new MethodDefUser(
+            "ByRefRet",
+            MethodSig.CreateStatic(new ByRefSig(module.CorLibTypes.Int32), new ByRefSig(module.CorLibTypes.Int32)),
+            MethodImplAttributes.IL,
+            MethodAttributes.Public | MethodAttributes.Static);
+        method.Body = new CilBody();
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         type.Methods.Add(method);
 
@@ -431,7 +450,7 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_CustomStructLocal_Skips()
+    public void TryEncode_CustomStructLocal_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -449,12 +468,11 @@ public class VmEncoderTests
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+            .ShouldBeTrue(skipReason);
     }
 
     [Fact]
-    public void TryEncode_CustomStructParam_Static_Skips()
+    public void TryEncode_CustomStructParam_Static_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -469,12 +487,11 @@ public class VmEncoderTests
         type.Methods.Add(method);
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+            .ShouldBeTrue(skipReason);
     }
 
     [Fact]
-    public void TryEncode_CustomStructParam_Instance_Skips()
+    public void TryEncode_CustomStructParam_Instance_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -489,12 +506,11 @@ public class VmEncoderTests
         type.Methods.Add(method);
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+            .ShouldBeTrue(skipReason);
     }
 
     [Fact]
-    public void TryEncode_CustomStructReturn_Skips()
+    public void TryEncode_CustomStructReturn_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -504,13 +520,17 @@ public class VmEncoderTests
             MethodSig.CreateStatic(new ValueTypeSig(structType)),
             MethodImplAttributes.IL,
             MethodAttributes.Public | MethodAttributes.Static);
-        method.Body = new CilBody();
+        method.Body = new CilBody { InitLocals = true };
+        var pointLocal = new Local(new ValueTypeSig(structType));
+        method.Body.Variables.Add(pointLocal);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldloca_S, pointLocal));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Initobj, structType));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldloc_0));
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         type.Methods.Add(method);
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+            .ShouldBeTrue(skipReason);
     }
 
     [Fact]
@@ -536,7 +556,7 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_GenericCall_ListAdd_Skips()
+    public void TryEncode_ClosedGenericCall_ListAdd_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -555,12 +575,11 @@ public class VmEncoderTests
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.UnsupportedOpcode);
+            .ShouldBeTrue(skipReason);
     }
 
     [Fact]
-    public void TryEncode_GenericCall_ArrayEmpty_Skips()
+    public void TryEncode_ClosedGenericCall_ArrayEmpty_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -578,12 +597,34 @@ public class VmEncoderTests
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
+            .ShouldBeTrue(skipReason);
+    }
+
+    [Fact]
+    public void TryEncode_OpenGenericCall_Skips()
+    {
+        var module = CreateTestModule();
+        var type = CreateTestType(module);
+        var arrayType = new TypeRefUser(module, "System", "Array", module.CorLibTypes.AssemblyRef);
+        var empty = new MemberRefUser(
+            module,
+            "Empty",
+            MethodSig.CreateStaticGeneric(1, new SZArraySig(new GenericMVar(0))),
+            arrayType);
+        var openSpec = new MethodSpecUser(empty, new GenericInstMethodSig(new GenericMVar(0)));
+        var method = CreateInt32Method(type, "Caller", 0);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Call, openSpec));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
             .ShouldBeFalse();
         skipReason.ShouldBe(VmSkipReasons.UnsupportedOpcode);
     }
 
     [Fact]
-    public void TryEncode_GenericNewobj_ListInt_Skips()
+    public void TryEncode_ClosedGenericNewobj_ListInt_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -601,8 +642,7 @@ public class VmEncoderTests
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.UnsupportedOpcode);
+            .ShouldBeTrue(skipReason);
     }
 
     [Fact]
@@ -628,7 +668,7 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_ValuetypeNewobj_Skips()
+    public void TryEncode_ValuetypeNewobj_Succeeds()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -657,8 +697,7 @@ public class VmEncoderTests
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.ValuetypeNewobj);
+            .ShouldBeTrue(skipReason);
     }
 
     [Fact]

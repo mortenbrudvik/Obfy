@@ -999,8 +999,7 @@ public class ReviewFixesWave2CoreTests : IDisposable
             out _,
             out var structReason);
 
-        structOk.ShouldBeFalse();
-        structReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+        structOk.ShouldBeTrue(structReason);
 
         // An unresolved ClassSig sharing a known ref-struct name is a class, not a ref struct.
         var extAsm = new AssemblyRefUser("ExternalUnresolved", new Version(8, 0, 0, 0));

@@ -103,16 +103,18 @@ internal static class ProtectedInputGuard
         var longArrayCount = 0;
         var floatArrayCount = 0;
         var doubleArrayCount = 0;
+        var hasRvaBlob = false;
 
         foreach (var field in type.Fields)
         {
             if (!field.IsStatic)
                 continue;
 
-            if (field.HasFieldRVA && field.InitialValue is { Length: > 0 } init &&
-                (IsAntiTamperBlob(init) || IsMethodEncryptionBlob(init)))
+            if (field.HasFieldRVA && field.InitialValue is { Length: > 0 } init)
             {
-                return true;
+                if (IsAntiTamperBlob(init) || IsMethodEncryptionBlob(init))
+                    return true;
+                hasRvaBlob = true;
             }
 
             var sig = field.FieldSig?.Type?.RemovePinnedAndModifiers();
@@ -162,6 +164,7 @@ internal static class ProtectedInputGuard
         var hasIntToFloat = false;
         var hasIntToDouble = false;
         var hasVmRun = false;
+        var threeIntToStringCount = 0;
 
         foreach (var method in type.Methods)
         {
@@ -221,6 +224,19 @@ internal static class ProtectedInputGuard
                     hasIntToString = true;
                 }
             }
+            else if (sig.Params.Count == 3)
+            {
+                var p0 = sig.Params[0]?.RemovePinnedAndModifiers();
+                var p1 = sig.Params[1]?.RemovePinnedAndModifiers();
+                var p2 = sig.Params[2]?.RemovePinnedAndModifiers();
+                if (p0?.ElementType == ElementType.I4 &&
+                    p1?.ElementType == ElementType.I4 &&
+                    p2?.ElementType == ElementType.I4 &&
+                    ret.ElementType == ElementType.String)
+                {
+                    threeIntToStringCount++;
+                }
+            }
         }
 
         // CacheStrings == false omits the string[] _c field, so string[] is optional here.
@@ -248,7 +264,13 @@ internal static class ProtectedInputGuard
             intArrayCount >= 1 &&
             hasVmRun;
 
-        return isStringDecryptor || isConstantDecryptor || isVirtualizationVm;
+        var isUnmanagedStringDecryptor =
+            hasRvaBlob &&
+            byteArrayCount >= 1 &&
+            int32Count >= 2 &&
+            threeIntToStringCount >= 1;
+
+        return isStringDecryptor || isConstantDecryptor || isVirtualizationVm || isUnmanagedStringDecryptor;
     }
 
     private static bool IsByteArraySig(TypeSig? sig) => IsArrayOf(sig, ElementType.U1);

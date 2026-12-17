@@ -23,7 +23,72 @@ internal static class VmStaticDispatchRules
     public const byte VmKindR4 = 11;
     public const byte VmKindR8 = 12;
     public const byte VmKindRef = 13;
+    public const byte VmKindStruct = 14;
+    public const byte VmKindByRefFlag = 0x80;
+    public const byte VmKindValueMask = 0x0F;
     public const byte VmKindUnknown = 0xFF;
+
+    private const string IsByRefLikeAttribute = "System.Runtime.CompilerServices.IsByRefLikeAttribute";
+    private const string NullableFullName = "System.Nullable`1";
+
+    private static readonly HashSet<string> KnownFrameworkNonRefStructNames = new(StringComparer.Ordinal)
+    {
+        "System.DateTime",
+        "System.DateTimeOffset",
+        "System.TimeSpan",
+        "System.Guid",
+        "System.Decimal",
+        "System.Index",
+        "System.Range",
+        "System.HashCode",
+        "System.DateOnly",
+        "System.TimeOnly",
+        "System.Threading.CancellationToken",
+        "System.ValueTuple",
+        "System.ValueTuple`1",
+        "System.ValueTuple`2",
+        "System.ValueTuple`3",
+        "System.ValueTuple`4",
+        "System.ValueTuple`5",
+        "System.ValueTuple`6",
+        "System.ValueTuple`7",
+        "System.ValueTuple`8",
+        "System.Collections.Generic.KeyValuePair`2",
+        "System.Collections.Generic.List`1/Enumerator",
+        "System.Collections.Generic.List`1+Enumerator",
+        "System.Collections.Generic.Dictionary`2/Enumerator",
+        "System.Collections.Generic.Dictionary`2+Enumerator",
+        "System.Collections.Generic.Dictionary`2/KeyCollection/Enumerator",
+        "System.Collections.Generic.Dictionary`2/KeyCollection+Enumerator",
+        "System.Collections.Generic.Dictionary`2/ValueCollection/Enumerator",
+        "System.Collections.Generic.Dictionary`2/ValueCollection+Enumerator"
+    };
+
+    private static readonly HashSet<string> KnownFrameworkReferenceClassNames = new(StringComparer.Ordinal)
+    {
+        "System.Object",
+        "System.String",
+        "System.Exception",
+        "System.SystemException",
+        "System.InvalidOperationException",
+        "System.ArgumentException",
+        "System.ArgumentNullException",
+        "System.ArgumentOutOfRangeException",
+        "System.NotSupportedException",
+        "System.NotImplementedException",
+        "System.IndexOutOfRangeException",
+        "System.NullReferenceException",
+        "System.FormatException",
+        "System.OverflowException",
+        "System.TimeoutException",
+        "System.Text.StringBuilder",
+        "System.Collections.Generic.List`1",
+        "System.Collections.Generic.Dictionary`2",
+        "System.Collections.Generic.HashSet`1",
+        "System.Collections.Generic.Queue`1",
+        "System.Collections.Generic.Stack`1",
+        "System.IO.MemoryStream"
+    };
 
     public const byte VmTypeI4 = 0;
     public const byte VmTypeI8 = 1;
@@ -36,9 +101,10 @@ internal static class VmStaticDispatchRules
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(dest);
 
-        if (method is MethodSpec || method.MethodSig is not { } sig)
+        var baseMethod = method is MethodSpec ms ? ms.Method : method;
+        if (baseMethod is null || method.MethodSig is not { } sig)
             return false;
-        if (sig.GenParamCount > 0 || sig.ExplicitThis)
+        if (HasOpenGenericMember(method) || sig.ExplicitThis)
             return false;
         if ((sig.CallingConvention & CallingConvention.Mask) == CallingConvention.VarArg ||
             (sig.ParamsAfterSentinel is not null && sig.ParamsAfterSentinel.Count > 0))
@@ -51,29 +117,60 @@ internal static class VmStaticDispatchRules
         }
         else if (method.Name == ".ctor")
         {
-            return false;
+            // Calling .ctor via OpCodes.Call is valid only on a value type (e.g. ldloca s; call S..ctor(...)).
+            if (method.DeclaringType is null ||
+                !TryClassifyTypeDefOrRef(method.DeclaringType, dest, out var declKind, out var declIsValueType, out _) ||
+                !declIsValueType ||
+                declKind == VmKindVoid)
+            {
+                return false;
+            }
         }
 
         if (!IsAccessibleType(method.DeclaringType, dest))
             return false;
 
-        if (isNewobj && TryClassifyTypeDefOrRef(method.DeclaringType!, dest, out _, out var declIsValueType, out _) && declIsValueType)
-            return false;
+        if (isNewobj)
+        {
+            if (method.DeclaringType is null)
+                return false;
 
-        var resolved = method as MethodDef ?? method.ResolveMethodDef();
+            if (TryClassifyTypeDefOrRef(method.DeclaringType, dest, out var newobjKind, out _, out _))
+            {
+                if ((newobjKind & VmKindByRefFlag) != 0 || newobjKind == VmKindVoid)
+                    return false;
+            }
+            else if (!IsProvablyReferenceClass(method.DeclaringType))
+            {
+                return false;
+            }
+        }
+
+        if (method is MethodSpec spec && spec.GenericInstMethodSig is { } methodGenSig)
+        {
+            foreach (var genArg in methodGenSig.GenericArguments)
+            {
+                if (!IsAccessibleTypeSig(genArg, dest))
+                    return false;
+            }
+        }
+
+        var resolved = baseMethod as MethodDef ?? baseMethod.ResolveMethodDef();
         if (resolved is not null)
         {
             if (!IsAccessibleMethodDef(resolved, dest))
                 return false;
         }
-        else if (method.DeclaringType is TypeDef)
+        else if (baseMethod.DeclaringType is TypeDef)
         {
             return false;
         }
 
         if (!isNewobj)
         {
-            var retSig = ResolveMemberTypeSig(sig.RetType, method.DeclaringType);
+            var retSig = ResolveMemberTypeSig(sig.RetType, method);
+            if (retSig?.RemovePinnedAndModifiers()?.ElementType == ElementType.ByRef)
+                return false;
             if (!IsAccessibleTypeSig(retSig, dest))
                 return false;
             if (!TryClassifyTypeSig(retSig, dest, out _, out _, out _))
@@ -82,7 +179,7 @@ internal static class VmStaticDispatchRules
 
         foreach (var param in sig.Params)
         {
-            var paramSig = ResolveMemberTypeSig(param, method.DeclaringType);
+            var paramSig = ResolveMemberTypeSig(param, method);
             if (!IsAccessibleTypeSig(paramSig, dest))
                 return false;
             if (!TryClassifyTypeSig(paramSig, dest, out _, out _, out _))
@@ -97,7 +194,7 @@ internal static class VmStaticDispatchRules
         ArgumentNullException.ThrowIfNull(field);
         ArgumentNullException.ThrowIfNull(dest);
 
-        if (field.FieldSig?.Type is not { } fieldType)
+        if (field.FieldSig?.Type is not { } fieldType || HasOpenGenericMember(field))
             return false;
 
         if (!IsAccessibleType(field.DeclaringType, dest))
@@ -117,8 +214,20 @@ internal static class VmStaticDispatchRules
         }
 
         var resolvedFieldType = ResolveMemberTypeSig(fieldType, field.DeclaringType);
+        if (resolvedFieldType?.RemovePinnedAndModifiers()?.ElementType == ElementType.ByRef)
+            return false;
         return IsAccessibleTypeSig(resolvedFieldType, dest) &&
                TryClassifyTypeSig(resolvedFieldType, dest, out _, out _, out _);
+    }
+
+    public static TypeSig? ResolveMemberTypeSig(TypeSig? sig, IMethod method)
+    {
+        ArgumentNullException.ThrowIfNull(method);
+        var typeArgs = (method.DeclaringType as TypeSpec)?.TypeSig?.RemovePinnedAndModifiers() is GenericInstSig gen
+            ? gen.GenericArguments
+            : null;
+        var methodArgs = (method as MethodSpec)?.GenericInstMethodSig?.GenericArguments;
+        return TrySubstituteTypeSig(sig, typeArgs, methodArgs, out var resolved) ? resolved : null;
     }
 
     public static TypeSig? ResolveMemberTypeSig(TypeSig? sig, ITypeDefOrRef? declaringType)
@@ -129,10 +238,14 @@ internal static class VmStaticDispatchRules
         var typeArgs = (declaringType as TypeSpec)?.TypeSig?.RemovePinnedAndModifiers() is GenericInstSig gen
             ? gen.GenericArguments
             : null;
-        return TrySubstituteTypeSig(sig, typeArgs, out var resolved) ? resolved : null;
+        return TrySubstituteTypeSig(sig, typeArgs, methodArgs: null, out var resolved) ? resolved : null;
     }
 
-    private static bool TrySubstituteTypeSig(TypeSig? sig, IList<TypeSig>? typeArgs, out TypeSig? result)
+    private static bool TrySubstituteTypeSig(
+        TypeSig? sig,
+        IList<TypeSig>? typeArgs,
+        IList<TypeSig>? methodArgs,
+        out TypeSig? result)
     {
         result = sig?.RemovePinnedAndModifiers();
         if (result is null)
@@ -148,11 +261,16 @@ internal static class VmStaticDispatchRules
                 }
                 result = typeArgs[(int)gv.Number]?.RemovePinnedAndModifiers();
                 return result is not null;
-            case GenericMVar:
-                result = null;
-                return false;
+            case GenericMVar gmv:
+                if (methodArgs is null || gmv.Number >= methodArgs.Count)
+                {
+                    result = null;
+                    return false;
+                }
+                result = methodArgs[(int)gmv.Number]?.RemovePinnedAndModifiers();
+                return result is not null;
             case SZArraySig sz:
-                if (!TrySubstituteTypeSig(sz.Next, typeArgs, out var szNext) || szNext is null)
+                if (!TrySubstituteTypeSig(sz.Next, typeArgs, methodArgs, out var szNext) || szNext is null)
                 {
                     result = null;
                     return false;
@@ -160,7 +278,7 @@ internal static class VmStaticDispatchRules
                 result = ReferenceEquals(szNext, sz.Next) ? result : new SZArraySig(szNext);
                 return true;
             case ArraySig arr:
-                if (!TrySubstituteTypeSig(arr.Next, typeArgs, out var arrNext) || arrNext is null)
+                if (!TrySubstituteTypeSig(arr.Next, typeArgs, methodArgs, out var arrNext) || arrNext is null)
                 {
                     result = null;
                     return false;
@@ -174,7 +292,7 @@ internal static class VmStaticDispatchRules
                 var newArgs = new List<TypeSig>(gi.GenericArguments.Count);
                 foreach (var arg in gi.GenericArguments)
                 {
-                    if (!TrySubstituteTypeSig(arg, typeArgs, out var subArg) || subArg is null)
+                    if (!TrySubstituteTypeSig(arg, typeArgs, methodArgs, out var subArg) || subArg is null)
                     {
                         result = null;
                         return false;
@@ -185,7 +303,15 @@ internal static class VmStaticDispatchRules
                 }
                 result = changed ? new GenericInstSig(gi.GenericType, newArgs) : result;
                 return true;
-            case ByRefSig or PtrSig:
+            case ByRefSig byRef:
+                if (!TrySubstituteTypeSig(byRef.Next, typeArgs, methodArgs, out var brNext) || brNext is null)
+                {
+                    result = null;
+                    return false;
+                }
+                result = ReferenceEquals(brNext, byRef.Next) ? result : new ByRefSig(brNext);
+                return true;
+            case PtrSig:
                 result = null;
                 return false;
             default:
@@ -198,16 +324,131 @@ internal static class VmStaticDispatchRules
         ArgumentNullException.ThrowIfNull(type);
         ArgumentNullException.ThrowIfNull(dest);
 
-        if (!IsAccessibleType(type, dest))
+        if (HasOpenGenericParameter(type) || !IsAccessibleType(type, dest))
+            return false;
+
+        if (type is TypeSpec { TypeSig: ByRefSig or PtrSig })
             return false;
 
         if (opcode == VmOp.Newarr)
             return !string.Equals(type.FullName, "System.Void", StringComparison.Ordinal);
 
-        if (opcode is VmOp.Box or VmOp.UnboxAny)
-            return TryClassifyTypeDefOrRef(type, dest, out _, out _, out _);
+        if (opcode is VmOp.Box or VmOp.UnboxAny or VmOp.Initobj or VmOp.Ldobj or VmOp.Stobj)
+            return TryClassifyTypeDefOrRef(type, dest, out var k, out _, out _) && (k & VmKindByRefFlag) == 0 && k != VmKindVoid;
 
         return true;
+    }
+
+    internal static bool HasOpenGenericMember(IMemberRef? member)
+    {
+        switch (member)
+        {
+            case null:
+                return false;
+            case MethodSpec spec:
+                if (spec.Method is null || spec.GenericInstMethodSig is null)
+                    return true;
+                if (spec.Method.MethodSig is not { } baseSig ||
+                    baseSig.GenParamCount != spec.GenericInstMethodSig.GenericArguments.Count)
+                {
+                    return true;
+                }
+                if (HasOpenGenericParameter(spec.Method.DeclaringType))
+                    return true;
+                foreach (var arg in spec.GenericInstMethodSig.GenericArguments)
+                {
+                    if (HasOpenGenericSig(arg))
+                        return true;
+                }
+                return false;
+            case IMethod method:
+                if (method.MethodSig is { GenParamCount: > 0 })
+                    return true;
+                return HasOpenGenericParameter(method.DeclaringType);
+            default:
+                return HasOpenGenericParameter(member.DeclaringType);
+        }
+    }
+
+    internal static bool HasOpenGenericParameter(ITypeDefOrRef? type) =>
+        type switch
+        {
+            null => false,
+            TypeSpec spec => HasOpenGenericSig(spec.TypeSig),
+            TypeDef td => HasGenericDeclaringType(td),
+            TypeRef tr => TypeRefHasGenericParameters(tr),
+            _ => false
+        };
+
+    private static bool HasGenericDeclaringType(TypeDef? type)
+    {
+        for (var cur = type; cur is not null; cur = cur.DeclaringType)
+        {
+            if (cur.HasGenericParameters)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool TypeRefHasGenericParameters(TypeRef tr)
+    {
+        for (TypeRef? cur = tr; cur is not null; cur = cur.ResolutionScope as TypeRef)
+        {
+            if (cur.ResolveTypeDef() is { } td)
+                return HasGenericDeclaringType(td);
+            if (HasGenericAritySuffix(cur.Name))
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasGenericAritySuffix(UTF8String? name)
+    {
+        var s = UTF8String.ToSystemStringOrEmpty(name);
+        var tick = s.LastIndexOf('`');
+        if (tick < 0 || tick == s.Length - 1)
+            return false;
+        for (var i = tick + 1; i < s.Length; i++)
+        {
+            if (s[i] is < '0' or > '9')
+                return false;
+        }
+
+        return true;
+    }
+
+    internal static bool HasOpenGenericSig(TypeSig? sig)
+    {
+        while (sig is not null)
+        {
+            sig = sig.RemovePinnedAndModifiers();
+            if (sig is GenericSig)
+                return true;
+            if (sig is GenericInstSig gi)
+            {
+                if (gi.GenericArguments.Count == 0)
+                    return true;
+                foreach (var arg in gi.GenericArguments)
+                {
+                    if (HasOpenGenericSig(arg))
+                        return true;
+                }
+                return false;
+            }
+            if (sig is TypeDefOrRefSig tdr)
+                return HasOpenGenericParameter(tdr.TypeDefOrRef);
+            if (sig is NonLeafSig nonLeaf)
+            {
+                sig = nonLeaf.Next;
+                continue;
+            }
+
+            return false;
+        }
+
+        return false;
     }
 
     public static bool IsAccessibleType(ITypeDefOrRef? type, ModuleDef dest)
@@ -223,6 +464,8 @@ internal static class VmStaticDispatchRules
             var resolved = tr.ResolveTypeDef();
             if (resolved is not null)
                 return IsAccessibleTypeDef(resolved, dest);
+            if (IsKnownFrameworkNonRefStruct(tr))
+                return true;
             return tr.ResolutionScope is not TypeRef;
         }
 
@@ -244,8 +487,31 @@ internal static class VmStaticDispatchRules
 
         if (sig is GenericInstSig generic)
         {
-            if (!IsAccessibleType(generic.GenericType?.TypeDefOrRef, dest))
+            if (generic.GenericType?.TypeDefOrRef is not { } genericDef)
                 return false;
+            if (genericDef is TypeDef td)
+            {
+                if (!IsAccessibleTypeDef(td, dest))
+                    return false;
+            }
+            else if (genericDef is TypeRef tr)
+            {
+                var resolved = tr.ResolveTypeDef();
+                if (resolved is not null)
+                {
+                    if (!IsAccessibleTypeDef(resolved, dest))
+                        return false;
+                }
+                else if (!IsKnownFrameworkNonRefStruct(tr) && tr.ResolutionScope is TypeRef)
+                {
+                    return false;
+                }
+            }
+            else if (!IsAccessibleType(genericDef, dest))
+            {
+                return false;
+            }
+
             foreach (var arg in generic.GenericArguments)
             {
                 if (!IsAccessibleTypeSig(arg, dest))
@@ -257,7 +523,7 @@ internal static class VmStaticDispatchRules
         if (sig is TypeDefOrRefSig tdr)
             return IsAccessibleType(tdr.TypeDefOrRef, dest);
 
-        return sig is CorLibTypeSig or GenericSig;
+        return sig is CorLibTypeSig;
     }
 
     public static bool TryClassifyTypeDefOrRef(
@@ -279,6 +545,16 @@ internal static class VmStaticDispatchRules
 
         if (TryClassifyKnownCorlibFullName(type.FullName, out kind, out isValueType))
             return true;
+
+        if (type.FullName is "System.IntPtr" or "System.UIntPtr" or NullableFullName)
+            return false;
+
+        if (IsKnownFrameworkNonRefStruct(type))
+        {
+            kind = VmKindStruct;
+            isValueType = true;
+            return true;
+        }
 
         var resolved = type.ResolveTypeDef();
         if (resolved is not null)
@@ -366,19 +642,49 @@ internal static class VmStaticDispatchRules
             case ElementType.Var:
             case ElementType.MVar:
                 return false;
+            case ElementType.ByRef:
+            {
+                var byRef = (ByRefSig)sig;
+                var next = byRef.Next?.RemovePinnedAndModifiers();
+                if (next is null || next.ElementType == ElementType.ByRef || next.ElementType == ElementType.Void)
+                    return false;
+                if (!TryClassifyTypeSig(next, dest, out var elemKind, out _, out enumUnderlying))
+                    return false;
+                if (elemKind == VmKindUnknown || (elemKind & VmKindByRefFlag) != 0)
+                    return false;
+                kind = (byte)(VmKindByRefFlag | elemKind);
+                isValueType = false;
+                return true;
+            }
             case ElementType.GenericInst:
             {
                 var generic = (GenericInstSig)sig;
-                if (!generic.GenericType.IsValueType)
+                if (HasOpenGenericSig(generic))
+                    return false;
+
+                var rawType = generic.GenericType?.TypeDefOrRef;
+                if (rawType is null || string.Equals(rawType.FullName, NullableFullName, StringComparison.Ordinal))
+                    return false;
+
+                if (!generic.GenericType!.IsValueType)
                 {
                     kind = VmKindRef;
                     isValueType = false;
                     return true;
                 }
 
-                isValueType = true;
-                kind = VmKindRef;
-                return true;
+                var resolved = rawType.ResolveTypeDef();
+                if (resolved is not null)
+                    return TryClassifyTypeDef(resolved, out kind, out isValueType, out enumUnderlying);
+
+                if (IsKnownFrameworkNonRefStruct(rawType))
+                {
+                    isValueType = true;
+                    kind = VmKindStruct;
+                    return true;
+                }
+
+                return false;
             }
             case ElementType.ValueType:
             {
@@ -388,6 +694,13 @@ internal static class VmStaticDispatchRules
 
                 if (TryClassifyKnownCorlibFullName(tdr.TypeDefOrRef.FullName, out kind, out isValueType))
                     return true;
+
+                if (IsKnownFrameworkNonRefStruct(tdr.TypeDefOrRef))
+                {
+                    kind = VmKindStruct;
+                    isValueType = true;
+                    return true;
+                }
 
                 var resolved = tdr.TypeDefOrRef.ResolveTypeDef();
                 if (resolved is null)
@@ -409,6 +722,13 @@ internal static class VmStaticDispatchRules
         kind = VmKindRef;
         enumUnderlying = null;
 
+        if (HasIsByRefLikeAttribute(td) ||
+            td.FullName is NullableFullName or "System.IntPtr" or "System.UIntPtr")
+        {
+            isValueType = td.IsValueType;
+            return false;
+        }
+
         if (TryClassifyKnownCorlibFullName(td.FullName, out kind, out isValueType))
             return true;
 
@@ -425,13 +745,54 @@ internal static class VmStaticDispatchRules
         if (td.IsValueType)
         {
             isValueType = true;
-            kind = VmKindRef;
+            kind = VmKindStruct;
             return true;
         }
 
         isValueType = false;
         kind = VmKindRef;
         return true;
+    }
+
+    private static bool IsProvablyReferenceClass(ITypeDefOrRef type)
+    {
+        if (type.ResolveTypeDef() is { } resolved)
+            return !resolved.IsValueType && !HasIsByRefLikeAttribute(resolved);
+
+        return IsKnownFrameworkReferenceClass(type);
+    }
+
+    internal static bool IsKnownFrameworkNonRefStruct(ITypeDefOrRef? type) =>
+        type is TypeRef tr &&
+        KnownFrameworkNonRefStructNames.Contains(tr.FullName) &&
+        IsFrameworkAssemblyScope(tr);
+
+    private static bool IsKnownFrameworkReferenceClass(ITypeDefOrRef? type) =>
+        type is TypeRef tr &&
+        KnownFrameworkReferenceClassNames.Contains(tr.FullName) &&
+        IsFrameworkAssemblyScope(tr);
+
+    private static bool IsFrameworkAssemblyScope(TypeRef tr)
+    {
+        var root = tr;
+        while (root.ResolutionScope is TypeRef parent)
+            root = parent;
+        if (root.ResolutionScope is not AssemblyRef asm)
+            return false;
+        return UTF8String.ToSystemStringOrEmpty(asm.Name) is
+            "mscorlib" or "System.Runtime" or "System.Private.CoreLib" or "netstandard" or
+            "System.Collections" or "System.ValueTuple" or "System.Threading" or "System.Runtime.Extensions";
+    }
+
+    private static bool HasIsByRefLikeAttribute(TypeDef type)
+    {
+        foreach (var attr in type.CustomAttributes)
+        {
+            if (attr.TypeFullName == IsByRefLikeAttribute)
+                return true;
+        }
+
+        return false;
     }
 
     private static bool TryMapPrimitiveElementType(ElementType elementType, out byte kind)

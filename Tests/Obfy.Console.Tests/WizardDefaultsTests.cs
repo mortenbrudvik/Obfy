@@ -204,6 +204,28 @@ public class WizardDefaultsTests
     }
 
     [Fact]
+    public async Task RunStepsAsync_UnmanagedStringsOrAntiMetadataDeltaOnly_MarksLevelCustom()
+    {
+        var wizard = new ConfigurationWizard();
+
+        var unmanagedContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(unmanagedContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.StringEncryption.UnmanagedStrings = true)
+        ])).ShouldBe(0);
+        unmanagedContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        unmanagedContext.Settings.StringEncryption.UnmanagedStrings.ShouldBeTrue();
+
+        var antiMetadataContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(antiMetadataContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.Protection.AntiMetadataAnalysis = true)
+        ])).ShouldBe(0);
+        antiMetadataContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        antiMetadataContext.Settings.Protection.AntiMetadataAnalysis.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task RunStepsAsync_AdvancedUnmodifiedPreset_KeepsPresetLevel()
     {
         var wizard = new ConfigurationWizard();

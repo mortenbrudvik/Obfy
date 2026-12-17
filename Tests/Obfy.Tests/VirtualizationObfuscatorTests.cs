@@ -79,7 +79,7 @@ public class VirtualizationObfuscatorTests
     }
 
     [Fact]
-    public async Task Virtualization_SkipsCustomStructParam()
+    public async Task Virtualization_VirtualizesCustomStructParam()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -98,10 +98,9 @@ public class VirtualizationObfuscatorTests
             .ObfuscateAsync(context);
 
         result.Success.ShouldBeTrue();
-        CallsRun(method).ShouldBeFalse();
-        context.SkippedItems.ShouldContain(s =>
-            s.ItemName.Contains("TakesPoint") && s.Details == VmSkipReasons.NonPrimitiveValuetype);
-        context.Warnings.ShouldContain(w => w.Contains("no eligible methods"));
+        CallsRun(method).ShouldBeTrue();
+        result.Statistics.ProtectionsApplied.ShouldBe(1);
+        context.SkippedItems.ShouldBeEmpty();
     }
 
     [Fact]

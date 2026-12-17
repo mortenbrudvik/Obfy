@@ -147,6 +147,7 @@ internal static class SettingFields
         Int("stringEncryption", "minStringLength", false, 1, 100, s => s.StringEncryption.MinStringLength, (s, v) => s.StringEncryption.MinStringLength = v),
         Bool("stringEncryption", "inlineStrings", false, s => s.StringEncryption.InlineStrings, (s, v) => s.StringEncryption.InlineStrings = v),
         Bool("stringEncryption", "cacheStrings", false, s => s.StringEncryption.CacheStrings, (s, v) => s.StringEncryption.CacheStrings = v),
+        Bool("stringEncryption", "unmanagedStrings", false, s => s.StringEncryption.UnmanagedStrings, (s, v) => s.StringEncryption.UnmanagedStrings = v),
 
         Bool("constantEncryption", "enabled", false, s => s.ConstantEncryption.Enabled, (s, v) => s.ConstantEncryption.Enabled = v),
         Choice("constantEncryption", "algorithm", false, s => s.ConstantEncryption.Algorithm, (s, v) => s.ConstantEncryption.Algorithm = v),
@@ -198,6 +199,7 @@ internal static class SettingFields
         Bool("antiDecompiler", "addDecoyAttributes", false, s => s.Protection.AntiDecompiler.AddDecoyAttributes, (s, v) => s.Protection.AntiDecompiler.AddDecoyAttributes = v),
         Int("antiDecompiler", "junkTypeCount", false, 1, 50, s => s.Protection.AntiDecompiler.JunkTypeCount, (s, v) => s.Protection.AntiDecompiler.JunkTypeCount = v),
         Int("antiDecompiler", "junkMethodsPerType", false, 1, 20, s => s.Protection.AntiDecompiler.JunkMethodsPerType, (s, v) => s.Protection.AntiDecompiler.JunkMethodsPerType = v),
+        Bool("antiDecompiler", "antiMetadataAnalysis", false, s => s.Protection.AntiMetadataAnalysis, (s, v) => s.Protection.AntiMetadataAnalysis = v),
 
         Bool("referenceProxy", "enabled", false, s => s.Protection.ReferenceProxy, (s, v) => s.Protection.ReferenceProxy = v),
         Bool("referenceProxy", "proxyExternalCalls", false, s => s.Protection.ProxyExternalCalls, (s, v) => s.Protection.ProxyExternalCalls = v),

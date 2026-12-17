@@ -28,7 +28,12 @@ public enum VmOp : byte
     LdstrPool = 79, LdcI4Pool = 80, LdcI8Pool = 81, LdcR4Pool = 82, LdcR8Pool = 83,
     Leave = 84, Endfinally = 85, Rethrow = 86,
     LdlocLdcI4Add = 87, LdlocIncStloc = 88, LdlocLdlocAdd = 89, Ldarg0Ldarg1Add = 90,
-    LdlocLdcI4Blt = 91, LdlocLdlocBlt = 92, LdargLdcI4Add = 93, LdcI4Stloc = 94
+    LdlocLdcI4Blt = 91, LdlocLdlocBlt = 92, LdargLdcI4Add = 93, LdcI4Stloc = 94,
+    Ldloca = 95, Ldarga = 96,
+    LdindI1 = 97, LdindU1 = 98, LdindI2 = 99, LdindU2 = 100,
+    LdindI4 = 101, LdindU4 = 102, LdindI8 = 103, LdindR4 = 104, LdindR8 = 105, LdindRef = 106,
+    StindI1 = 107, StindI2 = 108, StindI4 = 109, StindI8 = 110, StindR4 = 111, StindR8 = 112, StindRef = 113,
+    Initobj = 114, Ldobj = 115, Stobj = 116, CallvirtConstrained = 117
 }
 
 #if !NETSTANDARD2_0
@@ -65,8 +70,8 @@ public static class VmIsa
         var size = (VmOp)blob[offset] switch
         {
             VmOp.Ldarg or VmOp.Starg or VmOp.Ldloc or VmOp.Stloc
-                or VmOp.LdlocIncStloc => 2,
-            VmOp.LdcI4 or VmOp.LdcR4 or VmOp.LdlocLdlocBlt => 5,
+                or VmOp.LdlocIncStloc or VmOp.Ldloca or VmOp.Ldarga => 2,
+            VmOp.LdcI4 or VmOp.LdcR4 or VmOp.LdlocLdlocBlt or VmOp.CallvirtConstrained => 5,
             VmOp.LdlocLdcI4Add or VmOp.LdargLdcI4Add or VmOp.LdcI4Stloc => 6,
             VmOp.LdlocLdcI4Blt => 8,
             VmOp.LdcI8 or VmOp.LdcR8 => 9,
@@ -79,7 +84,7 @@ public static class VmIsa
                 or VmOp.Newobj or VmOp.Call or VmOp.Callvirt
                 or VmOp.Ldfld or VmOp.Stfld or VmOp.Ldsfld or VmOp.Stsfld
                 or VmOp.Box or VmOp.UnboxAny or VmOp.Castclass or VmOp.Isinst
-                or VmOp.Newarr
+                or VmOp.Newarr or VmOp.Initobj or VmOp.Ldobj or VmOp.Stobj
                 or VmOp.LdstrPool or VmOp.LdcI4Pool or VmOp.LdcI8Pool
                 or VmOp.LdcR4Pool or VmOp.LdcR8Pool
                 or VmOp.Leave or VmOp.LdlocLdlocAdd => 3,

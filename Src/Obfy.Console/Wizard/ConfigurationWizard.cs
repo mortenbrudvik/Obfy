@@ -294,6 +294,7 @@ public class ConfigurationWizard
         || a.StringEncryption.MinStringLength != b.StringEncryption.MinStringLength
         || a.StringEncryption.InlineStrings != b.StringEncryption.InlineStrings
         || a.StringEncryption.CacheStrings != b.StringEncryption.CacheStrings
+        || a.StringEncryption.UnmanagedStrings != b.StringEncryption.UnmanagedStrings
         || a.ControlFlow.Enabled != b.ControlFlow.Enabled
         || a.ControlFlow.Mode != b.ControlFlow.Mode
         || a.ControlFlow.Intensity != b.ControlFlow.Intensity
@@ -327,6 +328,7 @@ public class ConfigurationWizard
         || a.Protection.ProxyExternalCalls != b.Protection.ProxyExternalCalls
         || a.Protection.MethodEncryption != b.Protection.MethodEncryption
         || a.Protection.LazyMethodEncryption != b.Protection.LazyMethodEncryption
+        || a.Protection.AntiMetadataAnalysis != b.Protection.AntiMetadataAnalysis
         || a.Metadata.RemoveDebugInfo != b.Metadata.RemoveDebugInfo
         || a.Metadata.RemoveAttributes != b.Metadata.RemoveAttributes
         || a.Metadata.StripDocumentation != b.Metadata.StripDocumentation

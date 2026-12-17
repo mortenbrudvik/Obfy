@@ -4,8 +4,9 @@ using Obfy.Core.Pipeline;
 namespace Obfy.Core.Utilities;
 
 /// <summary>
-/// Disables PE/kernel32 protections (method IL encryption, anti-dump), anti-tamper, AssemblyResolve
-/// embedding, and native packing on NativeAOT, Unity IL2CPP, and Blazor WASM.
+/// Disables PE/kernel32 protections (method IL encryption, anti-dump, anti-metadata PE hardening,
+/// unmanaged RVA pointer strings), anti-tamper, AssemblyResolve embedding, and native packing on
+/// NativeAOT, Unity IL2CPP, and Blazor WASM.
 /// Anti-debug stays enabled but omits kernel32 P/Invoke (see <c>AntiDebugObfuscator</c>), and the
 /// managed VM stays enabled using reflection-free static IL dispatchers.
 /// <see cref="Apply(ObfySettings, ICollection{string})"/> mutates the working clone of <see cref="ObfySettings"/>
@@ -71,6 +72,13 @@ public static class RuntimeProfileGating
 
         if (!AllowsPeMutation(settings.RuntimeProfile))
         {
+            if (settings.StringEncryption.UnmanagedStrings)
+            {
+                settings.StringEncryption.UnmanagedStrings = false;
+                warnings.Add(
+                    $"Unmanaged string decryption disabled for {label}: unmanaged pointer string constructors and HasFieldRVA blobs are not supported on this runtime.");
+            }
+
             if (settings.Protection.MethodEncryption)
             {
                 settings.Protection.MethodEncryption = false;
@@ -83,6 +91,13 @@ public static class RuntimeProfileGating
                 settings.Protection.AntiDump = false;
                 warnings.Add(
                     $"Anti-dump disabled for {label}: PE wipe and MiniDumpWriteDump patch via kernel32/dbghelp are not safe on this runtime.");
+            }
+
+            if (settings.Protection.AntiMetadataAnalysis)
+            {
+                settings.Protection.AntiMetadataAnalysis = false;
+                warnings.Add(
+                    $"Anti-metadata analysis disabled for {label}: PE and CLI metadata mutations are not supported on this runtime.");
             }
         }
 

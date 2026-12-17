@@ -122,6 +122,7 @@ internal static class VmFixHarness
         var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
         var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
         var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
+        var (localKindCounts, localKinds) = VmEncoder.PackLocalKinds(encoded);
         VmSeed.Apply(code, starts, identity, xorKey);
         var returnTypeSigs = methods.Select(m => Strip(m.MethodSig.RetType)).ToList();
         var returnTypes = returnTypeSigs.Select(s => s.ToTypeDefOrRef()).ToList();
@@ -137,7 +138,8 @@ internal static class VmFixHarness
             tables.Methods, tables.Fields, tables.Types, returnTypes, argumentTypes, argumentCounts,
             returnTypeSigs: returnTypeSigs, argumentTypeSigs: argumentTypeSigs, methodCallFlags: tables.MethodCallFlags,
             strPoolBlob: strPoolBlob, constPoolBlob: constPoolBlob, poolKey: poolKey,
-            ehStarts: ehStarts, ehTable: ehTable);
+            ehStarts: ehStarts, ehTable: ehTable,
+            localKindCounts: localKindCounts, localKinds: localKinds);
         var run = vmType.FindMethod("Run");
         run.ShouldNotBeNull();
         for (var i = 0; i < methods.Count; i++)

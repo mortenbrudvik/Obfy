@@ -240,7 +240,11 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 job.Elapsed += phase3Result.ElapsedTime;
             }
 
-            if (jobs.Sum(static j => j.Context.Statistics.TotalTransformations) == 0)
+            if (jobs.Sum(static j => j.Context.Statistics.TotalTransformations) == 0 &&
+                !jobs.Any(static j =>
+                    j.Settings.Protection.AntiMetadataAnalysis &&
+                    j.Context.WebcilMetadata is null &&
+                    RuntimeProfileGating.AllowsPeMutation(j.Settings.RuntimeProfile)))
             {
                 foreach (var job in jobs)
                     job.Context.Warnings.Add(ObfuscationWarnings.NoTransformations);

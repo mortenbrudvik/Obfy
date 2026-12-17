@@ -181,13 +181,16 @@ public class VirtualizationObfuscator : IObfuscator
                     }
                 }
 
+                var (localKindCounts, localKinds) = VmEncoder.PackLocalKinds(encoded);
+
                 var vmType = VmImporter.Import(
                     context, blob, starts, opMap, xorKey,
                     tables.Methods, tables.Fields, tables.Types, returnTypes,
                     argumentTypes, argumentCounts, localCounts, maxStacks,
                     opMapMask, xorKeyMask, idMask, tables.FieldIsStatic, staticDispatchOnly,
                     returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags,
-                    strPoolBlob, constPoolBlob, poolKey, poolKeyMask, ehStarts, ehTable);
+                    strPoolBlob, constPoolBlob, poolKey, poolKeyMask, ehStarts, ehTable, seed,
+                    localKindCounts, localKinds);
                 run = vmType.FindMethod("Run")
                     ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
             }

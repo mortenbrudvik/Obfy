@@ -159,6 +159,10 @@ public class ObfuscationModule : Module
             .As<IPePostProcessor>()
             .SingleInstance();
 
+        builder.RegisterType<AntiMetadataPePostProcessor>()
+            .As<IPePostProcessor>()
+            .SingleInstance();
+
         builder.RegisterType<AntiTamperPePostProcessor>()
             .As<IPePostProcessor>()
             .SingleInstance();

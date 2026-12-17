@@ -12,10 +12,12 @@ namespace Obfy.Core.Virtualization;
 /// </summary>
 public static class VmSeed
 {
-    internal const int OpCount = 94;
+    internal const int OpCount = 117;
+    internal const int BogusSwitchSlotCount = 12;
     private const uint ConstantPoolDomain = 0x434F4E53u;
     private const uint StringPoolDomain = 0x53545250u;
     private static readonly byte[] OpMapLabel = Encoding.UTF8.GetBytes("opmap");
+    private static readonly byte[] PolySwitchLabel = Encoding.UTF8.GetBytes("poly-switch");
     private static readonly byte[] XorLabel = Encoding.UTF8.GetBytes("xor");
     private static readonly byte[] MasksLabel = Encoding.UTF8.GetBytes("masks");
     private static readonly byte[] PoolLabel = Encoding.UTF8.GetBytes("pool");
@@ -62,6 +64,31 @@ public static class VmSeed
         for (var i = 0; i < OpCount; i++)
             map[shuffled[i]] = (byte)(i + 1);
         return map;
+    }
+
+    /// <summary>
+    /// Builds a per-build polymorphic jump-table permutation of <c>OpCount + BogusSwitchSlotCount</c>
+    /// switch slots derived from <c>HMACSHA256(seed, "poly-switch")</c>. Indices <c>0..OpCount-1</c>
+    /// hold the randomized switch slot for each canonical <see cref="VmOp"/> (<c>(byte)op - 1</c>);
+    /// indices <c>OpCount..totalSlots-1</c> hold the randomized slots for decoy trap blocks.
+    /// </summary>
+    public static int[] CreateHandlerPermutation(byte[] seed)
+    {
+        ArgumentNullException.ThrowIfNull(seed);
+        const int totalSlots = OpCount + BogusSwitchSlotCount;
+        var perm = new int[totalSlots];
+        for (var i = 0; i < totalSlots; i++)
+            perm[i] = i;
+
+        using var hmac = new HMACSHA256(seed);
+        var stream = new HmacByteStream(hmac, PolySwitchLabel);
+        for (var i = totalSlots - 1; i >= 1; i--)
+        {
+            var j = stream.NextByte() % (i + 1);
+            (perm[i], perm[j]) = (perm[j], perm[i]);
+        }
+
+        return perm;
     }
 
     public static byte[] CreateXorKey(byte[] seed)

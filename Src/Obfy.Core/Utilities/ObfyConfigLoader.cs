@@ -138,6 +138,7 @@ public static class ObfyConfigLoader
         return normalized.StringEncryption.Enabled != preset.StringEncryption.Enabled
             || normalized.StringEncryption.InlineStrings != preset.StringEncryption.InlineStrings
             || normalized.StringEncryption.CacheStrings != preset.StringEncryption.CacheStrings
+            || normalized.StringEncryption.UnmanagedStrings != preset.StringEncryption.UnmanagedStrings
             || normalized.ControlFlow.Enabled != preset.ControlFlow.Enabled
             || normalized.ControlFlow.Mode != preset.ControlFlow.Mode
             || normalized.ControlFlow.Intensity != preset.ControlFlow.Intensity
@@ -156,6 +157,7 @@ public static class ObfyConfigLoader
             || normalized.Protection.ProxyExternalCalls != preset.Protection.ProxyExternalCalls
             || normalized.Protection.MethodEncryption != preset.Protection.MethodEncryption
             || normalized.Protection.LazyMethodEncryption != preset.Protection.LazyMethodEncryption
+            || normalized.Protection.AntiMetadataAnalysis != preset.Protection.AntiMetadataAnalysis
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes
             || normalized.Metadata.StripAssemblyMetadata != preset.Metadata.StripAssemblyMetadata

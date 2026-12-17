@@ -244,6 +244,7 @@ public class ObfySettings
         StringEncryption.Enabled = stringEncryption;
         StringEncryption.InlineStrings = false;
         StringEncryption.CacheStrings = true;
+        StringEncryption.UnmanagedStrings = false;
         ControlFlow.Enabled = controlFlow;
         ControlFlow.Mode = ControlFlowMode.Switch;
         ControlFlow.Intensity = intensity;
@@ -262,6 +263,7 @@ public class ObfySettings
         Protection.ProxyExternalCalls = false;
         Protection.MethodEncryption = methodEncryption;
         Protection.LazyMethodEncryption = false;
+        Protection.AntiMetadataAnalysis = false;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
@@ -425,6 +427,14 @@ public class StringEncryptionSettings
     /// </summary>
     public bool CacheStrings { get; set; } = true;
 
+    /// <summary>
+    /// Whether to pack encrypted strings into a static <c>HasFieldRVA</c> blob and materialize
+    /// them on stack memory via unmanaged <c>sbyte*</c>/<c>char*</c> <c>string</c> constructors,
+    /// bypassing <c>ldstr</c>, <c>#US</c> heap entries, and central <c>byte[][]</c>/<c>Aes</c> tables.
+    /// Available on <see cref="RuntimeProfile.Default"/> only.
+    /// </summary>
+    public bool UnmanagedStrings { get; set; } = false;
+
     public StringEncryptionSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -433,7 +443,8 @@ public class StringEncryptionSettings
         EncryptResourceStrings = EncryptResourceStrings,
         MinStringLength = MinStringLength,
         InlineStrings = InlineStrings,
-        CacheStrings = CacheStrings
+        CacheStrings = CacheStrings,
+        UnmanagedStrings = UnmanagedStrings
     };
 }
 
@@ -710,6 +721,13 @@ public class ProtectionSettings
     /// </summary>
     public bool LazyMethodEncryption { get; set; } = false;
 
+    /// <summary>
+    /// Whether to apply post-write PE and CLI metadata anti-analysis hardening (scrubs DOS stub text
+    /// and COFF/linker build timestamps, randomizes PE section names, and injects a benign
+    /// non-standard CLI metadata stream). Available on <see cref="RuntimeProfile.Default"/> only.
+    /// </summary>
+    public bool AntiMetadataAnalysis { get; set; } = false;
+
     public ProtectionSettings Clone() => new()
     {
         AntiDebug = AntiDebug,
@@ -720,7 +738,8 @@ public class ProtectionSettings
         ReferenceProxy = ReferenceProxy,
         ProxyExternalCalls = ProxyExternalCalls,
         MethodEncryption = MethodEncryption,
-        LazyMethodEncryption = LazyMethodEncryption
+        LazyMethodEncryption = LazyMethodEncryption,
+        AntiMetadataAnalysis = AntiMetadataAnalysis
     };
 }
 

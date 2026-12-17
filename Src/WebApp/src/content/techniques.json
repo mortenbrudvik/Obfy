@@ -121,6 +121,10 @@
         {
           "key": "cacheStrings", "type": "check", "label": "Cache decrypted strings",
           "help": "Keeps decrypted strings in memory after first use. Turn off to decrypt on each call instead of storing a plaintext cache."
+        },
+        {
+          "key": "unmanagedStrings", "type": "check", "label": "Unmanaged string pointers",
+          "help": "Packs encrypted strings into a static RVA data blob and decodes them on stack memory via unmanaged pointer constructors, bypassing #US heap entries and Aes. Default runtime profile only."
         }
       ]
     },
@@ -362,6 +366,10 @@
         {
           "key": "addDecoyAttributes", "type": "check", "label": "Add look-alike tool attributes",
           "help": "Adds attributes that other obfuscators leave behind, to mislead tools that detect which obfuscator was used."
+        },
+        {
+          "key": "antiMetadataAnalysis", "type": "check", "label": "Anti-metadata PE hardening",
+          "help": "Scrubs DOS stub text and COFF/linker timestamps, randomizes PE section names, and injects a decoy CLI metadata stream. Runs independently on the Default runtime profile."
         }
       ]
     },

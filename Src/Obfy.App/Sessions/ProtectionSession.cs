@@ -30,6 +30,9 @@ public sealed class ProtectionSession
         new("resourceEncryption"),
         new("antiDebug"),
         new("antiDump", GatedByProfile: true),
+        // antiDecompiler hosts antiDecompiler.antiMetadataAnalysis in SettingFields (mapped to
+        // Protection.AntiMetadataAnalysis); antiDecompiler itself stays available on all profiles
+        // while RuntimeProfileGating disables AntiMetadataAnalysis (and UnmanagedStrings) off Default.
         new("antiDecompiler"),
         new("watermark"),
         new("antiTamper", GatedByProfile: true),
@@ -157,6 +160,10 @@ public sealed class ProtectionSession
                 working.Protection.AntiDebugStealth = false;
             else if (working.Protection.AntiDebugStealth)
                 working.Protection.AntiDebug = true;
+
+            // antiDecompiler.antiMetadataAnalysis maps to Protection.AntiMetadataAnalysis, which runs
+            // independently of Protection.AntiDecompiler.Enabled as a Default-profile PE post-processor,
+            // so it is intentionally not coupled to antiDecompiler.enabled.
 
             // Judge by the result, so a patch that nets out to nothing changes nothing.
             var differing = SettingFields.All.Where(f => !f.SameValue(_settings, working)).ToList();

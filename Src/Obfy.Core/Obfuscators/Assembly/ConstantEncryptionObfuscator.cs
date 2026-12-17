@@ -1159,7 +1159,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
     {
         if (index + 1 < instructions.Count &&
             IsStringDecryptorCall(instructions[index + 1], context, out var paramCount1) &&
-            paramCount1 is 1 or 2)
+            paramCount1 is 1 or 2 or 3)
         {
             return true;
         }
@@ -1167,7 +1167,16 @@ public class ConstantEncryptionObfuscator : IObfuscator
         if (index + 2 < instructions.Count &&
             ExtractInt32Value(instructions[index + 1]).HasValue &&
             IsStringDecryptorCall(instructions[index + 2], context, out var paramCount2) &&
-            paramCount2 == 2)
+            paramCount2 is 2 or 3)
+        {
+            return true;
+        }
+
+        if (index + 3 < instructions.Count &&
+            ExtractInt32Value(instructions[index + 1]).HasValue &&
+            ExtractInt32Value(instructions[index + 2]).HasValue &&
+            IsStringDecryptorCall(instructions[index + 3], context, out var paramCount3) &&
+            paramCount3 == 3)
         {
             return true;
         }
@@ -1188,7 +1197,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
             return false;
 
         if (declaringType.Namespace.String != "Obfy.Runtime" ||
-            declaringType.Name.String != "<StringDecryptor>" ||
+            (declaringType.Name.String != "<StringDecryptor>" &&
+             declaringType.Name.String != "<UnmanagedStr>") ||
             !RuntimeInjection.IsInjectedHelper(context, declaringType))
         {
             return false;

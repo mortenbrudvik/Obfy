@@ -218,9 +218,6 @@ public class ObfuscationService : IObfuscationService
                 return new PreparedRunOutcome(result, PackingWarnings: 0);
             }
 
-            if (context.Statistics.TotalTransformations == 0)
-                context.Warnings.Add(ObfuscationWarnings.NoTransformations);
-
             var saveOutcome = await SaveAndPackAsync(
                 context,
                 target.TargetType,
@@ -230,6 +227,9 @@ public class ObfuscationService : IObfuscationService
                 cancellationToken).ConfigureAwait(false);
             if (saveOutcome.Failure is not null)
                 return new PreparedRunOutcome(saveOutcome.Failure, PackingWarnings: 0);
+
+            if (context.Statistics.TotalTransformations == 0)
+                context.Warnings.Add(ObfuscationWarnings.NoTransformations);
 
             if (cacheCheck.CacheKey is not null)
             {

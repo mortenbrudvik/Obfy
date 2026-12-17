@@ -1388,6 +1388,43 @@ public class ProtectionSessionTests
     }
 
     [Fact]
+    public void Wave8Options_UnmanagedStringsAndAntiMetadataAnalysis_RoundTripFlipLevelAndRespectCoupling()
+    {
+        var session = new ProtectionSession();
+
+        // Both default to false in Standard preset.
+        var initial = session.GetSnapshot();
+        initial.Techniques.Single(t => t.Id == "stringEncryption").Options["unmanagedStrings"].ShouldBe(false);
+        initial.Techniques.Single(t => t.Id == "antiDecompiler").Options["antiMetadataAnalysis"].ShouldBe(false);
+
+        // Enabling unmanagedStrings flips preset level to Custom and updates ObfySettings.
+        session.UpdateSetting("stringEncryption.unmanagedStrings", true);
+        session.Level.ShouldBe(ObfuscationLevel.Custom);
+        session.GetSnapshot().Techniques.Single(t => t.Id == "stringEncryption").DiffersFromLevel.ShouldBeTrue();
+        session.GetSnapshot().Techniques.Single(t => t.Id == "stringEncryption").Options["unmanagedStrings"].ShouldBe(true);
+        session.ToObfySettings().StringEncryption.UnmanagedStrings.ShouldBeTrue();
+
+        // Reset back to Standard, then flip antiMetadataAnalysis independently of antiDecompiler.enabled.
+        session.ApplyLevel(ObfuscationLevel.Standard);
+        session.GetSnapshot().Techniques.Single(t => t.Id == "antiDecompiler").Options["antiMetadataAnalysis"].ShouldBe(false);
+
+        session.UpdateSetting("antiDecompiler.antiMetadataAnalysis", true);
+        session.Level.ShouldBe(ObfuscationLevel.Custom);
+        var antiDec = session.GetSnapshot().Techniques.Single(t => t.Id == "antiDecompiler");
+        antiDec.DiffersFromLevel.ShouldBeTrue();
+        antiDec.Options["antiMetadataAnalysis"].ShouldBe(true);
+        antiDec.Enabled.ShouldBe(false);
+        session.ToObfySettings().Protection.AntiMetadataAnalysis.ShouldBeTrue();
+        session.ToObfySettings().Protection.AntiDecompiler.Enabled.ShouldBeFalse();
+
+        // Switching to NativeAot does not grey out antiDecompiler (runtime gating handles antiMetadataAnalysis cleanly).
+        session.UpdateSetting("runtimeProfile", "NativeAot");
+        var nativeAntiDec = session.GetSnapshot().Techniques.Single(t => t.Id == "antiDecompiler");
+        nativeAntiDec.Available.ShouldBeTrue();
+        nativeAntiDec.UnavailableReason.ShouldBeNull();
+    }
+
+    [Fact]
     public void Snapshot_DiffersFromLevel_MarksTechniquesChangedFromThePreset()
     {
         var session = new ProtectionSession();

@@ -1,7 +1,9 @@
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Writer;
+using dnlib.IO;
 using Microsoft.Extensions.Logging;
 using Obfy.Core.Models;
 using Obfy.Core.Obfuscators.Assembly;
@@ -28,6 +30,7 @@ public class AssemblyProcessor : IAssemblyProcessor
             ?
             [
                 new MethodEncryptionPePostProcessor(),
+                new AntiMetadataPePostProcessor(),
                 new AntiTamperPePostProcessor()
             ]
             : resolved).OrderBy(p => p.Order).ToList();
@@ -220,8 +223,8 @@ public class AssemblyProcessor : IAssemblyProcessor
         _logger.LogDebug("Saving obfuscated assembly");
 
         var webcilMetadata = context.WebcilMetadata;
-        if (webcilMetadata is null)
-            WebcilMetadataByModule.TryGetValue(context.Module, out webcilMetadata);
+        if (webcilMetadata is null && WebcilMetadataByModule.TryGetValue(context.Module, out webcilMetadata))
+            context.WebcilMetadata = webcilMetadata;
 
         var targetPath = Path.GetFullPath(outputPath);
 
@@ -258,6 +261,13 @@ public class AssemblyProcessor : IAssemblyProcessor
         if (context.Settings.Metadata.RemoveDebugInfo)
         {
             writerOptions.WritePdb = false;
+        }
+
+        if (context.Settings.Protection.AntiMetadataAnalysis &&
+            webcilMetadata is null &&
+            RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile))
+        {
+            writerOptions.MetadataOptions.CustomHeaps.Add(CreateDecoyMetadataHeap(context.Module));
         }
 
         var antiTamper = context.Settings.Protection.AntiTamper.Enabled;
@@ -318,6 +328,34 @@ public class AssemblyProcessor : IAssemblyProcessor
         }
 
         _logger.LogDebug("Assembly saved successfully");
+    }
+
+    private static DataReaderHeap CreateDecoyMetadataHeap(ModuleDef module)
+    {
+        var forbidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "#~", "#-", "#Strings", "#US", "#GUID", "#Blob", "#Pdb", "#Schema"
+        };
+        if (module is ModuleDefMD md && md.Metadata?.AllStreams is { } streams)
+        {
+            foreach (var stream in streams)
+                forbidden.Add(stream.Name);
+        }
+
+        const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        Span<char> nameChars = stackalloc char[7];
+        string streamName;
+        do
+        {
+            nameChars[0] = '#';
+            for (var i = 1; i < nameChars.Length; i++)
+                nameChars[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+            streamName = new string(nameChars);
+        }
+        while (!forbidden.Add(streamName));
+
+        var payload = RandomNumberGenerator.GetBytes(64);
+        return new DataReaderHeap(streamName, ByteArrayDataReaderFactory.CreateReader(payload));
     }
 
     /// <summary>

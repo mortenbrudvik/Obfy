@@ -49,6 +49,12 @@ public class StringEncryptionObfuscator : IObfuscator
                 : null;
             var skippedForVm = skipVirtualized is { Count: > 0 } ? new HashSet<MethodDef>() : null;
 
+            if (settings.UnmanagedStrings && context.Settings.RuntimeProfile == RuntimeProfile.Default)
+            {
+                return Task.FromResult(ObfuscateUnmanagedStrings(
+                    module, context, settings, stats, skipVirtualized, skippedForVm, cancellationToken));
+            }
+
             if (settings.InlineStrings)
             {
                 return Task.FromResult(ObfuscateInlineStrings(
@@ -273,6 +279,124 @@ public class StringEncryptionObfuscator : IObfuscator
 
         _logger.LogInformation("Encrypted {Count} strings (inline mode)", stats.StringsEncrypted);
         return ObfuscationResult.Successful(stats);
+    }
+
+    private ObfuscationResult ObfuscateUnmanagedStrings(
+        ModuleDef module,
+        PipelineContext context,
+        StringEncryptionSettings settings,
+        ObfuscationStatistics stats,
+        IReadOnlySet<MethodDef>? skipVirtualized,
+        HashSet<MethodDef>? skippedForVm,
+        CancellationToken cancellationToken)
+    {
+        var key = RandomNumberGenerator.GetBytes(32);
+        var streamSeed = GenerateNonZeroInt32();
+        var offsetXor = GenerateNonZeroInt32();
+        int lenXor;
+        do
+        {
+            lenXor = GenerateNonZeroInt32();
+        }
+        while (lenXor == offsetXor);
+
+        var unmanagedPool = new UnmanagedStringPool(module, key, streamSeed, offsetXor, lenXor);
+
+        foreach (var type in module.GetTypes().ToList())
+        {
+            if (RuntimeInjection.IsInjectedHelper(context, type))
+                continue;
+            if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.Strings, context.Warnings))
+                continue;
+
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.Strings, context.Warnings))
+                    continue;
+
+                if (skipVirtualized is not null && skipVirtualized.Contains(method))
+                {
+                    skippedForVm?.Add(method);
+                    continue;
+                }
+
+                if (settings.EncryptConstantStrings)
+                {
+                    stats.StringsEncrypted += EncryptMethodStringsUnmanaged(
+                        method,
+                        settings,
+                        unmanagedPool,
+                        cancellationToken);
+                }
+            }
+        }
+
+        if (settings.EncryptResourceStrings && HasEncryptableResourceFiles(module))
+        {
+            var resKey = EncryptionHelper.GenerateKey(settings.Algorithm);
+            var resDecryptorType = CreateResourceOnlyDecryptorType(module, settings.Algorithm, out var resKeyField);
+            if (EncryptResourceStrings(module, resDecryptorType, resKey, settings, stats, context))
+            {
+                var bridgeSecret = context.IntegrityBridgeSecret;
+                var embeddedResKey = DecryptorIl.MaskKey(resKey, bridgeSecret);
+                var resCctor = new MethodDefUser(
+                    ".cctor",
+                    MethodSig.CreateStatic(module.CorLibTypes.Void),
+                    MethodAttributes.Private | MethodAttributes.Static |
+                    MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
+                resCctor.Body = new CilBody { InitLocals = true };
+                DecryptorIl.EmitEncodedKey(resCctor.Body, module, resKeyField, embeddedResKey);
+                resCctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+                resCctor.Body.UpdateInstructionOffsets();
+                resDecryptorType.Methods.Add(resCctor);
+                if (bridgeSecret is { Length: 32 })
+                    context.IntegrityBoundKeyFields.Add((resCctor, resKeyField));
+                RuntimeInjection.AddType(context, resDecryptorType);
+            }
+        }
+
+        if (unmanagedPool.HasEntries)
+        {
+            var bridgeSecret = context.IntegrityBridgeSecret;
+            var embeddedKey = DecryptorIl.MaskKey(key, bridgeSecret);
+            var cctor = unmanagedPool.InitializeCctor(embeddedKey);
+            if (bridgeSecret is { Length: 32 })
+                context.IntegrityBoundKeyFields.Add((cctor, unmanagedPool.KeyField));
+
+            unmanagedPool.FinalizeBlobAndRegister(context);
+        }
+        else if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
+        {
+            // Fallback only runs at P24 (after AntiTamper P22), so keep real key unmasked.
+            unmanagedPool.InitializeCctor(key);
+        }
+
+        if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
+        {
+            context.StringEncryptionFallback = new PendingFallback(
+                module,
+                context,
+                settings,
+                unmanagedPool,
+                skippedForVm);
+        }
+
+        _logger.LogInformation("Encrypted {Count} strings (unmanaged RVA mode)", stats.StringsEncrypted);
+        return ObfuscationResult.Successful(stats);
+    }
+
+    private static int GenerateNonZeroInt32()
+    {
+        int value;
+        do
+        {
+            value = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+        }
+        while (value == 0);
+        return value;
     }
 
     private static bool HasEncryptableResourceFiles(ModuleDef module)
@@ -528,6 +652,780 @@ public class StringEncryptionObfuscator : IObfuscator
         }
     }
 
+    private static int EncryptMethodStringsUnmanaged(
+        MethodDef method,
+        StringEncryptionSettings settings,
+        UnmanagedStringPool pool,
+        CancellationToken cancellationToken)
+    {
+        var body = method.Body;
+        var instructions = body.Instructions;
+        var encryptedCount = 0;
+
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (instructions[i].OpCode != OpCodes.Ldstr)
+                continue;
+
+            var originalString = instructions[i].Operand as string;
+            if (string.IsNullOrEmpty(originalString) || originalString.Length < settings.MinStringLength)
+                continue;
+
+            var (targetMethod, encodedOffset, encodedLen, siteSalt) = pool.EncodeCallSite(originalString);
+            var originalInstr = instructions[i];
+            ObfuscatorHelpers.SetLdcI4(originalInstr, encodedOffset);
+            instructions.Insert(i + 1, Instruction.CreateLdcI4(encodedLen));
+            instructions.Insert(i + 2, Instruction.CreateLdcI4(siteSalt));
+            instructions.Insert(i + 3, Instruction.Create(OpCodes.Call, targetMethod));
+            i += 3;
+            encryptedCount++;
+        }
+
+        if (encryptedCount > 0)
+        {
+            body.SimplifyBranches();
+            body.OptimizeBranches();
+
+            if (!body.InitLocals && body.Variables.Count > 0)
+                body.InitLocals = true;
+
+            body.UpdateInstructionOffsets();
+        }
+
+        return encryptedCount;
+    }
+
+    internal sealed class UnmanagedStringPool
+    {
+        private const int StackAllocCharLimit = 4096;
+
+        private readonly ModuleDef _module;
+        private readonly byte[] _key;
+        private readonly int _streamSeed;
+        private readonly int _offsetXor;
+        private readonly int _lenXor;
+        private readonly List<byte> _blob = new();
+        private readonly Dictionary<string, (int Offset, int Length, bool IsAscii)> _entries = new(StringComparer.Ordinal);
+        private readonly TypeDef _blobType;
+        private readonly FieldDef _rvaField;
+        private readonly FieldDef _offsetXorField;
+        private readonly FieldDef _lenXorField;
+        private readonly MethodDef _ksMethod;
+        private readonly MethodDef _decodeAsciiMethod;
+        private readonly MethodDef _decodeUtf16Method;
+
+        public TypeDef Type { get; }
+        public FieldDef KeyField { get; }
+        public bool HasEntries => _blob.Count > 0;
+
+        public UnmanagedStringPool(
+            ModuleDef module,
+            byte[] key,
+            int streamSeed,
+            int offsetXor,
+            int lenXor)
+        {
+            _module = module;
+            _key = key;
+            _streamSeed = streamSeed;
+            _offsetXor = offsetXor;
+            _lenXor = lenXor;
+
+            Type = new TypeDefUser(
+                "Obfy.Runtime",
+                "<UnmanagedStr>",
+                module.CorLibTypes.Object.TypeDefOrRef)
+            {
+                Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract
+            };
+
+            KeyField = new FieldDefUser(
+                "_k",
+                new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
+                FieldAttributes.Private | FieldAttributes.Static);
+            Type.Fields.Add(KeyField);
+
+            _offsetXorField = new FieldDefUser(
+                "_ox",
+                new FieldSig(module.CorLibTypes.Int32),
+                FieldAttributes.Private | FieldAttributes.Static);
+            Type.Fields.Add(_offsetXorField);
+
+            _lenXorField = new FieldDefUser(
+                "_lx",
+                new FieldSig(module.CorLibTypes.Int32),
+                FieldAttributes.Private | FieldAttributes.Static);
+            Type.Fields.Add(_lenXorField);
+
+            _blobType = new TypeDefUser(
+                "Obfy.Runtime",
+                "<UnmanagedBlob>",
+                FrameworkReferences.Type(module, "System", "ValueType"))
+            {
+                Attributes = TypeAttributes.NestedPrivate | TypeAttributes.ExplicitLayout |
+                             TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+                ClassLayout = new ClassLayoutUser(1, 1)
+            };
+            Type.NestedTypes.Add(_blobType);
+
+            _rvaField = new FieldDefUser(
+                "_rva",
+                new FieldSig(new ValueTypeSig(_blobType)),
+                FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.HasFieldRVA)
+            {
+                InitialValue = [0]
+            };
+            Type.Fields.Add(_rvaField);
+
+            _ksMethod = CreateKeyStreamMethod();
+            Type.Methods.Add(_ksMethod);
+
+            _decodeAsciiMethod = CreateDecodeAsciiMethod();
+            Type.Methods.Add(_decodeAsciiMethod);
+
+            _decodeUtf16Method = CreateDecodeUtf16Method();
+            Type.Methods.Add(_decodeUtf16Method);
+        }
+
+        public (MethodDef Method, int EncodedOffset, int EncodedLen, int SiteSalt) EncodeCallSite(string value)
+        {
+            if (!_entries.TryGetValue(value, out var entry))
+            {
+                var isAscii = IsPureNonZeroAscii(value);
+                var rawOffset = _blob.Count;
+
+                if (isAscii)
+                {
+                    var len = value.Length;
+                    for (var j = 0; j < len; j++)
+                        _blob.Add((byte)((byte)value[j] ^ ComputeKeyStreamByte(_key, _streamSeed, rawOffset, j)));
+                    // XOR-masked NUL terminator stored directly in the RVA blob.
+                    _blob.Add(ComputeKeyStreamByte(_key, _streamSeed, rawOffset, len));
+                    entry = (rawOffset, len, true);
+                }
+                else
+                {
+                    var charLen = value.Length;
+                    for (var j = 0; j < charLen; j++)
+                    {
+                        var c = value[j];
+                        var byteIndex = j * 2;
+                        _blob.Add((byte)((c & 0xFF) ^ ComputeKeyStreamByte(_key, _streamSeed, rawOffset, byteIndex)));
+                        _blob.Add((byte)((c >> 8) ^ ComputeKeyStreamByte(_key, _streamSeed, rawOffset, byteIndex + 1)));
+                    }
+                    entry = (rawOffset, charLen, false);
+                }
+
+                _entries[value] = entry;
+            }
+
+            int siteSalt;
+            int encodedOffset;
+            int encodedLen;
+            do
+            {
+                siteSalt = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+                encodedOffset = unchecked(entry.Offset ^ _offsetXor ^ siteSalt);
+                encodedLen = unchecked(entry.Length ^ _lenXor ^ siteSalt);
+            }
+            while (siteSalt == 0 || encodedOffset == entry.Offset || encodedLen == entry.Length);
+
+            return (entry.IsAscii ? _decodeAsciiMethod : _decodeUtf16Method, encodedOffset, encodedLen, siteSalt);
+        }
+
+        public MethodDef InitializeCctor(byte[] embeddedKey)
+        {
+            var cctor = new MethodDefUser(
+                ".cctor",
+                MethodSig.CreateStatic(_module.CorLibTypes.Void),
+                MethodAttributes.Private | MethodAttributes.Static |
+                MethodAttributes.HideBySig | MethodAttributes.SpecialName | MethodAttributes.RTSpecialName);
+            var body = new CilBody { InitLocals = true };
+            cctor.Body = body;
+
+            DecryptorIl.EmitEncodedKey(body, _module, KeyField, embeddedKey);
+            body.Instructions.Add(Instruction.CreateLdcI4(_offsetXor));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, _offsetXorField));
+            body.Instructions.Add(Instruction.CreateLdcI4(_lenXor));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, _lenXorField));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            body.UpdateInstructionOffsets();
+            Type.Methods.Add(cctor);
+            return cctor;
+        }
+
+        public void FinalizeBlobAndRegister(PipelineContext context)
+        {
+            var rawBlob = _blob.Count > 0 ? _blob.ToArray() : [0];
+            _rvaField.InitialValue = rawBlob;
+            _blobType.ClassLayout = new ClassLayoutUser(1, (uint)rawBlob.Length);
+            if (!_module.Types.Contains(Type))
+                RuntimeInjection.AddType(context, Type, RuntimeHelperOptions.Default);
+        }
+
+        internal static bool IsPureNonZeroAscii(string value)
+        {
+            for (var i = 0; i < value.Length; i++)
+            {
+                var c = value[i];
+                if (c < 1 || c > 0x7F)
+                    return false;
+            }
+            return true;
+        }
+
+        internal static byte ComputeKeyStreamByte(ReadOnlySpan<byte> key, int streamSeed, int offset, int i)
+        {
+            unchecked
+            {
+                var keyLen = (uint)key.Length;
+                var k0 = key[(int)((uint)(i + offset) % keyLen)];
+                var k1 = key[(int)((uint)(i * 7 + offset * 13 + 5) % keyLen)];
+                var s = (uint)streamSeed
+                    ^ ((uint)offset * 0x9E3779B9u)
+                    ^ ((uint)i * 0x85EBCA6Bu);
+                s += (uint)(k0 ^ (k1 << 8));
+                s ^= s >> 15;
+                s *= 0x85EBCA6Bu;
+                s ^= s >> 13;
+                s *= 0xC2B2AE35u;
+                s ^= s >> 16;
+                return (byte)(s ^ (s >> 8));
+            }
+        }
+
+        private MethodDef CreateKeyStreamMethod()
+        {
+            var method = new MethodDefUser(
+                "Ks",
+                MethodSig.CreateStatic(
+                    _module.CorLibTypes.Byte,
+                    new SZArraySig(_module.CorLibTypes.Byte),
+                    _module.CorLibTypes.Int32,
+                    _module.CorLibTypes.Int32),
+                MethodAttributes.Private | MethodAttributes.Static);
+            var body = new CilBody { InitLocals = true };
+            method.Body = body;
+
+            var k0Local = new Local(_module.CorLibTypes.Int32);
+            var k1Local = new Local(_module.CorLibTypes.Int32);
+            var sLocal = new Local(_module.CorLibTypes.Int32);
+            body.Variables.Add(k0Local);
+            body.Variables.Add(k1Local);
+            body.Variables.Add(sLocal);
+
+            var ins = body.Instructions;
+
+            // k0 = key[(uint)(i + offset) % (uint)key.Length]
+            ins.Add(Instruction.Create(OpCodes.Ldarg_0));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_2));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_1));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_0));
+            ins.Add(Instruction.Create(OpCodes.Ldlen));
+            ins.Add(Instruction.Create(OpCodes.Conv_I4));
+            ins.Add(Instruction.Create(OpCodes.Rem_Un));
+            ins.Add(Instruction.Create(OpCodes.Ldelem_U1));
+            ins.Add(Instruction.Create(OpCodes.Stloc, k0Local));
+
+            // k1 = key[(uint)(i * 7 + offset * 13 + 5) % (uint)key.Length]
+            ins.Add(Instruction.Create(OpCodes.Ldarg_0));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_2));
+            ins.Add(Instruction.CreateLdcI4(7));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_1));
+            ins.Add(Instruction.CreateLdcI4(13));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.CreateLdcI4(5));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_0));
+            ins.Add(Instruction.Create(OpCodes.Ldlen));
+            ins.Add(Instruction.Create(OpCodes.Conv_I4));
+            ins.Add(Instruction.Create(OpCodes.Rem_Un));
+            ins.Add(Instruction.Create(OpCodes.Ldelem_U1));
+            ins.Add(Instruction.Create(OpCodes.Stloc, k1Local));
+
+            // s = (streamSeed ^ (offset * 0x9E3779B9) ^ (i * 0x85EBCA6B)) + (k0 ^ (k1 << 8))
+            ins.Add(Instruction.CreateLdcI4(_streamSeed));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_1));
+            ins.Add(Instruction.CreateLdcI4(unchecked((int)0x9E3779B9u)));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_2));
+            ins.Add(Instruction.CreateLdcI4(unchecked((int)0x85EBCA6Bu)));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, k0Local));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, k1Local));
+            ins.Add(Instruction.CreateLdcI4(8));
+            ins.Add(Instruction.Create(OpCodes.Shl));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Stloc, sLocal));
+
+            EmitXorShiftRight(ins, sLocal, 15);
+            EmitMulConst(ins, sLocal, unchecked((int)0x85EBCA6Bu));
+            EmitXorShiftRight(ins, sLocal, 13);
+            EmitMulConst(ins, sLocal, unchecked((int)0xC2B2AE35u));
+            EmitXorShiftRight(ins, sLocal, 16);
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+            ins.Add(Instruction.CreateLdcI4(8));
+            ins.Add(Instruction.Create(OpCodes.Shr_Un));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Conv_U1));
+            ins.Add(Instruction.Create(OpCodes.Ret));
+
+            body.UpdateInstructionOffsets();
+            return method;
+        }
+
+        private MethodDef CreateDecodeAsciiMethod()
+        {
+            var method = new MethodDefUser(
+                "DecodeAscii",
+                MethodSig.CreateStatic(
+                    _module.CorLibTypes.String,
+                    _module.CorLibTypes.Int32,
+                    _module.CorLibTypes.Int32,
+                    _module.CorLibTypes.Int32),
+                MethodImplAttributes.IL | MethodImplAttributes.Managed | MethodImplAttributes.NoInlining,
+                MethodAttributes.Assembly | MethodAttributes.Static);
+            var body = new CilBody { InitLocals = true };
+            method.Body = body;
+
+            var offsetLocal = new Local(_module.CorLibTypes.Int32);
+            var lenLocal = new Local(_module.CorLibTypes.Int32);
+            var keyLocal = new Local(new SZArraySig(_module.CorLibTypes.Byte));
+            var blobLocal = new Local(new PtrSig(_module.CorLibTypes.Byte));
+            var totalBytesLocal = new Local(_module.CorLibTypes.Int32);
+            var bufLocal = new Local(new PtrSig(_module.CorLibTypes.Byte));
+            var iLocal = new Local(_module.CorLibTypes.Int32);
+            var resultLocal = new Local(_module.CorLibTypes.String);
+            var charsLocal = new Local(new SZArraySig(_module.CorLibTypes.Char));
+            foreach (var l in new[] { offsetLocal, lenLocal, keyLocal, blobLocal, totalBytesLocal, bufLocal, iLocal, resultLocal, charsLocal })
+                body.Variables.Add(l);
+
+            var ins = body.Instructions;
+            var sbytePtrCtor = new MemberRefUser(
+                _module,
+                ".ctor",
+                MethodSig.CreateInstance(_module.CorLibTypes.Void, new PtrSig(_module.CorLibTypes.SByte)),
+                _module.CorLibTypes.String.TypeDefOrRef);
+            var charArrCtor = new MemberRefUser(
+                _module,
+                ".ctor",
+                MethodSig.CreateInstance(_module.CorLibTypes.Void, new SZArraySig(_module.CorLibTypes.Char)),
+                _module.CorLibTypes.String.TypeDefOrRef);
+
+            var lenPositive = Instruction.Create(OpCodes.Ldsfld, KeyField);
+            var largeFallback = Instruction.Create(OpCodes.Ldloc, lenLocal);
+            EmitDecodePrefix(ins, offsetLocal, lenLocal, keyLocal, blobLocal, lenPositive, largeFallback, charArrCtor);
+
+            // Stack path (len <= 4096): totalBytes = len + 1; buf = localloc(totalBytes);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Stloc, totalBytesLocal));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, totalBytesLocal));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Localloc));
+            ins.Add(Instruction.Create(OpCodes.Stloc, bufLocal));
+
+            // Decode len + 1 bytes (text + NUL terminator) from _rva onto stack buffer.
+            var decodeLoopHead = Instruction.Create(OpCodes.Ldloc, bufLocal);
+            var decodeLoopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Br, decodeLoopCheck));
+
+            ins.Add(decodeLoopHead);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            EmitReadDecryptedByte(ins, blobLocal, offsetLocal, keyLocal, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Conv_U1));
+            ins.Add(Instruction.Create(OpCodes.Stind_I1));
+
+            EmitIncrement(ins, iLocal);
+            ins.Add(decodeLoopCheck);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, totalBytesLocal));
+            ins.Add(Instruction.Create(OpCodes.Blt, decodeLoopHead));
+
+            // Guard NUL termination if key was tampered/corrupted (e.g. stealth bridge corruption).
+            ins.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stind_I1));
+
+            // Materialize via new string((sbyte*)buf)
+            ins.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
+            ins.Add(Instruction.Create(OpCodes.Newobj, sbytePtrCtor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+
+            EmitZeroStackBuffer(ins, bufLocal, totalBytesLocal, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
+            ins.Add(Instruction.Create(OpCodes.Ret));
+
+            // Heap fallback (> 4096 chars): decode into char[len], materialize, clear char[]
+            ins.Add(largeFallback);
+            ins.Add(Instruction.Create(OpCodes.Newarr, _module.CorLibTypes.Char.TypeDefOrRef));
+            ins.Add(Instruction.Create(OpCodes.Stloc, charsLocal));
+
+            var largeDecodeHead = Instruction.Create(OpCodes.Ldloc, charsLocal);
+            var largeDecodeCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Br, largeDecodeCheck));
+
+            ins.Add(largeDecodeHead);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+            EmitReadDecryptedByte(ins, blobLocal, offsetLocal, keyLocal, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Conv_U1));
+            ins.Add(Instruction.Create(OpCodes.Stelem_I2));
+
+            EmitIncrement(ins, iLocal);
+            ins.Add(largeDecodeCheck);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+            ins.Add(Instruction.Create(OpCodes.Blt, largeDecodeHead));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charsLocal));
+            ins.Add(Instruction.Create(OpCodes.Newobj, charArrCtor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+
+            EmitZeroCharArray(ins, charsLocal, lenLocal, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
+            ins.Add(Instruction.Create(OpCodes.Ret));
+
+            body.UpdateInstructionOffsets();
+            return method;
+        }
+
+        private MethodDef CreateDecodeUtf16Method()
+        {
+            var method = new MethodDefUser(
+                "DecodeUtf16",
+                MethodSig.CreateStatic(
+                    _module.CorLibTypes.String,
+                    _module.CorLibTypes.Int32,
+                    _module.CorLibTypes.Int32,
+                    _module.CorLibTypes.Int32),
+                MethodImplAttributes.IL | MethodImplAttributes.Managed | MethodImplAttributes.NoInlining,
+                MethodAttributes.Assembly | MethodAttributes.Static);
+            var body = new CilBody { InitLocals = true };
+            method.Body = body;
+
+            var offsetLocal = new Local(_module.CorLibTypes.Int32);
+            var charLenLocal = new Local(_module.CorLibTypes.Int32);
+            var keyLocal = new Local(new SZArraySig(_module.CorLibTypes.Byte));
+            var blobLocal = new Local(new PtrSig(_module.CorLibTypes.Byte));
+            var byteLenLocal = new Local(_module.CorLibTypes.Int32);
+            var bufLocal = new Local(new PtrSig(_module.CorLibTypes.Byte));
+            var iLocal = new Local(_module.CorLibTypes.Int32);
+            var byteOffLocal = new Local(_module.CorLibTypes.Int32);
+            var loLocal = new Local(_module.CorLibTypes.Int32);
+            var hiLocal = new Local(_module.CorLibTypes.Int32);
+            var resultLocal = new Local(_module.CorLibTypes.String);
+            var charsLocal = new Local(new SZArraySig(_module.CorLibTypes.Char));
+            foreach (var l in new[]
+                     {
+                         offsetLocal, charLenLocal, keyLocal, blobLocal, byteLenLocal,
+                         bufLocal, iLocal, byteOffLocal, loLocal, hiLocal, resultLocal, charsLocal
+                     })
+            {
+                body.Variables.Add(l);
+            }
+
+            var ins = body.Instructions;
+            var charPtrLenCtor = new MemberRefUser(
+                _module,
+                ".ctor",
+                MethodSig.CreateInstance(
+                    _module.CorLibTypes.Void,
+                    new PtrSig(_module.CorLibTypes.Char),
+                    _module.CorLibTypes.Int32,
+                    _module.CorLibTypes.Int32),
+                _module.CorLibTypes.String.TypeDefOrRef);
+            var charArrCtor = new MemberRefUser(
+                _module,
+                ".ctor",
+                MethodSig.CreateInstance(_module.CorLibTypes.Void, new SZArraySig(_module.CorLibTypes.Char)),
+                _module.CorLibTypes.String.TypeDefOrRef);
+
+            var lenPositive = Instruction.Create(OpCodes.Ldsfld, KeyField);
+            var largeFallback = Instruction.Create(OpCodes.Ldloc, charLenLocal);
+            EmitDecodePrefix(ins, offsetLocal, charLenLocal, keyLocal, blobLocal, lenPositive, largeFallback, charArrCtor);
+
+            // Stack path (charLen <= 4096): byteLen = charLen * 2; buf = localloc(byteLen);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charLenLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Stloc, byteLenLocal));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, byteLenLocal));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Localloc));
+            ins.Add(Instruction.Create(OpCodes.Stloc, bufLocal));
+
+            var decodeLoopHead = Instruction.Create(OpCodes.Ldloc, iLocal);
+            var decodeLoopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Br, decodeLoopCheck));
+
+            ins.Add(decodeLoopHead);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Stloc, byteOffLocal));
+            EmitDecodeUtf16CharParts(ins, blobLocal, offsetLocal, keyLocal, byteOffLocal, loLocal, hiLocal);
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, byteOffLocal));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, loLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, hiLocal));
+            ins.Add(Instruction.CreateLdcI4(8));
+            ins.Add(Instruction.Create(OpCodes.Shl));
+            ins.Add(Instruction.Create(OpCodes.Or));
+            ins.Add(Instruction.Create(OpCodes.Conv_U2));
+            ins.Add(Instruction.Create(OpCodes.Stind_I2));
+
+            EmitIncrement(ins, iLocal);
+            ins.Add(decodeLoopCheck);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charLenLocal));
+            ins.Add(Instruction.Create(OpCodes.Blt, decodeLoopHead));
+
+            // Materialize via new string((char*)buf, 0, charLen)
+            ins.Add(Instruction.Create(OpCodes.Ldloc, bufLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charLenLocal));
+            ins.Add(Instruction.Create(OpCodes.Newobj, charPtrLenCtor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+
+            EmitZeroStackBuffer(ins, bufLocal, byteLenLocal, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
+            ins.Add(Instruction.Create(OpCodes.Ret));
+
+            // Heap fallback (> 4096 chars): decode into char[charLen], materialize, clear char[]
+            ins.Add(largeFallback);
+            ins.Add(Instruction.Create(OpCodes.Newarr, _module.CorLibTypes.Char.TypeDefOrRef));
+            ins.Add(Instruction.Create(OpCodes.Stloc, charsLocal));
+
+            var largeDecodeHead = Instruction.Create(OpCodes.Ldloc, iLocal);
+            var largeDecodeCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Br, largeDecodeCheck));
+
+            ins.Add(largeDecodeHead);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Stloc, byteOffLocal));
+            EmitDecodeUtf16CharParts(ins, blobLocal, offsetLocal, keyLocal, byteOffLocal, loLocal, hiLocal);
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charsLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, loLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, hiLocal));
+            ins.Add(Instruction.CreateLdcI4(8));
+            ins.Add(Instruction.Create(OpCodes.Shl));
+            ins.Add(Instruction.Create(OpCodes.Or));
+            ins.Add(Instruction.Create(OpCodes.Conv_U2));
+            ins.Add(Instruction.Create(OpCodes.Stelem_I2));
+
+            EmitIncrement(ins, iLocal);
+            ins.Add(largeDecodeCheck);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charLenLocal));
+            ins.Add(Instruction.Create(OpCodes.Blt, largeDecodeHead));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charsLocal));
+            ins.Add(Instruction.Create(OpCodes.Newobj, charArrCtor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, resultLocal));
+
+            EmitZeroCharArray(ins, charsLocal, charLenLocal, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, resultLocal));
+            ins.Add(Instruction.Create(OpCodes.Ret));
+
+            body.UpdateInstructionOffsets();
+            return method;
+        }
+
+        private void EmitDecodePrefix(
+            IList<Instruction> ins,
+            Local offsetLocal,
+            Local lenLocal,
+            Local keyLocal,
+            Local blobLocal,
+            Instruction lenPositiveAnchor,
+            Instruction largeFallbackAnchor,
+            MemberRefUser charArrCtor)
+        {
+            // offset = encodedOffset ^ _ox ^ siteSalt
+            ins.Add(Instruction.Create(OpCodes.Ldarg_0));
+            ins.Add(Instruction.Create(OpCodes.Ldsfld, _offsetXorField));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_2));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, offsetLocal));
+
+            // len = encodedLen ^ _lx ^ siteSalt
+            ins.Add(Instruction.Create(OpCodes.Ldarg_1));
+            ins.Add(Instruction.Create(OpCodes.Ldsfld, _lenXorField));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Ldarg_2));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, lenLocal));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Bgt, lenPositiveAnchor));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Newarr, _module.CorLibTypes.Char.TypeDefOrRef));
+            ins.Add(Instruction.Create(OpCodes.Newobj, charArrCtor));
+            ins.Add(Instruction.Create(OpCodes.Ret));
+
+            // key = _k; blob = (byte*)&_rva;
+            ins.Add(lenPositiveAnchor);
+            ins.Add(Instruction.Create(OpCodes.Stloc, keyLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldsflda, _rvaField));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Stloc, blobLocal));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, lenLocal));
+            ins.Add(Instruction.CreateLdcI4(StackAllocCharLimit));
+            ins.Add(Instruction.Create(OpCodes.Bgt, largeFallbackAnchor));
+        }
+
+        private void EmitReadDecryptedByte(
+            IList<Instruction> ins,
+            Local blobLocal,
+            Local offsetLocal,
+            Local keyLocal,
+            Local relativeByteIndexLocal)
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, blobLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, relativeByteIndexLocal));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldind_U1));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, keyLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, relativeByteIndexLocal));
+            ins.Add(Instruction.Create(OpCodes.Call, _ksMethod));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+        }
+
+        private void EmitDecodeUtf16CharParts(
+            IList<Instruction> ins,
+            Local blobLocal,
+            Local offsetLocal,
+            Local keyLocal,
+            Local byteOffLocal,
+            Local loLocal,
+            Local hiLocal)
+        {
+            EmitReadDecryptedByte(ins, blobLocal, offsetLocal, keyLocal, byteOffLocal);
+            ins.Add(Instruction.Create(OpCodes.Stloc, loLocal));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, blobLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, byteOffLocal));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldind_U1));
+
+            ins.Add(Instruction.Create(OpCodes.Ldloc, keyLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, byteOffLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Call, _ksMethod));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, hiLocal));
+        }
+
+        private static void EmitZeroStackBuffer(IList<Instruction> ins, Local bufLocal, Local byteCountLocal, Local iLocal)
+        {
+            var head = Instruction.Create(OpCodes.Ldloc, bufLocal);
+            var check = Instruction.Create(OpCodes.Ldloc, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Br, check));
+
+            ins.Add(head);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Volatile));
+            ins.Add(Instruction.Create(OpCodes.Stind_I1));
+
+            EmitIncrement(ins, iLocal);
+            ins.Add(check);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, byteCountLocal));
+            ins.Add(Instruction.Create(OpCodes.Blt, head));
+        }
+
+        private static void EmitZeroCharArray(IList<Instruction> ins, Local charsLocal, Local charCountLocal, Local iLocal)
+        {
+            var head = Instruction.Create(OpCodes.Ldloc, charsLocal);
+            var check = Instruction.Create(OpCodes.Ldloc, iLocal);
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Br, check));
+
+            ins.Add(head);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stelem_I2));
+
+            EmitIncrement(ins, iLocal);
+            ins.Add(check);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, charCountLocal));
+            ins.Add(Instruction.Create(OpCodes.Blt, head));
+        }
+
+        private static void EmitIncrement(IList<Instruction> ins, Local iLocal)
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            ins.Add(Instruction.Create(OpCodes.Add));
+            ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        }
+
+        private static void EmitXorShiftRight(IList<Instruction> ins, Local sLocal, int shift)
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+            ins.Add(Instruction.CreateLdcI4(shift));
+            ins.Add(Instruction.Create(OpCodes.Shr_Un));
+            ins.Add(Instruction.Create(OpCodes.Xor));
+            ins.Add(Instruction.Create(OpCodes.Stloc, sLocal));
+        }
+
+        private static void EmitMulConst(IList<Instruction> ins, Local sLocal, int factor)
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
+            ins.Add(Instruction.CreateLdcI4(factor));
+            ins.Add(Instruction.Create(OpCodes.Mul));
+            ins.Add(Instruction.Create(OpCodes.Stloc, sLocal));
+        }
+    }
+
     private static (int XorKey, int Offset)[] GenerateVariantParams(int count)
     {
         var result = new (int XorKey, int Offset)[count];
@@ -652,6 +1550,7 @@ public class StringEncryptionObfuscator : IObfuscator
         private readonly int _cctorPrefixCount;
         private readonly int _cctorPrefixLocalCount;
         private readonly InlineStringPool? _inlinePool;
+        private readonly UnmanagedStringPool? _unmanagedPool;
         private readonly HashSet<MethodDef> _skippedMethods;
 
         internal PendingFallback(
@@ -698,9 +1597,39 @@ public class StringEncryptionObfuscator : IObfuscator
             _skippedMethods = skippedMethods;
         }
 
+        internal PendingFallback(
+            ModuleDef module,
+            PipelineContext context,
+            StringEncryptionSettings settings,
+            UnmanagedStringPool unmanagedPool,
+            HashSet<MethodDef> skippedMethods)
+        {
+            _module = module;
+            _context = context;
+            _settings = settings;
+            _unmanagedPool = unmanagedPool;
+            _skippedMethods = skippedMethods;
+        }
+
         public int EncryptDroppedMethods(IEnumerable<MethodDef> droppedMethods, CancellationToken cancellationToken)
         {
             var added = 0;
+            if (_unmanagedPool is not null)
+            {
+                foreach (var method in droppedMethods)
+                {
+                    if (!_skippedMethods.Remove(method) || !method.HasBody)
+                        continue;
+
+                    added += EncryptMethodStringsUnmanaged(method, _settings, _unmanagedPool, cancellationToken);
+                }
+
+                if (added > 0 && _unmanagedPool.HasEntries)
+                    _unmanagedPool.FinalizeBlobAndRegister(_context);
+
+                return added;
+            }
+
             if (_inlinePool is not null)
             {
                 foreach (var method in droppedMethods)
@@ -745,6 +1674,33 @@ public class StringEncryptionObfuscator : IObfuscator
 
             return added;
         }
+    }
+
+    private static TypeDef CreateResourceOnlyDecryptorType(
+        ModuleDef module,
+        EncryptionAlgorithm algorithm,
+        out FieldDef keyField)
+    {
+        var typeDef = new TypeDefUser(
+            "Obfy.Runtime",
+            "<StringDecryptor>",
+            module.CorLibTypes.Object.TypeDefOrRef)
+        {
+            Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract
+        };
+
+        keyField = new FieldDefUser(
+            "_k",
+            new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
+            FieldAttributes.Private | FieldAttributes.Static);
+        typeDef.Fields.Add(keyField);
+
+        var bytesDecrypt = algorithm == EncryptionAlgorithm.Aes256
+            ? DecryptorIl.CreateAesDecryptBytes(module, "AesDecrypt", MethodAttributes.Private | MethodAttributes.Static)
+            : DecryptorIl.CreateSaltedXorDecryptBytes(module, "XorDecrypt", MethodAttributes.Private | MethodAttributes.Static);
+        typeDef.Methods.Add(bytesDecrypt);
+        typeDef.Methods.Add(DecryptorIl.CreateUtf16ToString(module));
+        return typeDef;
     }
 
     private static TypeDef CreateDecryptorType(

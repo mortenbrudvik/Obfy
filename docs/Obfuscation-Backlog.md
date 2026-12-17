@@ -74,11 +74,11 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-035](#obf-035--noinlining-method-outlining--encoded-call-trampolines) | Wave 3 | P1 | New Technique | IL / AOT | Done | `[NoInlining]` method outlining & encoded call trampolines |
 | [OBF-036](#obf-036--overload-induction-renaming) | Wave 3 | P1 | New Technique | IL | Done | Overload induction renaming |
 | [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Wave 3 | P1 | New Technique | AOT / Blazor / Unity | Done | Native Webcil (`.wasm`) container support + Unity/Blazor exclusions & `link.xml` generation |
-| [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | In Progress | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
+| [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | Done | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
 | [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Wave 3 | P2 | New Technique | Metadata | Open | Full XAML / BAML resource rewriting (WPF / WinUI / MAUI) |
 | [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | Wave 3 | P2 | New Technique | Native / JIT | Open | On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` |
 | [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Open | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
-| [OBF-042](#obf-042--unmanagedstring-sbyte-rva--opt-in-pecli-metadata-stream-hardening) | Wave 3 | P2 | New Technique | Metadata | Open | `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening |
+| [OBF-042](#obf-042--unmanagedstring-sbyte-rva--opt-in-pecli-metadata-stream-hardening) | Wave 3 | P2 | New Technique | Metadata | Done | `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening |
 | [OBF-043](#obf-043--steganographic--tamper-resistant-watermarking) | Wave 3 | P2 | New Technique | Metadata | Done | Steganographic / tamper-resistant watermarking |
 | [OBF-044](#obf-044--paramdef-name-stripping--reachability-based-dead-code-metadata-pruning) | Wave 3 | P2 | New Technique | IL / Metadata | Done | `ParamDef` name stripping & reachability-based dead-code metadata pruning |
 | [OBF-045](#obf-045--source-parity--hardening-suite) | Wave 3 | P1 | New Technique | Source | Done | Source parity & hardening suite (constants, metadata, anti-debug, CFG, `.csproj`/MSBuild) |
@@ -1116,7 +1116,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 | [OBF-035](#obf-035--noinlining-method-outlining--encoded-call-trampolines) | Method Outlining & Trampolines | ✅ | ✅ | ✅ | ✅ | ⚠️ Future |
 | [OBF-036](#obf-036--overload-induction-renaming) | Overload Induction Renaming | ✅ | ✅ | ✅ | ✅ | ❌ (IL-only) |
 | [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Webcil + Unity/Blazor `link.xml` | ➖ | ➖ | ✅ (`link.xml`) | ✅ (Webcil) | ❌ |
-| [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Approach-B VM + Expanded ISA | ✅ | ⚠️ (with OBF-033) | ⚠️ (with OBF-033) | ⚠️ (with OBF-033) | ❌ |
+| [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Approach-B VM + Expanded ISA | ✅ | ✅ (with OBF-033) | ✅ (with OBF-033) | ✅ (with OBF-033) | ❌ |
 | [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Full XAML / BAML Rewriting | ✅ (WPF/MAUI/WinUI) | ⚠️ | ❌ | ❌ | ❌ |
 | [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | On-Demand JIT Hook (`compileMethod`) | ✅ (Windows x64) | ❌ | ❌ | ❌ | ❌ |
 | [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Pre-JIT Offload + Multi-RID Host | ✅ | ❌ | ❌ | ❌ | ❌ |
@@ -1261,8 +1261,9 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-038 — Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs)
 
-- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** VM (`Obfy.VmRuntime`, `VmEncoder`, `VmImporter`) · **Status:** In Progress
+- **Wave:** Wave 3 · **Priority:** P1 · **Category:** New Technique · **Area:** VM (`Obfy.VmRuntime`, `VmEncoder`, `VmImporter`) · **Status:** Done
 - **Progress (Wave 5B):** Completed managed EH (`catch`/`finally`/`fault`/`using`/`rethrow`, nested `finally`/abort unwinding, and `CallVm` cross-frame unwind), `OpCodes.Switch`, encrypted VM pools, and 8 superoperators across both `Default` and reflection-free AOT/Unity/Blazor profiles; remaining: polymorphic Approach-B per-build handler mutation and generics/`byref`/custom structs.
+- **Progress (Wave 8):** Completed polymorphic Approach-B dispatch mutation (`VmSeed.CreateHandlerPermutation` seeded bijection + 32 `Fault("invalid opcode")` decoy trap blocks in `VmImporter.MutateInterpreterDispatch`), closed generic calls/types/fields (`VmStaticDispatchRules` type/method parameter substitution + `VmEncoder.IsVirtualInstance` `TypeSpec` handling), and full `byref`/`out` + custom `struct` value-copy semantics (`Ldloca`, `Ldarga`, `Ldind.*`, `Stind.*`, `Initobj`, `Ldobj`, `Stobj`, `CallvirtConstrained`, `WriteByRefStub`, `EmitInvokeHelper`/`EmitNewobjHelper`/`EmitWriteFieldHelper` `finally` write-backs, `VmCell.SlotKind` unsigned preservation, and `RuntimeHelpers.GetObjectValue` struct cloning) across `Default` and reflection-free `NativeAot`/`UnityIl2Cpp`/`BlazorWasm` profiles.
 - **Threat Addressed:** As noted in [Roadmap.md](Roadmap.md) (`PF-08 remaining`), `Obfy.VmRuntime` currently compiles one fixed `Obfy.VmRuntime.dll` (`Vm.cs`) shipped as an embedded resource — every Obfy-protected app shares the exact same interpreter C# structure, 77-opcode ISA (`VmOp`), `switch` loop, and `VmValue`/`Frame` layout. Additionally, any method using `try/catch/finally`, `switch`, generics, `byref` (`ref`/`out`), or custom structs/`Nullable<T>` is skipped!
 - **Architecture Fit:** Evolve `Obfy.VmRuntime` into a **per-build polymorphic VM generator ("Approach B")** emitted dynamically (using Roslyn/IL generation, or IL-templated handler recombination + dead/shuffled handlers) paired with ISA expansions in `VmIsa`/`VmEncoder`:
 - **Profile Compatibility:**
@@ -1345,7 +1346,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-042 — `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening
 
-- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Metadata · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Metadata · **Status:** Done
+- **Progress (Wave 8):** Implemented opt-in `StringEncryptionSettings.UnmanagedStrings` (`HasFieldRVA` `<UnmanagedBlob>` + keystream-encrypted ASCII/UTF-16 decoding via `[NoInlining]` `localloc` + `string(sbyte*)` / `string(char*, int, int)` with heap fallback > 4096 chars, `PendingFallback` support, and `<AntiTamper>.UnmaskKey()` integrity binding) and opt-in `ProtectionSettings.AntiMetadataAnalysis` (`AssemblyProcessor` decoy custom CLI metadata heap + `AntiMetadataPePostProcessor` scrubbing DOS stub, COFF/Linker fingerprints, section names excluding `.rsrc`, and BSJB version padding with Webcil/`RuntimeProfileGating` guards).
 - **Threat Addressed:** Standard managed `string` values in `#US` and `byte[]` RVA arrays still live in recognizable CLR metadata/heaps, and clean standard PE section/CLI header layouts allow tools like dnlib, `MetadataReader`, and de4dot to open any Obfy output effortlessly.
 - **Architecture Fit:**
   1. **`UnmanagedString` (`sbyte*` RVA / `new string(sbyte*)`) option:** Store encrypted UTF-8/UTF-16 strings inside unmanaged PE RVA fields (without `#US` entries) and materialize via `new string((sbyte*)ptr)` or `Marshal.PtrToStringUTF8` inside a `ModuleInitializer`/decryptor, optionally mutating/encrypting the RVA data in-place with `VirtualProtect` before wiping after load.
@@ -1471,11 +1473,11 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [x] **OBF-035** Implement `[NoInlining]` method outlining & encoded call trampolines (all 4 profiles)
 - [x] **OBF-036** Implement overload induction renaming (signature-scoped name reuse across single-module and closed-set pipelines)
 - [x] **OBF-037** Add native Webcil (`.wasm`) container support + automatic Unity/Blazor rename exclusions and `link.xml` generation
-- [ ] **OBF-038** _(In Progress)_ Expanded ISA (`catch`/`finally`/`fault`/`using`/`rethrow` EH, `OpCodes.Switch`, encrypted VM pools, and 8 superoperators across `Default` and reflection-free AOT/Unity/Blazor profiles) _(remaining: polymorphic Approach-B per-build handler mutation and generics/`byref`/custom structs)_
+- [x] **OBF-038** Expanded ISA & Polymorphic Approach-B VM (seeded switch handler permutation + 32 decoy traps, `catch`/`finally`/`fault`/`using`/`rethrow` EH, `OpCodes.Switch`, encrypted VM pools, 8 superoperators, closed generics, and `byref`/`out`/custom struct semantics across `Default` and reflection-free AOT/Unity/Blazor profiles)
 - [ ] **OBF-039** Implement full XAML / BAML resource rewriting (WPF / WinUI / MAUI opt-in)
 - [ ] **OBF-040** Implement on-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` (Windows x64)
 - [ ] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`
-- [ ] **OBF-042** Add opt-in `UnmanagedString` (`sbyte*` RVA) & PE/CLI metadata stream hardening (`Default` profile)
+- [x] **OBF-042** Implemented opt-in `UnmanagedStrings` (`HasFieldRVA` + `[NoInlining]` `localloc` `sbyte*`/`char*` decoding) and opt-in `AntiMetadataAnalysis` (decoy CLI metadata heap + PE/BSJB hardening on `Default` profile)
 - [x] **OBF-043** Implement steganographic / tamper-resistant watermarking with keyed HMAC & redundant extraction
 - [ ] **OBF-044** Implement `ParamDef` name stripping & opt-in reachability-based dead-code metadata pruning
 - [x] **OBF-045** Build Source Parity & Hardening Suite (`SourceConstantEncryptor`, `SourceMetadataRemoval`, `SourceAntiDebug`, variable-hoisted shuffled `SourceControlFlow`, masked `SourceStringEncryptor`, and `.csproj`-aware `SourceProjectContext`)

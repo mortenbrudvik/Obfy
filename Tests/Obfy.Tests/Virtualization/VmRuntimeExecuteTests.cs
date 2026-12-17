@@ -308,7 +308,7 @@ public class VmRuntimeExecuteTests
     }
 
     [Fact]
-    public void Run_EnumReturn_IsNotVirtualized()
+    public void Run_EnumReturn_RoundTripsCorrectly()
     {
         const string src = """
             public enum Color { Red = 1 }
@@ -318,24 +318,8 @@ public class VmRuntimeExecuteTests
                 public static Small GetSmall() => Small.Red;
             }
             """;
-        var dir = Path.Combine(Path.GetTempPath(), "obfy-vm-src-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        try
-        {
-            var input = CompileToAssembly(src, dir, "VmExecLib", OptimizationLevel.Debug);
-            using var module = ModuleDefMD.Load(File.ReadAllBytes(input));
-            foreach (var name in new[] { "Get", "GetSmall" })
-            {
-                var method = FindMethod(module, "Lib", name);
-                VmEncoder.TryEncode(method, new Dictionary<MethodDef, int>(), new VmMemberTables(), out _, out var skipReason)
-                    .ShouldBeFalse();
-                skipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
-            }
-        }
-        finally
-        {
-            try { Directory.Delete(dir, true); } catch { /* ignore */ }
-        }
+        AssertEnum(EncodeImportInvoke(src, "Lib", "Get"), "Color", "Red", 1);
+        AssertEnum(EncodeImportInvoke(src, "Lib", "GetSmall"), "Small", "Red", 2);
     }
 
     [Fact]

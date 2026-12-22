@@ -75,7 +75,7 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-036](#obf-036--overload-induction-renaming) | Wave 3 | P1 | New Technique | IL | Done | Overload induction renaming |
 | [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Wave 3 | P1 | New Technique | AOT / Blazor / Unity | Done | Native Webcil (`.wasm`) container support + Unity/Blazor exclusions & `link.xml` generation |
 | [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | Done | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
-| [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Wave 3 | P2 | New Technique | Metadata | Open | Full XAML / BAML resource rewriting (WPF / WinUI / MAUI) |
+| [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Wave 3 | P2 | New Technique | Metadata | Done | Full XAML / BAML resource rewriting (WPF / WinUI / MAUI) |
 | [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | Wave 3 | P2 | New Technique | Native / JIT | Open | On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` |
 | [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Open | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
 | [OBF-042](#obf-042--unmanagedstring-sbyte-rva--opt-in-pecli-metadata-stream-hardening) | Wave 3 | P2 | New Technique | Metadata | Done | `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening |
@@ -1294,7 +1294,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-039 — Full XAML / BAML resource rewriting (WPF / WinUI / MAUI)
 
-- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Metadata (`SymbolRenaming` / XAML) · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Metadata (`SymbolRenaming` / XAML) · **Status:** Done
+- **Progress (Wave 10):** Implemented opt-in `SymbolRenamingSettings.RewriteXaml` across config/schema/UI/CLI/profile gating (`BamlDocument` binary reader/writer with 7-bit varint framing, deferred dictionary offset patching including `StaticResourceStart`/`End` & `OptimizedStaticResource` key-table records, and header-placed `CloneOrUpdateStringInfo`), `XamlResourceRewriter` (BAML + safe embedded `.xaml` + `[XmlnsDefinition]` multi-namespace rewriting, `DataTemplate`/`HierarchicalDataTemplate`/`ControlTemplate` `DataContext` reset, `RelativeSource`/`Source` frame tracking, static field `BamlAttributeInfoRecord` rewriting, negative known `AttributeId`/`StringId` handling, and bracket-aware binding path splitting), `XamlIlStringSync` (DP/routed-event/INPC/`[CallerMemberName]` dependent-property & method sync, attached DP/routed-event cohesive preservation, and fixed-point `ControlFlow`-resilient local tracking), `ResourceEncryption` `.xaml` skip, `ReferenceProxy` `Type.GetTypeFromHandle` guard, nested fallback & partial-exclusion namespace preservation, and real WPF `--smoke` + `Baml2006Reader` end-to-end verification.
 - **Threat Addressed:** Today `SymbolRenaming` relies on heuristics (`LooksLikeXamlBindable`, `XamlAssemblyInspector`) and simply **refuses to rename** every XAML-referenced type (`Window`, `UserControl`, `ViewModel`) and its public properties — exposing the entire UI/MVVM layer's names in plaintext!
 - **Architecture Fit:** Upgrade `XamlAssemblyInspector` into a full **BAML + XAML resource rewriter** running during `SymbolRenaming`: instead of preserving XAML-referenced types and bindings, rewrite type names, namespaces, `x:Class`, `{Binding PropertyName}`, event handlers, and `pack://` type references simultaneously inside compiled `*.g.resources` BAML streams and MAUI `.xaml` embedded resources!
 - **Profile Compatibility:**
@@ -1482,7 +1483,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [x] **OBF-036** Implement overload induction renaming (signature-scoped name reuse across single-module and closed-set pipelines)
 - [x] **OBF-037** Add native Webcil (`.wasm`) container support + automatic Unity/Blazor rename exclusions and `link.xml` generation
 - [x] **OBF-038** Expanded ISA & Polymorphic Approach-B VM (seeded switch handler permutation + 32 decoy traps, `catch`/`finally`/`fault`/`using`/`rethrow` EH, `OpCodes.Switch`, encrypted VM pools, 8 superoperators, closed generics, and `byref`/`out`/custom struct semantics across `Default` and reflection-free AOT/Unity/Blazor profiles)
-- [ ] **OBF-039** Implement full XAML / BAML resource rewriting (WPF / WinUI / MAUI opt-in)
+- [x] **OBF-039** Implement full XAML / BAML resource rewriting (WPF / WinUI / MAUI opt-in)
 - [ ] **OBF-040** Implement on-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` (Windows x64)
 - [ ] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`
 - [x] **OBF-042** Implemented opt-in `UnmanagedStrings` (`HasFieldRVA` + `[NoInlining]` `localloc` `sbyte*`/`char*` decoding) and opt-in `AntiMetadataAnalysis` (decoy CLI metadata heap + PE/BSJB hardening on `Default` profile)

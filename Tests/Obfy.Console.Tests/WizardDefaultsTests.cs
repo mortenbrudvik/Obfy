@@ -223,6 +223,14 @@ public class WizardDefaultsTests
         ])).ShouldBe(0);
         antiMetadataContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
         antiMetadataContext.Settings.Protection.AntiMetadataAnalysis.ShouldBeTrue();
+
+        var rewriteXamlContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(rewriteXamlContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.SymbolRenaming.RewriteXaml = true)
+        ])).ShouldBe(0);
+        rewriteXamlContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        rewriteXamlContext.Settings.SymbolRenaming.RewriteXaml.ShouldBeTrue();
     }
 
     [Fact]

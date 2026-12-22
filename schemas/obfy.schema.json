@@ -105,6 +105,11 @@
           "type": "boolean",
           "default": false,
           "description": "Cohesively rename internal virtual, override, and interface method families that have no external or unresolved base/interface links."
+        },
+        "rewriteXaml": {
+          "type": "boolean",
+          "default": false,
+          "description": "Rewrite compiled WPF BAML (*.g.resources) and embedded .xaml resources plus matching DependencyProperty, EventManager, and PropertyChanged IL string literals to follow renamed symbols."
         }
       }
     },

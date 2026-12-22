@@ -35,6 +35,24 @@ public interface INameGenerator
     string GenerateForSource(string originalName, NamingMode mode);
 
     /// <summary>
+    /// Generates an obfuscated identifier valid as an XML NCName, WPF <c>PropertyPath</c> segment,
+    /// <c>clr-namespace:</c> segment, and C# identifier (never emits Unicode format characters or
+    /// punctuation delimiters).
+    /// </summary>
+    /// <param name="originalName">The original name to obfuscate.</param>
+    /// <param name="mode">The naming mode to use.</param>
+    /// <returns>An obfuscated XAML-safe identifier.</returns>
+    string GenerateForXaml(string originalName, NamingMode mode);
+
+    /// <summary>
+    /// Generates a single XAML-safe obfuscated namespace segment (never emits Unicode format
+    /// characters or punctuation delimiters).
+    /// </summary>
+    /// <param name="mode">The naming mode to use.</param>
+    /// <returns>An obfuscated XAML-safe namespace segment.</returns>
+    string GenerateNamespaceForXaml(NamingMode mode);
+
+    /// <summary>
     /// Reserves an existing unrenamed name so subsequent generated names will not collide with it.
     /// </summary>
     void Reserve(string name);
@@ -88,6 +106,11 @@ public class NameGenerator : INameGenerator
         'l', 'I', '\u0131', '\u0399', '\u039F', '\u0430', '\u0435', '\u043E',
         '\u0440', '\u0441', '\u0445', '\u0456', 'O'
     };
+
+    // Pure ASCII confusable alphabet guaranteed valid in XML NCName, WPF PropertyPath,
+    // clr-namespace:, and C# identifiers (zero Unicode Cf chars and zero delimiter punctuation).
+    private static readonly char[] _xamlUnreadableStartChars = { 'I', 'l', 'O', 'o', '_' };
+    private static readonly char[] _xamlUnreadableBodyChars = { 'I', 'l', 'O', 'o', '0', '1', '_' };
     // Standard alphanumeric for random mode
     private static readonly char[] _alphanumericChars =
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".ToCharArray();
@@ -144,6 +167,22 @@ public class NameGenerator : INameGenerator
         return mode == NamingMode.Unreadable
             ? EnsureUnique(() => GenerateUnreadableCore(_sourceUnreadableChars))
             : Generate(originalName, mode);
+    }
+
+    /// <inheritdoc/>
+    public string GenerateForXaml(string originalName, NamingMode mode)
+    {
+        return mode == NamingMode.Unreadable
+            ? EnsureUnique(GenerateXamlUnreadable)
+            : Generate(originalName, mode);
+    }
+
+    /// <inheritdoc/>
+    public string GenerateNamespaceForXaml(NamingMode mode)
+    {
+        return mode == NamingMode.Unreadable
+            ? EnsureUnique(GenerateXamlUnreadable)
+            : Generate(mode);
     }
 
     /// <inheritdoc/>
@@ -226,6 +265,20 @@ public class NameGenerator : INameGenerator
         for (var i = 1; i < length; i++)
         {
             chars[i] = alphabet[Rng.Next(alphabet.Length)];
+        }
+
+        return new string(chars);
+    }
+
+    private static string GenerateXamlUnreadable()
+    {
+        var length = Rng.Next(6, 12);
+        var chars = new char[length];
+        chars[0] = _xamlUnreadableStartChars[Rng.Next(_xamlUnreadableStartChars.Length)];
+
+        for (var i = 1; i < length; i++)
+        {
+            chars[i] = _xamlUnreadableBodyChars[Rng.Next(_xamlUnreadableBodyChars.Length)];
         }
 
         return new string(chars);

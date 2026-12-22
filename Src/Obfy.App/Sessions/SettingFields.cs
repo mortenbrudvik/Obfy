@@ -182,6 +182,7 @@ internal static class SettingFields
         Bool("symbolRenaming", "overloadInduction", false, s => s.SymbolRenaming.OverloadInduction, (s, v) => s.SymbolRenaming.OverloadInduction = v),
         Bool("symbolRenaming", "renameEntryPoint", false, s => s.SymbolRenaming.RenameEntryPoint, (s, v) => s.SymbolRenaming.RenameEntryPoint = v),
         Bool("symbolRenaming", "renameInternalVirtuals", false, s => s.SymbolRenaming.RenameInternalVirtuals, (s, v) => s.SymbolRenaming.RenameInternalVirtuals = v),
+        Bool("symbolRenaming", "rewriteXaml", false, s => s.SymbolRenaming.RewriteXaml, (s, v) => s.SymbolRenaming.RewriteXaml = v),
 
         Bool("antiDebug", "enabled", false, s => s.Protection.AntiDebug, (s, v) => s.Protection.AntiDebug = v),
         Bool("antiDebug", "antiDebugStealth", false, s => s.Protection.AntiDebugStealth, (s, v) => s.Protection.AntiDebugStealth = v),

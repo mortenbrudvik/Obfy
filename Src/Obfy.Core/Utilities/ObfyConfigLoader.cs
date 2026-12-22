@@ -147,6 +147,7 @@ public static class ObfyConfigLoader
             || normalized.SymbolRenaming.OverloadInduction != preset.SymbolRenaming.OverloadInduction
             || normalized.SymbolRenaming.RenameEntryPoint != preset.SymbolRenaming.RenameEntryPoint
             || normalized.SymbolRenaming.RenameInternalVirtuals != preset.SymbolRenaming.RenameInternalVirtuals
+            || normalized.SymbolRenaming.RewriteXaml != preset.SymbolRenaming.RewriteXaml
             || normalized.Protection.AntiDebug != preset.Protection.AntiDebug
             || normalized.Protection.AntiDebugStealth != preset.Protection.AntiDebugStealth
             || normalized.Protection.AntiTamper.Enabled != preset.Protection.AntiTamper.Enabled

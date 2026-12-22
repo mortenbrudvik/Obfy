@@ -1620,5 +1620,25 @@ public class ProtectionSessionTests
         Volatile.Read(ref changedCount).ShouldBe(2);
     }
 
+    [Fact]
+    public void SymbolRenaming_RewriteXaml_UpdatesMarksCustomAndRoundTrips()
+    {
+        var session = new ProtectionSession();
+        session.ApplyLevel(ObfuscationLevel.Standard);
+        session.ToObfySettings().SymbolRenaming.RewriteXaml.ShouldBeFalse();
+
+        session.UpdateSetting("symbolRenaming.rewriteXaml", true);
+
+        session.Level.ShouldBe(ObfuscationLevel.Custom);
+        session.ToObfySettings().SymbolRenaming.RewriteXaml.ShouldBeTrue();
+
+        var restored = new ProtectionSession();
+        restored.FromObfySettings(session.ToObfySettings());
+        restored.ToObfySettings().SymbolRenaming.RewriteXaml.ShouldBeTrue();
+
+        restored.ApplyLevel(ObfuscationLevel.Aggressive);
+        restored.ToObfySettings().SymbolRenaming.RewriteXaml.ShouldBeFalse();
+    }
+
     #endregion
 }

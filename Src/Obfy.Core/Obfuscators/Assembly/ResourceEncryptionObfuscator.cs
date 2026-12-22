@@ -64,6 +64,9 @@ public class ResourceEncryptionObfuscator : IObfuscator
             // and passes any other resource stream through untouched.
             var encryptedResourceNames = new List<string>();
 
+            var skipXamlResources = context.Settings.SymbolRenaming.Enabled &&
+                                    context.Settings.SymbolRenaming.RewriteXaml;
+
             for (var i = 0; i < module.Resources.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -77,7 +80,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
 
                 var resourceName = embeddedResource.Name.String;
 
-                if (!ShouldEncrypt(resourceName, settings))
+                if (!ShouldEncrypt(resourceName, settings, skipXamlResources))
                 {
                     context.SkippedItems.Add(SkippedItem.ResourceExcluded(resourceName));
                     _logger.LogDebug("Skipping resource {Name} (excluded by pattern)", resourceName);
@@ -215,11 +218,15 @@ public class ResourceEncryptionObfuscator : IObfuscator
         sig.Params[0].FullName == "System.Reflection.Assembly" &&
         sig.Params[1].ElementType == ElementType.String;
 
-    private bool ShouldEncrypt(string resourceName, ResourceEncryptionSettings settings)
+    private bool ShouldEncrypt(string resourceName, ResourceEncryptionSettings settings, bool skipXamlResources)
     {
         // Packed dependency payloads must stay plaintext for Assembly.Load, even if the user
         // overwrites excludePatterns and drops the default "Obfy.Embedded.*" entry.
         if (resourceName.StartsWith(DependencyEmbeddingObfuscator.ResourcePrefix, StringComparison.Ordinal))
+            return false;
+
+        // Leave embedded .xaml plaintext when SymbolRenaming will analyze and rewrite it at P50.
+        if (skipXamlResources && resourceName.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
             return false;
 
         // Check exclude patterns first (they take precedence)

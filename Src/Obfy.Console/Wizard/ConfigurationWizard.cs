@@ -311,6 +311,7 @@ public class ConfigurationWizard
         || a.SymbolRenaming.OverloadInduction != b.SymbolRenaming.OverloadInduction
         || a.SymbolRenaming.RenameEntryPoint != b.SymbolRenaming.RenameEntryPoint
         || a.SymbolRenaming.RenameInternalVirtuals != b.SymbolRenaming.RenameInternalVirtuals
+        || a.SymbolRenaming.RewriteXaml != b.SymbolRenaming.RewriteXaml
         || a.Protection.AntiDebug != b.Protection.AntiDebug
         || a.Protection.AntiDebugStealth != b.Protection.AntiDebugStealth
         || a.Protection.AntiTamper.Enabled != b.Protection.AntiTamper.Enabled

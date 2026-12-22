@@ -89,6 +89,10 @@
         {
           "key": "renameInternalVirtuals", "type": "check", "label": "Rename internal virtuals",
           "help": "Cohesively renames internal virtual, override, and interface method families with no external or unresolved links to one shared name."
+        },
+        {
+          "key": "rewriteXaml", "type": "check", "label": "Rewrite XAML / BAML",
+          "help": "Rewrites compiled WPF BAML (*.g.resources) and embedded .xaml resources plus matching DependencyProperty, EventManager, and PropertyChanged IL string literals to follow renamed symbols."
         }
       ]
     },

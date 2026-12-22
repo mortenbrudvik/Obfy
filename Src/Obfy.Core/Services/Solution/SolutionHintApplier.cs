@@ -45,7 +45,7 @@ public static class SolutionHintApplier
         if (hints.AddAspNetMvcExcludes)
             AddUnique(settings.Exclusions.Attributes, PlatformExclusions.AspNetMvcAttributes);
 
-        if (settings.SymbolRenaming.PreserveXaml && hints.XamlTypes is { Count: > 0 })
+        if (settings.SymbolRenaming.PreserveXaml && !settings.SymbolRenaming.RewriteXaml && hints.XamlTypes is { Count: > 0 })
         {
             settings.Exclusions.Types ??= new List<string>();
             AddUnique(settings.Exclusions.Types, hints.XamlTypes);

@@ -121,5 +121,20 @@ public static class RuntimeProfileGating
             warnings.Add(
                 $"Native packing disabled for {label}: it emits a framework-dependent host that is not used on this runtime.");
         }
+
+        if (settings.SymbolRenaming.Enabled && settings.SymbolRenaming.RewriteXaml)
+        {
+            if (settings.RuntimeProfile is RuntimeProfile.UnityIl2Cpp or RuntimeProfile.BlazorWasm)
+            {
+                settings.SymbolRenaming.RewriteXaml = false;
+                warnings.Add(
+                    $"XAML/BAML rewriting disabled for {label}: XAML/BAML rewriting is not applicable on this runtime.");
+            }
+            else if (settings.RuntimeProfile == RuntimeProfile.NativeAot)
+            {
+                warnings.Add(
+                    $"XAML/BAML rewriting on {label}: WinUI .xbf binary resources are not rewritten by RewriteXaml; keep PreserveXaml or explicit exclusions for .xbf-referenced types.");
+            }
+        }
     }
 }

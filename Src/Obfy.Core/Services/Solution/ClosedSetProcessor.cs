@@ -148,7 +148,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
                     _logger.LogInformation("Incremental cache not used: a closed set is never cached");
                 }
 
-                if (settings.SymbolRenaming.PreserveXaml && item.Input.Hints.XamlTypes is { Count: > 0 })
+                if (settings.SymbolRenaming.PreserveXaml && !settings.SymbolRenaming.RewriteXaml && item.Input.Hints.XamlTypes is { Count: > 0 })
                 {
                     closedSetXamlTypes ??= new HashSet<string>(StringComparer.Ordinal);
                     closedSetXamlTypes.UnionWith(item.Input.Hints.XamlTypes);

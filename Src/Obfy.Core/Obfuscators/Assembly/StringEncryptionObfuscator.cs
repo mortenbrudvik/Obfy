@@ -48,17 +48,20 @@ public class StringEncryptionObfuscator : IObfuscator
                 ? VirtualizationObfuscator.SelectSet(context)
                 : null;
             var skippedForVm = skipVirtualized is { Count: > 0 } ? new HashSet<MethodDef>() : null;
+            var protectedXamlStrings = context.Settings.SymbolRenaming.Enabled && context.Settings.SymbolRenaming.RewriteXaml
+                ? XamlIlStringSync.CollectProtectedStringInstructions(module)
+                : null;
 
             if (settings.UnmanagedStrings && context.Settings.RuntimeProfile == RuntimeProfile.Default)
             {
                 return Task.FromResult(ObfuscateUnmanagedStrings(
-                    module, context, settings, stats, skipVirtualized, skippedForVm, cancellationToken));
+                    module, context, settings, stats, skipVirtualized, skippedForVm, protectedXamlStrings, cancellationToken));
             }
 
             if (settings.InlineStrings)
             {
                 return Task.FromResult(ObfuscateInlineStrings(
-                    module, context, settings, stats, skipVirtualized, skippedForVm, cancellationToken));
+                    module, context, settings, stats, skipVirtualized, skippedForVm, protectedXamlStrings, cancellationToken));
             }
 
             // Generate encryption key for this assembly
@@ -116,6 +119,7 @@ public class StringEncryptionObfuscator : IObfuscator
                             stringIndexMap,
                             decryptVariants,
                             cursor,
+                            protectedXamlStrings,
                             cancellationToken);
                     }
                 }
@@ -175,7 +179,8 @@ public class StringEncryptionObfuscator : IObfuscator
                     cursor,
                     cctorPrefixCount,
                     cctorPrefixLocalCount,
-                    skippedForVm);
+                    skippedForVm,
+                    protectedXamlStrings);
             }
 
             _logger.LogInformation("Encrypted {Count} strings", stats.StringsEncrypted);
@@ -196,6 +201,7 @@ public class StringEncryptionObfuscator : IObfuscator
         ObfuscationStatistics stats,
         IReadOnlySet<MethodDef>? skipVirtualized,
         HashSet<MethodDef>? skippedForVm,
+        HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings,
         CancellationToken cancellationToken)
     {
         var inlinePool = new InlineStringPool(module, context);
@@ -227,6 +233,7 @@ public class StringEncryptionObfuscator : IObfuscator
                         method,
                         settings,
                         inlinePool,
+                        protectedXamlStrings,
                         cancellationToken);
                 }
             }
@@ -274,7 +281,8 @@ public class StringEncryptionObfuscator : IObfuscator
                 context,
                 settings,
                 inlinePool,
-                skippedForVm);
+                skippedForVm,
+                protectedXamlStrings);
         }
 
         _logger.LogInformation("Encrypted {Count} strings (inline mode)", stats.StringsEncrypted);
@@ -288,6 +296,7 @@ public class StringEncryptionObfuscator : IObfuscator
         ObfuscationStatistics stats,
         IReadOnlySet<MethodDef>? skipVirtualized,
         HashSet<MethodDef>? skippedForVm,
+        HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings,
         CancellationToken cancellationToken)
     {
         var key = RandomNumberGenerator.GetBytes(32);
@@ -329,6 +338,7 @@ public class StringEncryptionObfuscator : IObfuscator
                         method,
                         settings,
                         unmanagedPool,
+                        protectedXamlStrings,
                         cancellationToken);
                 }
             }
@@ -381,7 +391,8 @@ public class StringEncryptionObfuscator : IObfuscator
                 context,
                 settings,
                 unmanagedPool,
-                skippedForVm);
+                skippedForVm,
+                protectedXamlStrings);
         }
 
         _logger.LogInformation("Encrypted {Count} strings (unmanaged RVA mode)", stats.StringsEncrypted);
@@ -420,6 +431,7 @@ public class StringEncryptionObfuscator : IObfuscator
         MethodDef method,
         StringEncryptionSettings settings,
         InlineStringPool inlinePool,
+        HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings,
         CancellationToken cancellationToken)
     {
         var body = method.Body;
@@ -431,6 +443,9 @@ public class StringEncryptionObfuscator : IObfuscator
             cancellationToken.ThrowIfCancellationRequested();
 
             if (instructions[i].OpCode != OpCodes.Ldstr)
+                continue;
+
+            if (protectedXamlStrings is not null && protectedXamlStrings.Contains((method, instructions[i])))
                 continue;
 
             var originalString = instructions[i].Operand as string;
@@ -656,6 +671,7 @@ public class StringEncryptionObfuscator : IObfuscator
         MethodDef method,
         StringEncryptionSettings settings,
         UnmanagedStringPool pool,
+        HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings,
         CancellationToken cancellationToken)
     {
         var body = method.Body;
@@ -667,6 +683,9 @@ public class StringEncryptionObfuscator : IObfuscator
             cancellationToken.ThrowIfCancellationRequested();
 
             if (instructions[i].OpCode != OpCodes.Ldstr)
+                continue;
+
+            if (protectedXamlStrings is not null && protectedXamlStrings.Contains((method, instructions[i])))
                 continue;
 
             var originalString = instructions[i].Operand as string;
@@ -1467,6 +1486,7 @@ public class StringEncryptionObfuscator : IObfuscator
         Dictionary<string, int> stringIndexMap,
         IReadOnlyList<DecryptVariant> decryptVariants,
         VariantCursor cursor,
+        HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings,
         CancellationToken cancellationToken)
     {
         var body = method.Body;
@@ -1478,6 +1498,9 @@ public class StringEncryptionObfuscator : IObfuscator
             cancellationToken.ThrowIfCancellationRequested();
 
             if (instructions[i].OpCode != OpCodes.Ldstr)
+                continue;
+
+            if (protectedXamlStrings is not null && protectedXamlStrings.Contains((method, instructions[i])))
                 continue;
 
             var originalString = instructions[i].Operand as string;
@@ -1552,6 +1575,7 @@ public class StringEncryptionObfuscator : IObfuscator
         private readonly InlineStringPool? _inlinePool;
         private readonly UnmanagedStringPool? _unmanagedPool;
         private readonly HashSet<MethodDef> _skippedMethods;
+        private readonly HashSet<(MethodDef Method, Instruction Instruction)>? _protectedXamlStrings;
 
         internal PendingFallback(
             ModuleDef module,
@@ -1566,7 +1590,8 @@ public class StringEncryptionObfuscator : IObfuscator
             VariantCursor cursor,
             int cctorPrefixCount,
             int cctorPrefixLocalCount,
-            HashSet<MethodDef> skippedMethods)
+            HashSet<MethodDef> skippedMethods,
+            HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings)
         {
             _module = module;
             _context = context;
@@ -1581,6 +1606,7 @@ public class StringEncryptionObfuscator : IObfuscator
             _cctorPrefixCount = cctorPrefixCount;
             _cctorPrefixLocalCount = cctorPrefixLocalCount;
             _skippedMethods = skippedMethods;
+            _protectedXamlStrings = protectedXamlStrings;
         }
 
         internal PendingFallback(
@@ -1588,13 +1614,15 @@ public class StringEncryptionObfuscator : IObfuscator
             PipelineContext context,
             StringEncryptionSettings settings,
             InlineStringPool inlinePool,
-            HashSet<MethodDef> skippedMethods)
+            HashSet<MethodDef> skippedMethods,
+            HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings)
         {
             _module = module;
             _context = context;
             _settings = settings;
             _inlinePool = inlinePool;
             _skippedMethods = skippedMethods;
+            _protectedXamlStrings = protectedXamlStrings;
         }
 
         internal PendingFallback(
@@ -1602,13 +1630,15 @@ public class StringEncryptionObfuscator : IObfuscator
             PipelineContext context,
             StringEncryptionSettings settings,
             UnmanagedStringPool unmanagedPool,
-            HashSet<MethodDef> skippedMethods)
+            HashSet<MethodDef> skippedMethods,
+            HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings)
         {
             _module = module;
             _context = context;
             _settings = settings;
             _unmanagedPool = unmanagedPool;
             _skippedMethods = skippedMethods;
+            _protectedXamlStrings = protectedXamlStrings;
         }
 
         public int EncryptDroppedMethods(IEnumerable<MethodDef> droppedMethods, CancellationToken cancellationToken)
@@ -1621,7 +1651,7 @@ public class StringEncryptionObfuscator : IObfuscator
                     if (!_skippedMethods.Remove(method) || !method.HasBody)
                         continue;
 
-                    added += EncryptMethodStringsUnmanaged(method, _settings, _unmanagedPool, cancellationToken);
+                    added += EncryptMethodStringsUnmanaged(method, _settings, _unmanagedPool, _protectedXamlStrings, cancellationToken);
                 }
 
                 if (added > 0 && _unmanagedPool.HasEntries)
@@ -1637,7 +1667,7 @@ public class StringEncryptionObfuscator : IObfuscator
                     if (!_skippedMethods.Remove(method) || !method.HasBody)
                         continue;
 
-                    added += EncryptMethodStringsInline(method, _settings, _inlinePool, cancellationToken);
+                    added += EncryptMethodStringsInline(method, _settings, _inlinePool, _protectedXamlStrings, cancellationToken);
                 }
 
                 return added;
@@ -1656,6 +1686,7 @@ public class StringEncryptionObfuscator : IObfuscator
                     _stringIndexMap!,
                     _decryptVariants!,
                     _cursor!,
+                    _protectedXamlStrings,
                     cancellationToken);
             }
 

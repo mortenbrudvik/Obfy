@@ -39,7 +39,7 @@ const options: Record<string, Record<string, unknown>> = {
   symbolRenaming: {
     mode: "Unreadable", renameTypes: true, renameMethods: true, renameFields: true, renameProperties: true,
     renameParameters: true, renameEvents: true, renameNamespaces: true, preservePublicApi: false, preserveXaml: false,
-    overloadInduction: false, renameEntryPoint: false, renameInternalVirtuals: false,
+    overloadInduction: false, renameEntryPoint: false, renameInternalVirtuals: false, rewriteXaml: false,
   },
   metadataRemoval: {
     removeDebugInfo: true, removeAttributes: true, stripDocumentation: true, stripAssemblyMetadata: false,

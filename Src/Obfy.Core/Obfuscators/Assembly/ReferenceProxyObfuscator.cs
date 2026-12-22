@@ -55,6 +55,7 @@ public class ReferenceProxyObfuscator : IObfuscator
             var receivers = ReceiverIndex.Build(module);
             var created = 0;
 
+            var rewriteXaml = context.Settings.SymbolRenaming.Enabled && context.Settings.SymbolRenaming.RewriteXaml;
             foreach (var type in module.GetTypes().ToList())
             {
                 // Do not rewrite calls inside helper types. CanProxy also rejects Vm.Run/Init
@@ -77,6 +78,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                     if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
                         continue;
 
+                    var preserveDataContextNewobj = rewriteXaml && MethodCallsSetDataContext(method);
                     var modified = false;
                     var maxAddedDummyArgs = 0;
                     var localPool = new Dictionary<TypeSig, List<Local>>(TypeSigEqualityComparer.Instance);
@@ -87,6 +89,8 @@ public class ReferenceProxyObfuscator : IObfuscator
                         var isNewobj = instr.OpCode == OpCodes.Newobj;
                         var isVirt = instr.OpCode == OpCodes.Callvirt;
                         if (!isNewobj && !isVirt && instr.OpCode != OpCodes.Call)
+                            continue;
+                        if (preserveDataContextNewobj && isNewobj)
                             continue;
                         // constrained./tail./unaligned./readonly. may only prefix the following call/callvirt/newobj.
                         if (i > 0 && ObfuscatorHelpers.IsPrefix(instructions[i - 1]))
@@ -777,6 +781,13 @@ public class ReferenceProxyObfuscator : IObfuscator
             return false;
 
         resolved = called.ResolveMethodDef();
+        if (context.Settings.SymbolRenaming.Enabled &&
+            context.Settings.SymbolRenaming.RewriteXaml &&
+            IsProtectedXamlCall(called, resolved))
+        {
+            return false;
+        }
+
         declaringType = resolved?.DeclaringType ?? called.DeclaringType.ResolveTypeDef();
         if (declaringType is not null &&
             (RuntimeInjection.IsInterpreter(context, declaringType) ||
@@ -827,6 +838,85 @@ public class ReferenceProxyObfuscator : IObfuscator
         "System.Exception" or
         "System.Delegate" or
         "System.MulticastDelegate";
+
+    private static readonly HashSet<string> XamlDependencyPropertyRegisterMethods = new(StringComparer.Ordinal)
+    {
+        "Register",
+        "RegisterReadOnly",
+        "RegisterAttached",
+        "RegisterAttachedReadOnly"
+    };
+
+    private static bool MethodCallsSetDataContext(MethodDef method)
+    {
+        if (!method.HasBody)
+            return false;
+
+        foreach (var instr in method.Body.Instructions)
+        {
+            if (instr.OpCode.Code is Code.Call or Code.Callvirt &&
+                instr.Operand is IMethod callee &&
+                string.Equals(callee.Name?.String, "set_DataContext", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool IsProtectedXamlCall(IMethod called, MethodDef? resolved)
+    {
+        var unwrapped = called is MethodSpec spec ? spec.Method : called;
+        var declFullName = unwrapped.DeclaringType?.FullName;
+        var methodName = unwrapped.Name?.String;
+
+        if (string.Equals(methodName, "set_DataContext", StringComparison.Ordinal))
+            return true;
+
+        if (string.Equals(declFullName, "System.Type", StringComparison.Ordinal) &&
+            string.Equals(methodName, "GetTypeFromHandle", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (string.Equals(declFullName, "System.Windows.DependencyProperty", StringComparison.Ordinal) &&
+            methodName is not null &&
+            XamlDependencyPropertyRegisterMethods.Contains(methodName))
+        {
+            return true;
+        }
+
+        if (string.Equals(declFullName, "System.Windows.EventManager", StringComparison.Ordinal) &&
+            string.Equals(methodName, "RegisterRoutedEvent", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (string.Equals(methodName, ".ctor", StringComparison.Ordinal) &&
+            (string.Equals(declFullName, "System.ComponentModel.PropertyChangedEventArgs", StringComparison.Ordinal) ||
+             string.Equals(declFullName, "System.ComponentModel.PropertyChangingEventArgs", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        var targetDef = resolved ?? unwrapped as MethodDef ?? (unwrapped as MemberRef)?.ResolveMethod();
+        if (targetDef is { ParamDefs.Count: > 0 })
+        {
+            foreach (var paramDef in targetDef.ParamDefs)
+            {
+                if (paramDef.Sequence < 1)
+                    continue;
+                foreach (var attr in paramDef.CustomAttributes)
+                {
+                    if (string.Equals(attr.TypeFullName, "System.Runtime.CompilerServices.CallerMemberNameAttribute", StringComparison.Ordinal))
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     private static bool IsUnsafeExternal(IMethod called)
     {

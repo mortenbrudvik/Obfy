@@ -253,6 +253,7 @@ public class ObfySettings
         SymbolRenaming.OverloadInduction = false;
         SymbolRenaming.RenameEntryPoint = false;
         SymbolRenaming.RenameInternalVirtuals = false;
+        SymbolRenaming.RewriteXaml = false;
         Protection.AntiDebug = antiDebug;
         Protection.AntiDebugStealth = false;
         Protection.AntiTamper.Enabled = antiTamper;
@@ -609,6 +610,14 @@ public class SymbolRenamingSettings
     /// </summary>
     public bool RenameInternalVirtuals { get; set; } = false;
 
+    /// <summary>
+    /// Whether to rewrite compiled WPF BAML (<c>*.g.resources</c>) and embedded <c>.xaml</c>
+    /// resources plus matching <c>DependencyProperty</c>, <c>EventManager</c>, and
+    /// <c>INotifyPropertyChanged</c> IL string literals to follow renamed symbols instead of
+    /// preserving XAML-referenced names.
+    /// </summary>
+    public bool RewriteXaml { get; set; } = false;
+
     public SymbolRenamingSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -624,7 +633,8 @@ public class SymbolRenamingSettings
         PreserveXaml = PreserveXaml,
         OverloadInduction = OverloadInduction,
         RenameEntryPoint = RenameEntryPoint,
-        RenameInternalVirtuals = RenameInternalVirtuals
+        RenameInternalVirtuals = RenameInternalVirtuals,
+        RewriteXaml = RewriteXaml
     };
 }
 

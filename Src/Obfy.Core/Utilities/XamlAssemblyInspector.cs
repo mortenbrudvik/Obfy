@@ -71,7 +71,7 @@ public static class XamlAssemblyInspector
         2,                    // 0x2C ConstructorParameterType
         4,                    // 0x2D ConnectionId
         2,                    // 0x2E ContentProperty
-        UnknownRecord,        // 0x2F NamedElementStart
+        UnknownRecord,        // 0x2F NamedElementStart (handled explicitly as unframed variable-size)
         3,                    // 0x30 StaticResourceStart
         0,                    // 0x31 StaticResourceEnd
         2,                    // 0x32 StaticResourceId
@@ -134,6 +134,32 @@ public static class XamlAssemblyInspector
 
     internal static void CollectFromBaml(ReadOnlySpan<byte> baml, ISet<string> results)
     {
+        if (BamlDocument.TryRead(baml, out var doc, out _) && doc is not null)
+        {
+            foreach (var record in doc.Records)
+            {
+                string? rawName = record switch
+                {
+                    BamlTypeInfoRecord typeInfo => typeInfo.TypeFullName,
+                    BamlTypeSerializerInfoRecord serializerInfo => serializerInfo.TypeFullName,
+                    _ => null
+                };
+
+                var trimmed = rawName?.Trim();
+                if (!string.IsNullOrEmpty(trimmed))
+                    results.Add(trimmed.Replace('+', '.'));
+            }
+
+            return;
+        }
+
+        // Fall back to conservative raw scanning for malformed/truncated streams so
+        // preservation never misses types emitted before a corrupt or unknown record.
+        CollectFromBamlFallback(baml, results);
+    }
+
+    internal static void CollectFromBamlFallback(ReadOnlySpan<byte> baml, ISet<string> results)
+    {
         if (baml.Length < 4)
             return;
 
@@ -147,7 +173,7 @@ public static class XamlAssemblyInspector
             return;
 
         var signature = Encoding.Unicode.GetString(baml.Slice(4, sigLen));
-        if (!string.Equals(signature, "MSBAML", StringComparison.Ordinal))
+        if (!string.Equals(signature, BamlDocument.ExpectedSignature, StringComparison.Ordinal))
             return;
 
         var offset = 4 + sigLen + pad + versionBytes;
@@ -155,6 +181,17 @@ public static class XamlAssemblyInspector
         while (offset < baml.Length)
         {
             var recordType = baml[offset++];
+            if (recordType == (byte)BamlRecordType.NamedElementStart)
+            {
+                // Unframed variable-size record: Int16 TypeId + 7-bit length-prefixed UTF-8 RuntimeName.
+                if (baml.Length - offset < 2)
+                    return;
+                offset += 2;
+                if (!BamlDocument.TryReadBamlString(baml, ref offset, baml.Length, out _))
+                    return;
+                continue;
+            }
+
             if (recordType >= RecordPayloadSizes.Length)
                 return;
 
@@ -189,7 +226,7 @@ public static class XamlAssemblyInspector
             if ((recordType == TypeInfoRecord || recordType == TypeSerializerInfoRecord) &&
                 payloadSize >= 5)
             {
-                var typeOffset = offset + 4; // Int16 TypeId + Int16 AssemblyId/Flags
+                var typeOffset = offset + 4; // Int16 TypeId + Int16 AssemblyId/Flags (mask 0x0FFF)
                 if (TryRead7BitEncodedInt(baml[..payloadEnd], ref typeOffset, out var strLen) &&
                     strLen > 0 &&
                     strLen <= payloadEnd - typeOffset)

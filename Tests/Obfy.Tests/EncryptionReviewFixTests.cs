@@ -158,7 +158,7 @@ public class EncryptionReviewFixTests : IDisposable
     [Fact]
     public async Task StringEncryption_ResourceStringAlreadyCarryingCipherPrefix_IsNotEncryptedAgain()
     {
-        var already = StringEncryptionObfuscator.ResourceCipherTag + "QUJDREVGR0hJSktMTU5PUA==";
+        var already = StringEncryptionObfuscator.DeriveResourceCipherTag(new byte[32]) + "QUJDREVGR0hJSktMTU5PUA==";
         var module = CreateModule();
         module.Resources.Add(new EmbeddedResource(
             "App.Form.resources",
@@ -176,8 +176,12 @@ public class EncryptionReviewFixTests : IDisposable
 
         var values = ReadResourceStrings(module.Resources.OfType<EmbeddedResource>().Single());
         values["prefixed"].ShouldBe(already);
-        values["plain"].ShouldNotBe("PlainSecretText");
-        values["plain"].StartsWith(StringEncryptionObfuscator.ResourceCipherTag, StringComparison.Ordinal).ShouldBeTrue();
+        var encryptedPlain = values["plain"];
+        encryptedPlain.ShouldNotBe("PlainSecretText");
+        encryptedPlain.Length.ShouldBeGreaterThan(StringEncryptionObfuscator.ResourceCipherTagLength);
+        encryptedPlain[0].ShouldBe('\u0001');
+        for (var i = 1; i < StringEncryptionObfuscator.ResourceCipherTagLength; i++)
+            encryptedPlain[i].ShouldBeInRange('\uE000', '\uE0FF');
         context.Warnings.ShouldContain(w => w.Contains("already", StringComparison.OrdinalIgnoreCase));
     }
 

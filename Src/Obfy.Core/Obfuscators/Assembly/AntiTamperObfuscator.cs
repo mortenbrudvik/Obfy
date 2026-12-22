@@ -179,7 +179,7 @@ public class AntiTamperObfuscator : IObfuscator
     {
         var hasBridge = bridgeSecret is { Length: 32 };
         var blobSize = hasBridge ? AssemblyHashComputer.BridgeBlobSize : AssemblyHashComputer.BlobSize;
-        var magic = hasBridge ? AssemblyHashComputer.BridgeMagic : AssemblyHashComputer.Magic;
+        var marker = GenerateUnique16ByteMarker();
 
         // Create internal static class for anti-tamper
         var typeDef = new TypeDefUser(
@@ -196,7 +196,7 @@ public class AntiTamperObfuscator : IObfuscator
         typeDef.NestedTypes.Add(blobType);
 
         var blob = new byte[blobSize];
-        Buffer.BlockCopy(magic, 0, blob, 0, magic.Length);
+        Buffer.BlockCopy(marker, 0, blob, 0, marker.Length);
         if (hasBridge)
             Buffer.BlockCopy(bridgeSecret!, 0, blob, AssemblyHashComputer.BridgeSecretOffset, AssemblyHashComputer.BridgeSecretSize);
 
@@ -230,7 +230,7 @@ public class AntiTamperObfuscator : IObfuscator
         var stringEmitter = new InlineStringEmitter(module, typeDef);
         var decodeTamperMsg = stringEmitter.Emit("Obfy anti-tamper: assembly integrity check failed");
 
-        var findOffset = CreateFindHashOffsetMethod(module, hasBridge);
+        var findOffset = CreateFindHashOffsetMethod(module, hasBridge, marker);
         typeDef.Methods.Add(findOffset);
 
         var readUInt16 = CreateReadUInt16Method(module);
@@ -291,7 +291,7 @@ public class AntiTamperObfuscator : IObfuscator
             if (selectedMethods.Count > 0)
             {
                 verifyInMemoryIlMethod = candidateIlMethod;
-                var ilHashMagic = GenerateIlHashMagic();
+                var ilHashMagic = GenerateUnique16ByteMarker(marker);
                 var ilBlobType = new TypeDefUser("Obfy.Runtime", "<AntiTamperIlBlob>",
                     FrameworkReferences.Type(module, "System", "ValueType"));
                 ilBlobType.Attributes = TypeAttributes.NestedPrivate | TypeAttributes.ExplicitLayout | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit;
@@ -312,16 +312,16 @@ public class AntiTamperObfuscator : IObfuscator
 
                 typeDef.Methods.Add(verifyInMemoryIlMethod);
                 PopulateVerifyInMemoryIlMethod(module, verifyInMemoryIlMethod, selectedMethods, ilBlobField, decodeTamperMsg);
-                metadata = new AntiTamperMetadata(selectedMethods, ilHashMagic);
+                metadata = new AntiTamperMetadata(blobField, marker, hasBridge, selectedMethods, ilHashMagic, ilBlobField);
             }
             else
             {
-                metadata = AntiTamperMetadata.Injected;
+                metadata = new AntiTamperMetadata(blobField, marker, hasBridge);
             }
         }
         else
         {
-            metadata = AntiTamperMetadata.Injected;
+            metadata = new AntiTamperMetadata(blobField, marker, hasBridge);
         }
 
         PopulateVerifyMethod(
@@ -525,12 +525,40 @@ public class AntiTamperObfuscator : IObfuscator
         if (cctor.Body is not { } body || body.Instructions.Count == 0)
             throw new InvalidOperationException("Decryptor static constructor has no IL body.");
 
-        var lastIndex = body.Instructions.Count - 1;
-        if (body.Instructions[lastIndex].OpCode != OpCodes.Ret)
+        var ins = body.Instructions;
+        var lastIndex = ins.Count - 1;
+        if (ins[lastIndex].OpCode != OpCodes.Ret)
             throw new InvalidOperationException("Decryptor static constructor does not end with ret.");
 
-        body.Instructions.Insert(lastIndex, Instruction.Create(OpCodes.Ldsfld, keyField));
-        body.Instructions.Insert(lastIndex + 1, Instruction.Create(OpCodes.Call, unmaskMethod));
+        // If .cctor reads keyField after storing it (e.g. stateless <ConstantDecryptor> deriving round
+        // keys from _k), unmask immediately after stsfld _k; otherwise append right before ret so
+        // table-based decryptors keep ExtractTrailingUnmask compatibility with PendingFallback.
+        var storeIndex = -1;
+        for (var i = 0; i < ins.Count; i++)
+        {
+            if (ins[i].OpCode == OpCodes.Stsfld && ReferenceEquals(ins[i].Operand, keyField))
+            {
+                storeIndex = i;
+                break;
+            }
+        }
+
+        var hasSubsequentKeyRead = false;
+        if (storeIndex >= 0)
+        {
+            for (var i = storeIndex + 1; i < ins.Count; i++)
+            {
+                if (ins[i].OpCode == OpCodes.Ldsfld && ReferenceEquals(ins[i].Operand, keyField))
+                {
+                    hasSubsequentKeyRead = true;
+                    break;
+                }
+            }
+        }
+
+        var insertAt = hasSubsequentKeyRead ? storeIndex + 1 : lastIndex;
+        ins.Insert(insertAt, Instruction.Create(OpCodes.Ldsfld, keyField));
+        ins.Insert(insertAt + 1, Instruction.Create(OpCodes.Call, unmaskMethod));
         if (body.MaxStack < 8)
             body.MaxStack = 8;
         body.UpdateInstructionOffsets();
@@ -1243,7 +1271,7 @@ public class AntiTamperObfuscator : IObfuscator
         return method;
     }
 
-    private static MethodDef CreateFindHashOffsetMethod(ModuleDef module, bool hasBridge)
+    private static MethodDef CreateFindHashOffsetMethod(ModuleDef module, bool hasBridge, byte[] marker)
     {
         var method = new MethodDefUser(
             "FindHashOffset",
@@ -1264,15 +1292,35 @@ public class AntiTamperObfuscator : IObfuscator
         body.Variables.Add(maxLocal);
         body.Variables.Add(foundOffsetLocal);
 
-        var magic = hasBridge ? AssemblyHashComputer.BridgeMagic : AssemblyHashComputer.Magic;
         var blobSize = hasBridge ? AssemblyHashComputer.BridgeBlobSize : AssemblyHashComputer.BlobSize;
-        body.Instructions.Add(Instruction.CreateLdcI4(magic.Length));
-        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
-        for (var m = 0; m < magic.Length; m++)
+        var paramsBytes = RandomNumberGenerator.GetBytes(3);
+        var mask = paramsBytes[0];
+        var addend = paramsBytes[1];
+        var stride = (byte)(paramsBytes[2] | 1);
+
+        var order = new int[marker.Length];
+        for (var m = 0; m < order.Length; m++)
+            order[m] = m;
+        for (var m = order.Length - 1; m > 0; m--)
         {
+            var k = RandomNumberGenerator.GetInt32(m + 1);
+            (order[m], order[k]) = (order[k], order[m]);
+        }
+
+        body.Instructions.Add(Instruction.CreateLdcI4(marker.Length));
+        body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+        foreach (var idx in order)
+        {
+            var offset = (byte)unchecked(idx * stride + addend);
+            var encoded = (byte)(unchecked((byte)(marker[idx] + offset)) ^ mask);
             body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-            body.Instructions.Add(Instruction.CreateLdcI4(m));
-            body.Instructions.Add(Instruction.CreateLdcI4(magic[m]));
+            body.Instructions.Add(Instruction.CreateLdcI4(idx));
+            body.Instructions.Add(Instruction.CreateLdcI4(encoded));
+            body.Instructions.Add(Instruction.CreateLdcI4(mask));
+            body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            body.Instructions.Add(Instruction.CreateLdcI4(offset));
+            body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
             body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
         }
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, magicLocal));
@@ -1316,7 +1364,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, jLocal));
 
         body.Instructions.Add(jCheck);
-        body.Instructions.Add(Instruction.CreateLdcI4(magic.Length));
+        body.Instructions.Add(Instruction.CreateLdcI4(marker.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, jBody));
 
         // Reject ambiguous duplicate markers (returns -1 so Verify() fails closed).
@@ -1324,7 +1372,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Bge, ambiguousRet));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(magic.Length));
+        body.Instructions.Add(Instruction.CreateLdcI4(marker.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, foundOffsetLocal));
 
@@ -1727,7 +1775,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, offsetLocal));
-        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.Magic.Length));
+        body.Instructions.Add(Instruction.CreateLdcI4(AssemblyHashComputer.MagicSize));
         body.Instructions.Add(Instruction.Create(OpCodes.Sub));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
         body.Instructions.Add(Instruction.Create(OpCodes.Bgt, exitLabel));
@@ -1848,7 +1896,7 @@ public class AntiTamperObfuscator : IObfuscator
             EmitBridgeXorLoop(
                 body, module, bridgeLocal!, iLocal, bridgeField!,
                 rawBlobLocal!, AssemblyHashComputer.BridgeSecretOffset,
-                rawBlobLocal!, AssemblyHashComputer.BridgeMagic.Length);
+                rawBlobLocal!, AssemblyHashComputer.MagicSize);
         }
         else if (verifyInMemoryIlMethod is not null)
         {
@@ -1997,16 +2045,17 @@ public class AntiTamperObfuscator : IObfuscator
         return true;
     }
 
-    private static byte[] GenerateIlHashMagic()
+    private static byte[] GenerateUnique16ByteMarker(ReadOnlySpan<byte> avoid = default)
     {
-        var magic = new byte[AntiTamperMetadata.IlMagicSize];
+        var magic = new byte[AssemblyHashComputer.MagicSize];
         do
         {
             RandomNumberGenerator.Fill(magic);
         }
         while (magic.AsSpan().SequenceEqual(AssemblyHashComputer.Magic) ||
                magic.AsSpan().SequenceEqual(AssemblyHashComputer.BridgeMagic) ||
-               magic.AsSpan().SequenceEqual(MethodEncryptionMetadata.Magic));
+               magic.AsSpan().SequenceEqual(MethodEncryptionMetadata.Magic) ||
+               (!avoid.IsEmpty && magic.AsSpan().SequenceEqual(avoid)));
 
         return magic;
     }

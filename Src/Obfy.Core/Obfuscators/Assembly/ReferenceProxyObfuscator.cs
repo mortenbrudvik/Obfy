@@ -47,8 +47,11 @@ public class ReferenceProxyObfuscator : IObfuscator
         try
         {
             var buckets = CreateModuleBuckets(random);
+            var dispersalTargets = CollectDispersalTargets(module, context);
+            var containerPool = BuildContainerPool(buckets, dispersalTargets);
             var nestedProxies = new Dictionary<TypeDef, TypeDef>();
-            var proxies = new Dictionary<string, MethodDef>(StringComparer.Ordinal);
+            var proxies = new Dictionary<string, ProxyEntry>(StringComparer.Ordinal);
+            var generatedProxies = new HashSet<MethodDef>();
             var receivers = ReceiverIndex.Build(module);
             var created = 0;
 
@@ -64,15 +67,19 @@ public class ReferenceProxyObfuscator : IObfuscator
                 if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings))
                     continue;
 
-                foreach (var method in type.Methods)
+                foreach (var method in type.Methods.ToList())
                 {
                     cancellationToken.ThrowIfCancellationRequested();
+                    if (generatedProxies.Contains(method))
+                        continue;
                     if (!method.HasBody)
                         continue;
                     if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
                         continue;
 
                     var modified = false;
+                    var maxAddedDummyArgs = 0;
+                    var localPool = new Dictionary<TypeSig, List<Local>>(TypeSigEqualityComparer.Instance);
                     var instructions = method.Body.Instructions;
                     for (var i = 0; i < instructions.Count; i++)
                     {
@@ -98,18 +105,33 @@ public class ReferenceProxyObfuscator : IObfuscator
                             continue;
 
                         var key = ProxyKey(called, instr.OpCode.Code);
-                        if (!proxies.TryGetValue(key, out var proxy))
+                        if (!proxies.TryGetValue(key, out var entry))
                         {
+                            var realParamTypes = TryBuildRealParamTypes(called, isNewobj, receivers);
+                            if (realParamTypes == null)
+                                continue;
+
+                            var layout = ProxyLayout.Create(realParamTypes, key);
+                            MethodDef? proxy;
+
                             if (home == ProxyHome.Nested)
                             {
                                 var declaring = called.ResolveMethodDef()!.DeclaringType;
                                 var existingNested = FindNestedProxyType(declaring, nestedProxies);
-                                var nameIndex = existingNested?.Methods.Count ?? 0;
+                                var methodName = NextUniqueProxyName(existingNested, isNewobj ? "F" : "P");
 
                                 proxy = isNewobj
-                                    ? CreateConstructorFactory(called, nameIndex, module)
+                                    ? CreateConstructorFactory(called, methodName, module, layout, realParamTypes)
                                     : CreateProxy(
-                                        called, isVirt, nameIndex, receivers, module, bucket: null, usePointerTable: false);
+                                        called,
+                                        isVirt,
+                                        methodName,
+                                        receivers,
+                                        module,
+                                        bucket: null,
+                                        usePointerTable: false,
+                                        layout,
+                                        realParamTypes);
 
                                 if (proxy == null)
                                     continue;
@@ -119,43 +141,92 @@ public class ReferenceProxyObfuscator : IObfuscator
                             }
                             else
                             {
-                                var bucket = PickModuleBucket(buckets, random);
-                                var nameIndex = bucket.Type?.Methods.Count ?? 0;
+                                var slot = PeekContainerSlot(containerPool, random);
+                                var hostType = slot.DispersedOwner ?? slot.PointerBucket.Type;
+                                var methodName = NextUniqueProxyName(hostType, isNewobj ? "F" : "P");
+                                var usePointerTable = false;
 
                                 if (isNewobj)
                                 {
-                                    proxy = CreateConstructorFactory(called, nameIndex, module);
+                                    proxy = CreateConstructorFactory(called, methodName, module, layout, realParamTypes);
                                 }
                                 else
                                 {
                                     var resolved = called.ResolveMethodDef();
                                     var inModule = resolved != null && resolved.Module == module;
-                                    var usePointerTable = inModule &&
-                                                          context.Settings.RuntimeProfile == RuntimeProfile.Default;
+                                    usePointerTable = inModule &&
+                                                      context.Settings.RuntimeProfile == RuntimeProfile.Default;
                                     proxy = CreateProxy(
-                                        called, isVirt, nameIndex, receivers, module, bucket, usePointerTable);
+                                        called,
+                                        isVirt,
+                                        methodName,
+                                        receivers,
+                                        module,
+                                        slot.PointerBucket,
+                                        usePointerTable,
+                                        layout,
+                                        realParamTypes);
                                 }
 
                                 if (proxy == null)
                                     continue;
 
-                                var owner = EnsureBucketType(bucket, module, context);
+                                slot.Used = true;
+                                TypeDef owner;
+                                if (slot.DispersedOwner != null)
+                                {
+                                    owner = slot.DispersedOwner;
+                                    if (usePointerTable && slot.PointerBucket.PointerEntries.Count > 0)
+                                    {
+                                        EnsureBucketType(slot.PointerBucket, module, context);
+                                        slot.PointerBucket.HasExternalReaders = true;
+                                    }
+                                }
+                                else
+                                {
+                                    owner = EnsureBucketType(slot.PointerBucket, module, context);
+                                }
+
                                 owner.Methods.Add(proxy);
                             }
 
-                            proxies[key] = proxy;
+                            generatedProxies.Add(proxy);
+                            entry = new ProxyEntry(proxy, layout, realParamTypes);
+                            proxies[key] = entry;
                             created++;
                         }
 
-                        instr.OpCode = OpCodes.Call;
-                        instr.Operand = proxy;
+                        var inserted = RewriteCallSite(
+                            method.Body,
+                            i,
+                            entry.Proxy,
+                            entry.Layout,
+                            entry.RealParamTypes,
+                            localPool,
+                            random,
+                            out var addedDummyArgs);
+                        if (addedDummyArgs > maxAddedDummyArgs)
+                            maxAddedDummyArgs = addedDummyArgs;
+                        i += inserted;
                         modified = true;
                         stats.ProtectionsApplied++;
                     }
 
                     if (modified)
                     {
-                        method.Body.KeepOldMaxStack = method.Body.MaxStack > 0;
+                        method.Body.SimplifyBranches();
+                        if (method.Body.MaxStack == 0)
+                        {
+                            method.Body.KeepOldMaxStack = false;
+                        }
+                        else if (method.Body.KeepOldMaxStack)
+                        {
+                            method.Body.MaxStack = (ushort)Math.Min(
+                                ushort.MaxValue,
+                                method.Body.MaxStack + maxAddedDummyArgs);
+                        }
+
+                        method.Body.OptimizeBranches();
                         method.Body.UpdateInstructionOffsets();
                     }
                 }
@@ -173,6 +244,11 @@ public class ReferenceProxyObfuscator : IObfuscator
         }
     }
 
+    private sealed record ProxyEntry(
+        MethodDef Proxy,
+        ProxyLayout Layout,
+        List<TypeSig> RealParamTypes);
+
     private sealed class ModuleProxyBucket(string name, int mask)
     {
         public string Name { get; } = name;
@@ -180,7 +256,15 @@ public class ReferenceProxyObfuscator : IObfuscator
         public TypeDef? Type { get; set; }
         public FieldDef? FtnField { get; set; }
         public FieldDef? MaskField { get; set; }
+        public bool HasExternalReaders { get; set; }
         public List<(IMethod Target, Instruction IndexInstr)> PointerEntries { get; } = new();
+    }
+
+    private sealed class ProxyContainerSlot(ModuleProxyBucket pointerBucket, TypeDef? dispersedOwner)
+    {
+        public ModuleProxyBucket PointerBucket { get; } = pointerBucket;
+        public TypeDef? DispersedOwner { get; } = dispersedOwner;
+        public bool Used { get; set; }
     }
 
     private static ModuleProxyBucket[] CreateModuleBuckets(Random random)
@@ -194,15 +278,115 @@ public class ReferenceProxyObfuscator : IObfuscator
         return buckets;
     }
 
-    private static ModuleProxyBucket PickModuleBucket(ModuleProxyBucket[] buckets, Random random)
+    private static List<TypeDef> CollectDispersalTargets(ModuleDef module, PipelineContext context)
     {
-        for (var i = 0; i < buckets.Length; i++)
+        var targets = new List<TypeDef>();
+        foreach (var type in module.GetTypes())
         {
-            if (buckets[i].Type == null)
-                return buckets[i];
+            if (IsEligibleDispersalTarget(type, context))
+                targets.Add(type);
+        }
+        return targets;
+    }
+
+    private static bool IsEligibleDispersalTarget(TypeDef type, PipelineContext context)
+    {
+        if (type.IsGlobalModuleType)
+            return false;
+        if (!type.IsNotPublic && !type.IsNestedAssembly)
+            return false;
+        if (!VisibleToModuleProxy(type))
+            return false;
+        if (type.IsInterface || type.IsValueType || type.IsImport)
+            return false;
+        if (type.FindStaticConstructor() is not null)
+            return false;
+        if (DeclaringTypeIsGeneric(type))
+            return false;
+        if (HasSpecialOrCompilerGeneratedAncestor(type))
+            return false;
+        if (RuntimeInjection.IsInjectedHelper(context, type) ||
+            ObfuscatorHelpers.IsRuntimeHelper(type) ||
+            ObfuscatorHelpers.IsPinnedAttributeType(type) ||
+            IsRefProxyType(type) ||
+            ObfuscatorHelpers.IsDelegateType(type))
+            return false;
+        if (type.Name.String.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal))
+            return false;
+        if (context.XamlExcludedTypes.Contains(type.FullName))
+            return false;
+        if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings) ||
+            ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.All, context.Warnings))
+            return false;
+        if (ObfuscatorHelpers.IsComVisibleTrue(type) ||
+            PlatformExclusions.ShouldPreserveTypeNameForProfile(type, context.Settings.RuntimeProfile))
+            return false;
+
+        return true;
+    }
+
+    private static bool HasSpecialOrCompilerGeneratedAncestor(TypeDef? type)
+    {
+        for (var current = type; current != null; current = current.DeclaringType)
+        {
+            if (current.IsSpecialName || current.IsRuntimeSpecialName)
+                return true;
+            if (ObfuscatorHelpers.IsCompilerGenerated(current))
+                return true;
+        }
+        return false;
+    }
+
+    private static List<ProxyContainerSlot> BuildContainerPool(
+        ModuleProxyBucket[] buckets,
+        List<TypeDef> dispersalTargets)
+    {
+        var pool = new List<ProxyContainerSlot>(buckets.Length + dispersalTargets.Count);
+        var max = Math.Max(buckets.Length, dispersalTargets.Count);
+        for (var i = 0; i < max; i++)
+        {
+            if (i < buckets.Length)
+                pool.Add(new ProxyContainerSlot(buckets[i], dispersedOwner: null));
+            if (i < dispersalTargets.Count)
+                pool.Add(new ProxyContainerSlot(buckets[i % buckets.Length], dispersalTargets[i]));
+        }
+        return pool;
+    }
+
+    private static ProxyContainerSlot PeekContainerSlot(List<ProxyContainerSlot> pool, Random random)
+    {
+        for (var i = 0; i < pool.Count; i++)
+        {
+            if (!pool[i].Used)
+                return pool[i];
         }
 
-        return buckets[random.Next(buckets.Length)];
+        return pool[random.Next(pool.Count)];
+    }
+
+    private static string NextUniqueProxyName(TypeDef? owner, string prefix)
+    {
+        if (owner == null)
+            return prefix + "0";
+
+        var index = owner.Methods.Count;
+        while (true)
+        {
+            var candidate = prefix + index;
+            var exists = false;
+            foreach (var existing in owner.Methods)
+            {
+                if (string.Equals(existing.Name?.String, candidate, StringComparison.Ordinal))
+                {
+                    exists = true;
+                    break;
+                }
+            }
+
+            if (!exists)
+                return candidate;
+            index++;
+        }
     }
 
     private static TypeDef EnsureBucketType(ModuleProxyBucket bucket, ModuleDef module, PipelineContext context)
@@ -261,6 +445,12 @@ public class ReferenceProxyObfuscator : IObfuscator
                 var (target, indexInstr) = bucket.PointerEntries[i];
                 targetBySlot[slot] = target;
                 ObfuscatorHelpers.SetLdcI4(indexInstr, slot ^ bucket.Mask);
+            }
+
+            if (bucket.HasExternalReaders)
+            {
+                bucket.FtnField!.Access = FieldAttributes.Assembly;
+                bucket.MaskField!.Access = FieldAttributes.Assembly;
             }
 
             bucket.Type.Fields.Add(bucket.FtnField!);
@@ -741,31 +931,45 @@ public class ReferenceProxyObfuscator : IObfuscator
         return false;
     }
 
-    private static MethodDef? CreateProxy(
+    private static List<TypeSig>? TryBuildRealParamTypes(
         IMethod target,
-        bool virt,
-        int nameIndex,
-        ReceiverIndex receivers,
-        ModuleDef module,
-        ModuleProxyBucket? bucket,
-        bool usePointerTable)
+        bool isNewobj,
+        ReceiverIndex receivers)
     {
         var sig = target.MethodSig;
         if (sig == null || target.DeclaringType == null)
             return null;
 
-        var paramTypes = new List<TypeSig>();
-        if (sig.HasThis)
+        var paramTypes = new List<TypeSig>(sig.Params.Count + (sig.HasThis && !isNewobj ? 1 : 0));
+        if (sig.HasThis && !isNewobj)
         {
             var kind = receivers.KindOf(target.DeclaringType);
             if (kind != ReceiverKind.Reference && kind != ReceiverKind.ValueType)
-                return null;
-            if (virt && kind == ReceiverKind.ValueType)
                 return null;
             paramTypes.Add(ReceiverParameter(target.DeclaringType, kind));
         }
 
         paramTypes.AddRange(sig.Params);
+        return paramTypes;
+    }
+
+    private static MethodDef? CreateProxy(
+        IMethod target,
+        bool virt,
+        string methodName,
+        ReceiverIndex receivers,
+        ModuleDef module,
+        ModuleProxyBucket? bucket,
+        bool usePointerTable,
+        ProxyLayout layout,
+        IList<TypeSig> realParamTypes)
+    {
+        var sig = target.MethodSig;
+        if (sig == null || target.DeclaringType == null)
+            return null;
+
+        if (sig.HasThis && virt && receivers.KindOf(target.DeclaringType) == ReceiverKind.ValueType)
+            return null;
 
         var useVirtualDispatch = virt && sig.HasThis;
         var emitNullCheck = false;
@@ -784,9 +988,10 @@ public class ReferenceProxyObfuscator : IObfuscator
             }
         }
 
-        var proxySig = MethodSig.CreateStatic(sig.RetType, paramTypes.ToArray());
+        var proxyParamTypes = layout.BuildProxyParamTypes(realParamTypes, module);
+        var proxySig = MethodSig.CreateStatic(sig.RetType, proxyParamTypes);
         var proxy = new MethodDefUser(
-            "P" + nameIndex,
+            methodName,
             proxySig,
             MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig);
 
@@ -803,18 +1008,19 @@ public class ReferenceProxyObfuscator : IObfuscator
                 MethodSig.CreateInstance(module.CorLibTypes.Void),
                 nreType);
 
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            EmitLoadArgument(body, proxy, layout.RealToProxySlot[0]);
             body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, ok));
             body.Instructions.Add(Instruction.Create(OpCodes.Newobj, nreCtor));
             body.Instructions.Add(Instruction.Create(OpCodes.Throw));
             body.Instructions.Add(ok);
         }
 
-        EmitLoadArguments(body, proxy, paramTypes.Count);
+        for (var k = 0; k < layout.RealCount; k++)
+            EmitLoadArgument(body, proxy, layout.RealToProxySlot[k]);
 
         if (useVirtualDispatch)
         {
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            EmitLoadArgument(body, proxy, layout.RealToProxySlot[0]);
             body.Instructions.Add(Instruction.Create(OpCodes.Ldvirtftn, target));
         }
         else if (bucket != null && usePointerTable)
@@ -839,53 +1045,379 @@ public class ReferenceProxyObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Calli, calliSig));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.KeepOldMaxStack = true;
-        body.MaxStack = (ushort)Math.Max(8, paramTypes.Count + 4);
+        body.MaxStack = (ushort)Math.Max(8, proxyParamTypes.Length + 4);
         body.UpdateInstructionOffsets();
         return proxy;
     }
 
-    private static MethodDef? CreateConstructorFactory(IMethod ctor, int nameIndex, ModuleDef module)
+    private static MethodDef? CreateConstructorFactory(
+        IMethod ctor,
+        string methodName,
+        ModuleDef module,
+        ProxyLayout layout,
+        IList<TypeSig> realParamTypes)
     {
         var sig = ctor.MethodSig;
         if (sig == null || ctor.DeclaringType == null)
             return null;
 
         var retType = (TypeSig?)module.CorLibTypes.GetCorLibTypeSig(ctor.DeclaringType) ?? new ClassSig(ctor.DeclaringType);
-        var paramTypes = sig.Params.ToArray();
-        var factorySig = MethodSig.CreateStatic(retType, paramTypes);
+        var proxyParamTypes = layout.BuildProxyParamTypes(realParamTypes, module);
+        var factorySig = MethodSig.CreateStatic(retType, proxyParamTypes);
         var factory = new MethodDefUser(
-            "F" + nameIndex,
+            methodName,
             factorySig,
             MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig);
 
         var body = new CilBody();
         factory.Body = body;
 
-        EmitLoadArguments(body, factory, paramTypes.Length);
+        for (var k = 0; k < layout.RealCount; k++)
+            EmitLoadArgument(body, factory, layout.RealToProxySlot[k]);
         body.Instructions.Add(Instruction.Create(OpCodes.Newobj, ctor));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.KeepOldMaxStack = true;
-        body.MaxStack = (ushort)Math.Max(8, paramTypes.Length + 2);
+        body.MaxStack = (ushort)Math.Max(8, proxyParamTypes.Length + 2);
         body.UpdateInstructionOffsets();
         return factory;
     }
 
-    private static void EmitLoadArguments(CilBody body, MethodDef method, int count)
+    // ldarg takes a parameter operand (a uint16 index), not an int32. Ldarg.ToInstruction(int)
+    // throws once a trampoline has five or more arguments, which aborts the whole run.
+    private static void EmitLoadArgument(CilBody body, MethodDef method, int index)
     {
-        // ldarg takes a parameter operand (a uint16 index), not an int32. Ldarg.ToInstruction(int)
-        // throws once a trampoline has five or more arguments, which aborts the whole run.
-        for (var i = 0; i < count; i++)
+        var parameter = method.Parameters[index];
+        body.Instructions.Add(parameter.Index switch
         {
-            var parameter = method.Parameters[i];
-            body.Instructions.Add(parameter.Index switch
+            0 => Instruction.Create(OpCodes.Ldarg_0),
+            1 => Instruction.Create(OpCodes.Ldarg_1),
+            2 => Instruction.Create(OpCodes.Ldarg_2),
+            3 => Instruction.Create(OpCodes.Ldarg_3),
+            <= byte.MaxValue => Instruction.Create(OpCodes.Ldarg_S, parameter),
+            _ => Instruction.Create(OpCodes.Ldarg, parameter)
+        });
+    }
+
+    private static int RewriteCallSite(
+        CilBody callerBody,
+        int callIndex,
+        MethodDef proxy,
+        ProxyLayout layout,
+        IList<TypeSig> realParamTypes,
+        Dictionary<TypeSig, List<Local>> localPool,
+        Random random,
+        out int addedDummyArgs)
+    {
+        var instr = callerBody.Instructions[callIndex];
+        addedDummyArgs = layout.DummyCount;
+
+        if (layout.DummyCount == 0 && !layout.NeedsSpillToLocals)
+        {
+            instr.OpCode = OpCodes.Call;
+            instr.Operand = proxy;
+            return 0;
+        }
+
+        var replacement = new List<Instruction>(layout.TotalCount + layout.RealCount + 1);
+        if (layout.NeedsSpillToLocals)
+        {
+            callerBody.InitLocals = true;
+            var locals = AcquireLocalsForCallSite(callerBody, realParamTypes, localPool);
+
+            // Stack holds [arg_0, ..., arg_{R-1}] with arg_{R-1} on top; pop in reverse order.
+            for (var k = layout.RealCount - 1; k >= 0; k--)
+                replacement.Add(Instruction.Create(OpCodes.Stloc, locals[k]));
+
+            for (var s = 0; s < layout.TotalCount; s++)
             {
-                0 => Instruction.Create(OpCodes.Ldarg_0),
-                1 => Instruction.Create(OpCodes.Ldarg_1),
-                2 => Instruction.Create(OpCodes.Ldarg_2),
-                3 => Instruction.Create(OpCodes.Ldarg_3),
-                <= byte.MaxValue => Instruction.Create(OpCodes.Ldarg_S, parameter),
-                _ => Instruction.Create(OpCodes.Ldarg, parameter)
-            });
+                var realIdx = layout.ProxyToRealIndex[s];
+                replacement.Add(realIdx >= 0
+                    ? Instruction.Create(OpCodes.Ldloc, locals[realIdx])
+                    : Instruction.CreateLdcI4(NextDummyInt(random)));
+            }
+        }
+        else
+        {
+            var startSlot = layout.RealCount == 1 ? 1 : 0;
+            for (var s = startSlot; s < layout.TotalCount; s++)
+                replacement.Add(Instruction.CreateLdcI4(NextDummyInt(random)));
+        }
+
+        replacement.Add(Instruction.Create(OpCodes.Call, proxy));
+
+        // Overwrite the original call/newobj instruction in place so branches, switches,
+        // and exception handler boundaries targeting it point to the first replacement instruction.
+        instr.OpCode = replacement[0].OpCode;
+        instr.Operand = replacement[0].Operand;
+        for (var r = 1; r < replacement.Count; r++)
+            callerBody.Instructions.Insert(callIndex + r, replacement[r]);
+
+        return replacement.Count - 1;
+    }
+
+    private static Local[] AcquireLocalsForCallSite(
+        CilBody callerBody,
+        IList<TypeSig> realParamTypes,
+        Dictionary<TypeSig, List<Local>> localPool)
+    {
+        var usedPerType = new Dictionary<TypeSig, int>(TypeSigEqualityComparer.Instance);
+        var result = new Local[realParamTypes.Count];
+        for (var k = 0; k < realParamTypes.Count; k++)
+        {
+            var typeSig = realParamTypes[k];
+            var usedIndex = usedPerType.GetValueOrDefault(typeSig);
+            usedPerType[typeSig] = usedIndex + 1;
+
+            if (!localPool.TryGetValue(typeSig, out var poolList))
+            {
+                poolList = new List<Local>();
+                localPool[typeSig] = poolList;
+            }
+
+            if (usedIndex < poolList.Count)
+            {
+                result[k] = poolList[usedIndex];
+            }
+            else
+            {
+                var local = new Local(typeSig);
+                callerBody.Variables.Add(local);
+                poolList.Add(local);
+                result[k] = local;
+            }
+        }
+
+        return result;
+    }
+
+    private static int NextDummyInt(Random random) =>
+        unchecked(random.Next() ^ ((random.Next() & 1) == 0 ? 0x5A3C9E17 : 0x2468ACE1));
+
+    private sealed class TypeSigEqualityComparer : IEqualityComparer<TypeSig>
+    {
+        public static readonly TypeSigEqualityComparer Instance = new();
+        private static readonly SigComparer Comparer = new();
+
+        public bool Equals(TypeSig? x, TypeSig? y) => Comparer.Equals(x, y);
+        public int GetHashCode(TypeSig obj) => Comparer.GetHashCode(obj);
+    }
+
+    private sealed class ProxyLayout
+    {
+        public int RealCount { get; }
+        public int DummyCount { get; }
+        public int TotalCount => RealCount + DummyCount;
+        public int[] ProxyToRealIndex { get; }
+        public int[] RealToProxySlot { get; }
+        public bool NeedsSpillToLocals { get; }
+
+        private ProxyLayout(
+            int realCount,
+            int dummyCount,
+            int[] proxyToRealIndex,
+            int[] realToProxySlot,
+            bool needsSpillToLocals)
+        {
+            RealCount = realCount;
+            DummyCount = dummyCount;
+            ProxyToRealIndex = proxyToRealIndex;
+            RealToProxySlot = realToProxySlot;
+            NeedsSpillToLocals = needsSpillToLocals;
+        }
+
+        public static ProxyLayout Identity(int realCount)
+        {
+            var proxyToReal = new int[realCount];
+            var realToSlot = new int[realCount];
+            for (var i = 0; i < realCount; i++)
+            {
+                proxyToReal[i] = i;
+                realToSlot[i] = i;
+            }
+            return new ProxyLayout(realCount, 0, proxyToReal, realToSlot, needsSpillToLocals: false);
+        }
+
+        public static ProxyLayout Create(IList<TypeSig> realParamTypes, string seedKey)
+        {
+            var realCount = realParamTypes.Count;
+            if (realCount == 0 || !IsEligibleForPermutation(realParamTypes))
+                return Identity(realCount);
+
+            var seed = StableHash(seedKey);
+            var rng = new Random(unchecked((int)seed));
+            var dummyCount = (seed & 1u) == 0 ? 1 : 2;
+            var total = realCount + dummyCount;
+
+            var realOrder = new int[realCount];
+            for (var i = 0; i < realCount; i++)
+                realOrder[i] = i;
+
+            if (realCount >= 2)
+            {
+                for (var i = realCount - 1; i > 0; i--)
+                {
+                    var j = rng.Next(i + 1);
+                    (realOrder[i], realOrder[j]) = (realOrder[j], realOrder[i]);
+                }
+
+                var isIdentity = true;
+                for (var i = 0; i < realCount; i++)
+                {
+                    if (realOrder[i] != i)
+                    {
+                        isIdentity = false;
+                        break;
+                    }
+                }
+
+                if (isIdentity)
+                {
+                    var swapWith = realCount == 2 ? 1 : 1 + rng.Next(realCount - 1);
+                    (realOrder[0], realOrder[swapWith]) = (realOrder[swapWith], realOrder[0]);
+                }
+            }
+
+            var slotIndices = new int[total];
+            for (var i = 0; i < total; i++)
+                slotIndices[i] = i;
+            for (var i = total - 1; i > 0; i--)
+            {
+                var j = rng.Next(i + 1);
+                (slotIndices[i], slotIndices[j]) = (slotIndices[j], slotIndices[i]);
+            }
+
+            var isDummySlot = new bool[total];
+            for (var d = 0; d < dummyCount; d++)
+                isDummySlot[slotIndices[d]] = true;
+
+            var proxyToReal = new int[total];
+            var realToSlot = new int[realCount];
+            var realCursor = 0;
+            for (var s = 0; s < total; s++)
+            {
+                if (isDummySlot[s])
+                {
+                    proxyToReal[s] = -1;
+                }
+                else
+                {
+                    var realIdx = realOrder[realCursor++];
+                    proxyToReal[s] = realIdx;
+                    realToSlot[realIdx] = s;
+                }
+            }
+
+            // If R == 1 and real arg occupies slot 0, the argument is already at stack bottom.
+            var needsSpill = realCount >= 2 || proxyToReal[0] != 0;
+            return new ProxyLayout(realCount, dummyCount, proxyToReal, realToSlot, needsSpill);
+        }
+
+        public TypeSig[] BuildProxyParamTypes(IList<TypeSig> realParamTypes, ModuleDef module)
+        {
+            var result = new TypeSig[TotalCount];
+            for (var s = 0; s < TotalCount; s++)
+            {
+                var realIdx = ProxyToRealIndex[s];
+                result[s] = realIdx >= 0 ? realParamTypes[realIdx] : module.CorLibTypes.Int32;
+            }
+            return result;
+        }
+
+        private static bool IsEligibleForPermutation(IList<TypeSig> realParamTypes)
+        {
+            foreach (var paramType in realParamTypes)
+            {
+                if (ContainsDisallowedSlotType(paramType))
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool ContainsDisallowedSlotType(TypeSig? sig, int depth = 0)
+        {
+            if (sig == null || depth > 32)
+                return true;
+
+            switch (sig)
+            {
+                case ByRefSig:
+                case PinnedSig:
+                case SentinelSig:
+                case GenericVar:
+                case GenericMVar:
+                    return true;
+                case GenericInstSig generic:
+                    if (IsByRefLikeType(generic.GenericType?.TypeDefOrRef))
+                        return true;
+                    foreach (var arg in generic.GenericArguments)
+                    {
+                        if (ContainsDisallowedSlotType(arg, depth + 1))
+                            return true;
+                    }
+                    return false;
+                case ClassOrValueTypeSig classOrValueType:
+                    return IsByRefLikeType(classOrValueType.TypeDefOrRef);
+                case ArraySig:
+                case SZArraySig:
+                case PtrSig:
+                case CModReqdSig:
+                case CModOptSig:
+                    return ContainsDisallowedSlotType(sig.Next, depth + 1);
+                default:
+                    return sig.ElementType is ElementType.TypedByRef
+                        or ElementType.ByRef
+                        or ElementType.Pinned
+                        or ElementType.Sentinel
+                        or ElementType.Var
+                        or ElementType.MVar;
+            }
+        }
+
+        private static bool IsByRefLikeType(ITypeDefOrRef? typeRef)
+        {
+            if (typeRef == null)
+                return false;
+
+            var fullName = typeRef.FullName;
+            if (fullName is "System.Span`1"
+                or "System.ReadOnlySpan`1"
+                or "System.ArgIterator"
+                or "System.RuntimeArgumentHandle"
+                or "System.TypedReference")
+            {
+                return true;
+            }
+
+            var resolved = typeRef.ResolveTypeDef();
+            if (resolved == null || !resolved.HasCustomAttributes)
+                return false;
+
+            foreach (var attr in resolved.CustomAttributes)
+            {
+                if (string.Equals(
+                        attr.TypeFullName,
+                        "System.Runtime.CompilerServices.IsByRefLikeAttribute",
+                        StringComparison.Ordinal))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static uint StableHash(string text)
+        {
+            unchecked
+            {
+                var hash = 2166136261u;
+                foreach (var ch in text)
+                {
+                    hash ^= ch;
+                    hash *= 16777619u;
+                }
+                return hash;
+            }
         }
     }
 

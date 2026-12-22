@@ -953,7 +953,8 @@ public class Wave1PipelineAndAntiReFixesTests : IDisposable
         var inputPath = CoreServicesTestSupport.CompileLibrary(_dir, "DupTamper", source);
         var processor = new AssemblyProcessor(NullLogger<AssemblyProcessor>.Instance);
 
-        // 1) Input assembly already carrying the magic marker causes PatchIntegrityHash to throw instead of corrupting.
+        // 1) OBF-006: Input assembly already carrying the static Magic bytes in a user RVA field
+        //    now succeeds cleanly because anti-tamper uses a per-build random marker and metadata/RVA resolution.
         var dupOutput = Path.Combine(_dir, "DupTamper.dup.dll");
         var dupSettings = CoreServicesTestSupport.AllOff();
         dupSettings.Protection.AntiTamper.Enabled = true;
@@ -979,9 +980,21 @@ public class Wave1PipelineAndAntiReFixesTests : IDisposable
 
         var antiTamper = new AntiTamperObfuscator(NullLogger<AntiTamperObfuscator>.Instance);
         (await antiTamper.ObfuscateAsync(dupContext)).Success.ShouldBeTrue();
-        await Should.ThrowAsync<InvalidOperationException>(() => processor.SaveAsync(dupContext, dupOutput));
+        await processor.SaveAsync(dupContext, dupOutput);
+        var nonCollisionAlc = new AssemblyLoadContext($"at-ok-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            var asm = nonCollisionAlc.LoadFromAssemblyPath(dupOutput);
+            var value = asm.GetType("TamperHost")!.GetMethod("Value")!.Invoke(null, null);
+            value.ShouldBe(77);
+        }
+        finally
+        {
+            nonCollisionAlc.Unload();
+        }
 
-        // 2) Validly protected assembly tampered with a second magic marker causes runtime FindHashOffset to return -1.
+        // 2) Validly protected assembly tampered with a second per-build marker causes runtime FindHashOffset to return -1,
+        //    and AssemblyHashComputer.FindHashOffset still throws on duplicate static Magic.
         var validOutput = Path.Combine(_dir, "DupTamper.valid.dll");
         var validContext = await processor.LoadAsync(inputPath, dupSettings);
         (await antiTamper.ObfuscateAsync(validContext)).Success.ShouldBeTrue();
@@ -991,9 +1004,18 @@ public class Wave1PipelineAndAntiReFixesTests : IDisposable
         var singleOffset = AssemblyHashComputer.FindHashOffset(bytes);
         singleOffset.ShouldBeGreaterThan(0);
 
-        // Append a trailing duplicate magic+hash slot; runtime FindHashOffset must reject ambiguity (-1).
-        var tamperedBytes = bytes.Concat(AssemblyHashComputer.Magic).Concat(new byte[AssemblyHashComputer.HashSize]).ToArray();
-        Should.Throw<InvalidOperationException>(() => AssemblyHashComputer.FindHashOffset(tamperedBytes));
+        var perBuildMarker = validContext.AntiTamperMetadata?.Marker;
+        perBuildMarker.ShouldNotBeNull();
+        perBuildMarker!.Length.ShouldBe(AssemblyHashComputer.MagicSize);
+
+        // Append a trailing duplicate per-build marker+hash slot; runtime FindHashOffset must reject ambiguity (-1).
+        var tamperedBytes = bytes.Concat(perBuildMarker).Concat(new byte[AssemblyHashComputer.HashSize]).ToArray();
+        // Duplicate static Magic still throws from AssemblyHashComputer.FindHashOffset.
+        var duplicateStaticBytes = bytes
+            .Concat(AssemblyHashComputer.Magic).Concat(new byte[AssemblyHashComputer.HashSize])
+            .Concat(AssemblyHashComputer.Magic).Concat(new byte[AssemblyHashComputer.HashSize])
+            .ToArray();
+        Should.Throw<InvalidOperationException>(() => AssemblyHashComputer.FindHashOffset(duplicateStaticBytes));
 
         var alc = new AssemblyLoadContext($"at-dup-{Guid.NewGuid():N}", isCollectible: true);
         try

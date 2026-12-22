@@ -99,22 +99,34 @@ internal static class ProtectedInputGuard
         var byteArrayCount = 0;
         var byteArrayArrayCount = 0;
         var int32Count = 0;
+        var uint64Count = 0;
         var intArrayCount = 0;
         var longArrayCount = 0;
         var floatArrayCount = 0;
         var doubleArrayCount = 0;
         var hasRvaBlob = false;
+        var hasAntiTamperSizedBlob = false;
 
         foreach (var field in type.Fields)
         {
             if (!field.IsStatic)
                 continue;
 
-            if (field.HasFieldRVA && field.InitialValue is { Length: > 0 } init)
+            if (field.HasFieldRVA)
             {
-                if (IsAntiTamperBlob(init) || IsMethodEncryptionBlob(init))
+                if (field.InitialValue is { Length: > 0 } init &&
+                    (IsAntiTamperBlob(init) || IsMethodEncryptionBlob(init)))
+                {
                     return true;
-                hasRvaBlob = true;
+                }
+
+                var blobSize = AssemblyHashComputer.GetRvaBlobSize(field);
+                if (blobSize > 0)
+                {
+                    hasRvaBlob = true;
+                    if (blobSize is AssemblyHashComputer.BlobSize or AssemblyHashComputer.BridgeBlobSize)
+                        hasAntiTamperSizedBlob = true;
+                }
             }
 
             var sig = field.FieldSig?.Type?.RemovePinnedAndModifiers();
@@ -124,6 +136,12 @@ internal static class ProtectedInputGuard
             if (sig.ElementType == ElementType.I4)
             {
                 int32Count++;
+                continue;
+            }
+
+            if (sig.ElementType == ElementType.U8)
+            {
+                uint64Count++;
                 continue;
             }
 
@@ -157,12 +175,19 @@ internal static class ProtectedInputGuard
             }
         }
 
+        if (hasAntiTamperSizedBlob && AssemblyHashComputer.IsAntiTamperVerifierType(type))
+            return true;
+
         var hasIntToString = false;
         var hasBytesToString = false;
         var hasIntToInt = false;
         var hasIntToLong = false;
         var hasIntToFloat = false;
         var hasIntToDouble = false;
+        var hasTwoIntToInt = false;
+        var hasTwoLongToLong = false;
+        var hasTwoIntToFloat = false;
+        var hasTwoLongToDouble = false;
         var hasVmRun = false;
         var threeIntToStringCount = 0;
 
@@ -217,11 +242,32 @@ internal static class ProtectedInputGuard
                 {
                     hasVmRun = true;
                 }
-                else if (p0?.ElementType == ElementType.I4 &&
-                         p1?.ElementType == ElementType.I4 &&
-                         ret.ElementType == ElementType.String)
+                else if (p0?.ElementType == ElementType.I4 && p1?.ElementType == ElementType.I4)
                 {
-                    hasIntToString = true;
+                    switch (ret.ElementType)
+                    {
+                        case ElementType.String:
+                            hasIntToString = true;
+                            break;
+                        case ElementType.I4:
+                            hasTwoIntToInt = true;
+                            break;
+                        case ElementType.R4:
+                            hasTwoIntToFloat = true;
+                            break;
+                    }
+                }
+                else if (p0?.ElementType == ElementType.I8 && p1?.ElementType == ElementType.I8)
+                {
+                    switch (ret.ElementType)
+                    {
+                        case ElementType.I8:
+                            hasTwoLongToLong = true;
+                            break;
+                        case ElementType.R8:
+                            hasTwoLongToDouble = true;
+                            break;
+                    }
                 }
             }
             else if (sig.Params.Count == 3)
@@ -247,7 +293,7 @@ internal static class ProtectedInputGuard
             hasIntToString &&
             hasBytesToString;
 
-        var isConstantDecryptor =
+        var isAesConstantDecryptor =
             byteArrayCount >= 2 &&
             byteArrayArrayCount >= 1 &&
             intArrayCount >= 1 &&
@@ -258,6 +304,17 @@ internal static class ProtectedInputGuard
             hasIntToLong &&
             hasIntToFloat &&
             hasIntToDouble;
+
+        var isStatelessConstantDecryptor =
+            byteArrayCount >= 1 &&
+            uint64Count >= 4 &&
+            int32Count >= 1 &&
+            hasTwoIntToInt &&
+            hasTwoLongToLong &&
+            hasTwoIntToFloat &&
+            hasTwoLongToDouble;
+
+        var isConstantDecryptor = isAesConstantDecryptor || isStatelessConstantDecryptor;
 
         var isVirtualizationVm =
             byteArrayCount >= 3 &&

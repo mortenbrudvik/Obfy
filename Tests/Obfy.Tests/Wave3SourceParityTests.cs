@@ -686,9 +686,10 @@ public class Wave3SourceParityTests
         result.Statistics.ProtectionsApplied.ShouldBe(1);
         ShouldCompileWithZeroWarnings(context.Compilation!);
 
+        var expectedHelper = SourceRuntimeHelper.ChooseHelperName(compilation, "__ObfyAntiDebug");
         var output = SourceOf(context);
-        output.ShouldContain("global::Obfy.Runtime.__ObfyAntiDebug.Check();");
-        output.ShouldContain("internal static class __ObfyAntiDebug");
+        output.ShouldContain($"global::Obfy.Runtime.{expectedHelper}.Check();");
+        output.ShouldContain($"internal static class {expectedHelper}");
 
         if (expectKernel32)
         {

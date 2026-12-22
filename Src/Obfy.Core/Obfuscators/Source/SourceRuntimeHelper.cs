@@ -17,12 +17,19 @@ internal static class SourceRuntimeHelper
 {
     public const string RuntimeTypePrefix = "__Obfy";
 
+    private static readonly byte[] HashSeparator = [0];
+
     /// <summary>
-    /// Returns the first helper type name starting with <paramref name="baseName"/> that neither
-    /// collides with any declared type in <paramref name="compilation"/> nor any tree's file name.
+    /// Returns the first assembly-unique helper type name starting with <paramref name="baseName"/>
+    /// and an 8-hex-char assembly fingerprint that neither collides with any declared type or file
+    /// stem in <paramref name="compilation"/> nor any metadata type in <c>Obfy.Runtime</c> across
+    /// <paramref name="compilation"/> and its referenced assemblies.
     /// </summary>
-    public static string ChooseHelperName(CSharpCompilation compilation, string baseName)
+    public static string ChooseHelperName(Compilation compilation, string baseName)
     {
+        ArgumentNullException.ThrowIfNull(compilation);
+        ArgumentException.ThrowIfNullOrEmpty(baseName);
+
         var takenTypes = new HashSet<string>(StringComparer.Ordinal);
         var takenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var tree in compilation.SyntaxTrees)
@@ -37,11 +44,44 @@ internal static class SourceRuntimeHelper
                 takenFiles.Add(Path.GetFileNameWithoutExtension(tree.FilePath));
         }
 
-        var name = baseName;
-        for (var n = 2; takenTypes.Contains(name) || takenFiles.Contains(name); n++)
-            name = baseName + n;
+        var rootedBase = $"{baseName}_{ComputeAssemblySuffix(compilation)}";
+        var candidate = rootedBase;
+        for (var n = 1;
+             takenTypes.Contains(candidate) ||
+             takenFiles.Contains(candidate) ||
+             compilation.GetTypesByMetadataName($"Obfy.Runtime.{candidate}").Length > 0;
+             n++)
+        {
+            candidate = $"{rootedBase}_{n}";
+        }
 
-        return name;
+        return candidate;
+    }
+
+    private static string ComputeAssemblySuffix(Compilation compilation)
+    {
+        byte[] hash;
+        if (!string.IsNullOrEmpty(compilation.AssemblyName))
+        {
+            hash = SHA256.HashData(Encoding.UTF8.GetBytes(compilation.AssemblyName));
+        }
+        else
+        {
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (var tree in compilation.SyntaxTrees
+                         .OrderBy(static t => t.FilePath ?? string.Empty, StringComparer.Ordinal)
+                         .ThenBy(static t => t.ToString(), StringComparer.Ordinal))
+            {
+                hasher.AppendData(Encoding.UTF8.GetBytes(tree.FilePath ?? string.Empty));
+                hasher.AppendData(HashSeparator);
+                hasher.AppendData(Encoding.UTF8.GetBytes(tree.ToString()));
+                hasher.AppendData(HashSeparator);
+            }
+
+            hash = hasher.GetHashAndReset();
+        }
+
+        return Convert.ToHexStringLower(hash.AsSpan(0, 4));
     }
 
     /// <summary>

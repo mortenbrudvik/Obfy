@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics;
 using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
@@ -48,9 +49,11 @@ public class ConstantEncryptionObfuscator : IObfuscator
             var key = EncryptionHelper.GenerateKey(settings.Algorithm);
             var indexXor = GenerateNonZeroInt32();
             var saltSeed = GenerateNonZeroInt32();
+            var keySchedule = BuildStatelessKeySchedule(key, indexXor);
 
-            // Store encrypted constants
+            // Store encrypted constants (used by Aes256 table mode; Xor uses stateless register-only ARX)
             var encryptedConstants = new List<byte[]>();
+            var decryptorCallsEmitted = 0;
             var mbaSplitCounter = RandomNumberGenerator.GetInt32(2);
             MemberRefUser? tickCountMethod = null;
             if (settings.EnableMbaExpressions)
@@ -64,9 +67,13 @@ public class ConstantEncryptionObfuscator : IObfuscator
             }
 
             // Build decryptor type with methods for each constant type; defer .cctor key emission
-            // and adding to module until at least one constant is encrypted so 0-item runs leave no dead decryptor.
+            // and adding to module until at least one decryptor call is emitted so 0-item or MBA-only runs leave no dead decryptor.
             var decryptorType = CreateDecryptorType(
-                module, settings.Algorithm, saltSeed, out var keyField, out var indexXorField);
+                module,
+                settings.Algorithm,
+                out var keyField,
+                out var indexXorField,
+                out var roundFields);
             var decryptInt32 = decryptorType.FindMethod("DecryptInt32")
                 ?? throw new InvalidOperationException("Constant decryptor DecryptInt32 missing.");
             var decryptInt64 = decryptorType.FindMethod("DecryptInt64")
@@ -105,6 +112,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     stats.ConstantsEncrypted += EncryptMethodConstants(
                         method,
                         key,
+                        keySchedule,
                         settings,
                         indexXor,
                         saltSeed,
@@ -115,6 +123,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                         decryptDouble,
                         tickCountMethod,
                         ref mbaSplitCounter,
+                        ref decryptorCallsEmitted,
                         context,
                         cancellationToken);
                 }
@@ -123,24 +132,27 @@ public class ConstantEncryptionObfuscator : IObfuscator
             var cctorPrefixCount = 0;
             var cctorPrefixLocalCount = 0;
 
-            if (encryptedConstants.Count > 0)
+            if (decryptorCallsEmitted > 0)
             {
                 var bridgeSecret = context.IntegrityBridgeSecret;
                 var embeddedKey = DecryptorIl.MaskKey(key, bridgeSecret);
                 var cctor = InitializeDecryptorCctor(
-                    module, decryptorType, keyField, indexXorField, embeddedKey, indexXor,
+                    module, decryptorType, keyField, indexXorField, roundFields,
+                    embeddedKey, keySchedule, settings.Algorithm,
                     out cctorPrefixCount, out cctorPrefixLocalCount);
                 if (bridgeSecret is { Length: 32 })
                     context.IntegrityBoundKeyFields.Add((cctor, keyField));
 
                 RuntimeInjection.AddType(context, decryptorType);
-                StoreEncryptedConstants(module, decryptorType, encryptedConstants, cctorPrefixCount, cctorPrefixLocalCount);
+                if (settings.Algorithm == EncryptionAlgorithm.Aes256)
+                    StoreEncryptedConstants(module, decryptorType, encryptedConstants, cctorPrefixCount, cctorPrefixLocalCount);
             }
             else if (skippedForVm is { Count: > 0 })
             {
                 // Fallback only runs at P24 (after AntiTamper P22), so keep realKey unmasked.
                 InitializeDecryptorCctor(
-                    module, decryptorType, keyField, indexXorField, key, indexXor,
+                    module, decryptorType, keyField, indexXorField, roundFields,
+                    key, keySchedule, settings.Algorithm,
                     out cctorPrefixCount, out cctorPrefixLocalCount);
             }
 
@@ -152,6 +164,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     decryptorType,
                     keyField,
                     key,
+                    keySchedule,
                     settings,
                     indexXor,
                     saltSeed,
@@ -162,6 +175,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     decryptDouble,
                     tickCountMethod,
                     mbaSplitCounter,
+                    decryptorCallsEmitted,
                     cctorPrefixCount,
                     cctorPrefixLocalCount,
                     skippedForVm);
@@ -189,9 +203,29 @@ public class ConstantEncryptionObfuscator : IObfuscator
         return value;
     }
 
+    internal readonly record struct StatelessKeySchedule(
+        ulong R0,
+        ulong R1,
+        ulong R2,
+        ulong R3,
+        int IndexXor,
+        long IndexXor64);
+
+    private static StatelessKeySchedule BuildStatelessKeySchedule(byte[] key, int indexXor)
+    {
+        var r0 = BinaryPrimitives.ReadUInt64LittleEndian(key.AsSpan(0, 8));
+        var r1 = BinaryPrimitives.ReadUInt64LittleEndian(key.AsSpan(8, 8));
+        var r2 = BinaryPrimitives.ReadUInt64LittleEndian(key.AsSpan(16, 8));
+        var r3 = BinaryPrimitives.ReadUInt64LittleEndian(key.AsSpan(24, 8));
+        var u = (uint)indexXor;
+        var indexXor64 = unchecked((long)(((ulong)u << 32) | u));
+        return new StatelessKeySchedule(r0, r1, r2, r3, indexXor, indexXor64);
+    }
+
     private static int EncryptMethodConstants(
         MethodDef method,
         byte[] key,
+        in StatelessKeySchedule keySchedule,
         ConstantEncryptionSettings settings,
         int indexXor,
         int saltSeed,
@@ -202,6 +236,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         MethodDef decryptDouble,
         MemberRefUser? tickCountMethod,
         ref int mbaSplitCounter,
+        ref int decryptorCallsEmitted,
         PipelineContext context,
         CancellationToken cancellationToken)
     {
@@ -211,6 +246,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         var mbaApplied = false;
         Local? tmpA = null;
         Local? tmpB = null;
+        Local? tmpL = null;
         HashSet<Instruction>? mbaBinaryInstructions = null;
 
         if (settings.EnableMbaExpressions)
@@ -227,6 +263,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 mbaApplied = true;
             }
         }
+
+        var isStatelessXor = settings.Algorithm == EncryptionAlgorithm.Xor;
 
         for (var i = 0; i < instructions.Count; i++)
         {
@@ -257,23 +295,55 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
                     if (settings.EncryptIntegers)
                     {
-                        EmitEncryptedConstant(
-                            instructions, ref i, BitConverter.GetBytes(intValue.Value), key, settings.Algorithm,
-                            indexXor, saltSeed, encryptedConstants, decryptInt32, ref encryptedCount);
+                        if (isStatelessXor)
+                        {
+                            EmitStatelessEncryptedInt32(
+                                instructions, ref i, intValue.Value, keySchedule, decryptInt32,
+                                ref encryptedCount, ref decryptorCallsEmitted);
+                        }
+                        else
+                        {
+                            EmitEncryptedConstant(
+                                instructions, ref i, BitConverter.GetBytes(intValue.Value), key, settings.Algorithm,
+                                indexXor, saltSeed, encryptedConstants, decryptInt32, ref encryptedCount, ref decryptorCallsEmitted);
+                        }
                         continue;
                     }
                 }
             }
 
-            if (settings.EncryptLongs)
+            if (settings.EncryptLongs || settings.EnableMbaExpressions)
             {
                 var longValue = ExtractInt64Value(instr);
                 if (longValue.HasValue && !ShouldSkipInt64(longValue.Value, settings))
                 {
-                    EmitEncryptedConstant(
-                        instructions, ref i, BitConverter.GetBytes(longValue.Value), key, settings.Algorithm,
-                        indexXor, saltSeed, encryptedConstants, decryptInt64, ref encryptedCount);
-                    continue;
+                    var useMba = settings.EnableMbaExpressions &&
+                                 tickCountMethod is not null &&
+                                 (!settings.EncryptLongs || (mbaSplitCounter++ & 1) == 0);
+                    if (useMba)
+                    {
+                        tmpL ??= AddInt64Local(method);
+                        EmitMbaInt64Constant(instructions, ref i, longValue.Value, tickCountMethod!, tmpL, ref encryptedCount);
+                        mbaApplied = true;
+                        continue;
+                    }
+
+                    if (settings.EncryptLongs)
+                    {
+                        if (isStatelessXor)
+                        {
+                            EmitStatelessEncryptedInt64(
+                                instructions, ref i, longValue.Value, keySchedule, decryptInt64,
+                                ref encryptedCount, ref decryptorCallsEmitted);
+                        }
+                        else
+                        {
+                            EmitEncryptedConstant(
+                                instructions, ref i, BitConverter.GetBytes(longValue.Value), key, settings.Algorithm,
+                                indexXor, saltSeed, encryptedConstants, decryptInt64, ref encryptedCount, ref decryptorCallsEmitted);
+                        }
+                        continue;
+                    }
                 }
             }
 
@@ -282,9 +352,18 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 var floatValue = ExtractSingleValue(instr);
                 if (floatValue.HasValue && !ShouldSkipSingle(floatValue.Value, settings))
                 {
-                    EmitEncryptedConstant(
-                        instructions, ref i, BitConverter.GetBytes(floatValue.Value), key, settings.Algorithm,
-                        indexXor, saltSeed, encryptedConstants, decryptSingle, ref encryptedCount);
+                    if (isStatelessXor)
+                    {
+                        EmitStatelessEncryptedInt32(
+                            instructions, ref i, BitConverter.SingleToInt32Bits(floatValue.Value), keySchedule, decryptSingle,
+                            ref encryptedCount, ref decryptorCallsEmitted);
+                    }
+                    else
+                    {
+                        EmitEncryptedConstant(
+                            instructions, ref i, BitConverter.GetBytes(floatValue.Value), key, settings.Algorithm,
+                            indexXor, saltSeed, encryptedConstants, decryptSingle, ref encryptedCount, ref decryptorCallsEmitted);
+                    }
                     continue;
                 }
             }
@@ -294,9 +373,18 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 var doubleValue = ExtractDoubleValue(instr);
                 if (doubleValue.HasValue && !ShouldSkipDouble(doubleValue.Value, settings))
                 {
-                    EmitEncryptedConstant(
-                        instructions, ref i, BitConverter.GetBytes(doubleValue.Value), key, settings.Algorithm,
-                        indexXor, saltSeed, encryptedConstants, decryptDouble, ref encryptedCount);
+                    if (isStatelessXor)
+                    {
+                        EmitStatelessEncryptedInt64(
+                            instructions, ref i, BitConverter.DoubleToInt64Bits(doubleValue.Value), keySchedule, decryptDouble,
+                            ref encryptedCount, ref decryptorCallsEmitted);
+                    }
+                    else
+                    {
+                        EmitEncryptedConstant(
+                            instructions, ref i, BitConverter.GetBytes(doubleValue.Value), key, settings.Algorithm,
+                            indexXor, saltSeed, encryptedConstants, decryptDouble, ref encryptedCount, ref decryptorCallsEmitted);
+                    }
                     continue;
                 }
             }
@@ -308,7 +396,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             body.SimplifyBranches();
             body.OptimizeBranches();
 
-            if (mbaApplied)
+            if (mbaApplied || isStatelessXor)
                 body.KeepOldMaxStack = false;
 
             if (body.InitLocals == false && body.Variables.Count > 0)
@@ -325,6 +413,66 @@ public class ConstantEncryptionObfuscator : IObfuscator
         var local = new Local(method.Module.CorLibTypes.Int32);
         method.Body.Variables.Add(local);
         return local;
+    }
+
+    private static Local AddInt64Local(MethodDef method)
+    {
+        var local = new Local(method.Module.CorLibTypes.Int64);
+        method.Body.Variables.Add(local);
+        return local;
+    }
+
+    private static void EmitMbaInt64Constant(
+        IList<Instruction> instructions,
+        ref int instructionIndex,
+        long value,
+        MemberRefUser tickCountMethod,
+        Local tmpL,
+        ref int encryptedCount)
+    {
+        long k1;
+        do
+        {
+            k1 = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+        }
+        while (k1 == 0 || k1 == value);
+
+        var k2 = unchecked(value - k1);
+
+        // Encode value as (x ^ k2) + ((x & k2) << 1) where x = k1 ^ (long)((TickCount * (TickCount + 1)) & 1).
+        // Mutating the original instruction in-place preserves any branch targets landing on it.
+        var original = instructions[instructionIndex];
+        original.OpCode = OpCodes.Ldc_I8;
+        original.Operand = k1;
+
+        var tail = new Instruction[]
+        {
+            Instruction.Create(OpCodes.Call, tickCountMethod),
+            Instruction.Create(OpCodes.Dup),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.Add),
+            Instruction.Create(OpCodes.Mul),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.And),
+            Instruction.Create(OpCodes.Conv_I8),
+            Instruction.Create(OpCodes.Xor),
+            Instruction.Create(OpCodes.Stloc, tmpL),
+            Instruction.Create(OpCodes.Ldloc, tmpL),
+            Instruction.Create(OpCodes.Ldc_I8, k2),
+            Instruction.Create(OpCodes.Xor),
+            Instruction.Create(OpCodes.Ldloc, tmpL),
+            Instruction.Create(OpCodes.Ldc_I8, k2),
+            Instruction.Create(OpCodes.And),
+            Instruction.Create(OpCodes.Ldc_I4_1),
+            Instruction.Create(OpCodes.Shl),
+            Instruction.Create(OpCodes.Add)
+        };
+
+        for (var j = 0; j < tail.Length; j++)
+            instructions.Insert(instructionIndex + 1 + j, tail[j]);
+
+        instructionIndex += tail.Length;
+        encryptedCount++;
     }
 
     private static void EmitMbaConstant(
@@ -1131,6 +1279,50 @@ public class ConstantEncryptionObfuscator : IObfuscator
         }
     }
 
+    private static void EmitStatelessEncryptedInt32(
+        IList<Instruction> instructions,
+        ref int instructionIndex,
+        int rawValue,
+        in StatelessKeySchedule schedule,
+        MethodDef decryptMethod,
+        ref int encryptedCount,
+        ref int decryptorCallsEmitted)
+    {
+        var salt = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+        var encoded = EncryptStatelessInt32(rawValue, salt, schedule);
+        var maskedSalt = salt ^ schedule.IndexXor;
+
+        ObfuscatorHelpers.SetLdcI4(instructions[instructionIndex], encoded);
+        instructions.Insert(instructionIndex + 1, Instruction.CreateLdcI4(maskedSalt));
+        instructions.Insert(instructionIndex + 2, Instruction.Create(OpCodes.Call, decryptMethod));
+        instructionIndex += 2;
+        encryptedCount++;
+        decryptorCallsEmitted++;
+    }
+
+    private static void EmitStatelessEncryptedInt64(
+        IList<Instruction> instructions,
+        ref int instructionIndex,
+        long rawValue,
+        in StatelessKeySchedule schedule,
+        MethodDef decryptMethod,
+        ref int encryptedCount,
+        ref int decryptorCallsEmitted)
+    {
+        var salt = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+        var encoded = EncryptStatelessInt64(rawValue, salt, schedule);
+        var maskedSalt = salt ^ schedule.IndexXor64;
+
+        var instr = instructions[instructionIndex];
+        instr.OpCode = OpCodes.Ldc_I8;
+        instr.Operand = encoded;
+        instructions.Insert(instructionIndex + 1, Instruction.Create(OpCodes.Ldc_I8, maskedSalt));
+        instructions.Insert(instructionIndex + 2, Instruction.Create(OpCodes.Call, decryptMethod));
+        instructionIndex += 2;
+        encryptedCount++;
+        decryptorCallsEmitted++;
+    }
+
     private static void EmitEncryptedConstant(
         IList<Instruction> instructions,
         ref int instructionIndex,
@@ -1141,7 +1333,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
         int saltSeed,
         List<byte[]> encryptedConstants,
         MethodDef decryptMethod,
-        ref int encryptedCount)
+        ref int encryptedCount,
+        ref int decryptorCallsEmitted)
     {
         var index = encryptedConstants.Count;
         encryptedConstants.Add(EncryptConstantBytes(rawBytes, key, algorithm, index, saltSeed));
@@ -1150,6 +1343,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         instructions.Insert(instructionIndex + 1, Instruction.Create(OpCodes.Call, decryptMethod));
         instructionIndex++;
         encryptedCount++;
+        decryptorCallsEmitted++;
     }
 
     private static bool IsStringDecryptorIndexLoad(
@@ -1215,6 +1409,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         private readonly TypeDef _decryptorType;
         private readonly FieldDef _keyField;
         private readonly byte[] _key;
+        private readonly StatelessKeySchedule _keySchedule;
         private readonly ConstantEncryptionSettings _settings;
         private readonly int _indexXor;
         private readonly int _saltSeed;
@@ -1225,6 +1420,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         private readonly MethodDef _decryptDouble;
         private readonly MemberRefUser? _tickCountMethod;
         private int _mbaSplitCounter;
+        private int _decryptorCallsEmitted;
         private readonly int _cctorPrefixCount;
         private readonly int _cctorPrefixLocalCount;
         private readonly HashSet<MethodDef> _skippedMethods;
@@ -1235,6 +1431,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             TypeDef decryptorType,
             FieldDef keyField,
             byte[] key,
+            StatelessKeySchedule keySchedule,
             ConstantEncryptionSettings settings,
             int indexXor,
             int saltSeed,
@@ -1245,6 +1442,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             MethodDef decryptDouble,
             MemberRefUser? tickCountMethod,
             int mbaSplitCounter,
+            int decryptorCallsEmitted,
             int cctorPrefixCount,
             int cctorPrefixLocalCount,
             HashSet<MethodDef> skippedMethods)
@@ -1254,6 +1452,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             _decryptorType = decryptorType;
             _keyField = keyField;
             _key = key;
+            _keySchedule = keySchedule;
             _settings = settings;
             _indexXor = indexXor;
             _saltSeed = saltSeed;
@@ -1264,6 +1463,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             _decryptDouble = decryptDouble;
             _tickCountMethod = tickCountMethod;
             _mbaSplitCounter = mbaSplitCounter;
+            _decryptorCallsEmitted = decryptorCallsEmitted;
             _cctorPrefixCount = cctorPrefixCount;
             _cctorPrefixLocalCount = cctorPrefixLocalCount;
             _skippedMethods = skippedMethods;
@@ -1272,6 +1472,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         public int EncryptDroppedMethods(IEnumerable<MethodDef> droppedMethods, CancellationToken cancellationToken)
         {
             var added = 0;
+            var callsBefore = _decryptorCallsEmitted;
             foreach (var method in droppedMethods)
             {
                 if (!_skippedMethods.Remove(method) || !method.HasBody)
@@ -1280,6 +1481,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 added += EncryptMethodConstants(
                     method,
                     _key,
+                    _keySchedule,
                     _settings,
                     _indexXor,
                     _saltSeed,
@@ -1290,22 +1492,30 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     _decryptDouble,
                     _tickCountMethod,
                     ref _mbaSplitCounter,
+                    ref _decryptorCallsEmitted,
                     _context,
                     cancellationToken);
             }
 
-            if (added > 0 && _encryptedConstants.Count > 0)
+            if (_decryptorCallsEmitted > callsBefore)
             {
-                var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
-                var trailingUnmask = cctorBody is not null
-                    ? DecryptorIl.ExtractTrailingUnmask(cctorBody, _cctorPrefixCount, _keyField)
-                    : null;
-                if (!_module.Types.Contains(_decryptorType))
+                if (_settings.Algorithm == EncryptionAlgorithm.Aes256)
+                {
+                    var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
+                    var trailingUnmask = cctorBody is not null
+                        ? DecryptorIl.ExtractTrailingUnmask(cctorBody, _cctorPrefixCount, _keyField)
+                        : null;
+                    if (!_module.Types.Contains(_decryptorType))
+                        RuntimeInjection.AddType(_context, _decryptorType);
+                    StoreEncryptedConstants(
+                        _module, _decryptorType, _encryptedConstants, _cctorPrefixCount, _cctorPrefixLocalCount);
+                    if (trailingUnmask is { } unmask && cctorBody is not null)
+                        DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
+                }
+                else if (!_module.Types.Contains(_decryptorType))
+                {
                     RuntimeInjection.AddType(_context, _decryptorType);
-                StoreEncryptedConstants(
-                    _module, _decryptorType, _encryptedConstants, _cctorPrefixCount, _cctorPrefixLocalCount);
-                if (trailingUnmask is { } unmask && cctorBody is not null)
-                    DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
+                }
             }
 
             return added;
@@ -1483,6 +1693,80 @@ public class ConstantEncryptionObfuscator : IObfuscator
         return result;
     }
 
+    private static (uint K0, uint K1, uint K2, uint K3) DeriveRoundKeys32(
+        uint salt, ulong r0, ulong r1, ulong r2, ulong r3)
+    {
+        unchecked
+        {
+            var st = (ulong)salt ^ r0;
+            st = BitOperations.RotateLeft(st, 17) + r1;
+            var k0 = (uint)(st ^ (st >> 32));
+            st = BitOperations.RotateLeft(st, 29) ^ r2;
+            var k1 = (uint)(st ^ (st >> 32));
+            st = BitOperations.RotateLeft(st, 13) + r3;
+            var k2 = (uint)(st ^ (st >> 32));
+            st = BitOperations.RotateLeft(st, 41) ^ r0;
+            var k3 = (uint)(st ^ (st >> 32));
+            return (k0, k1, k2, k3);
+        }
+    }
+
+    private static (ulong K0, ulong K1, ulong K2, ulong K3) DeriveRoundKeys64(
+        ulong salt, ulong r0, ulong r1, ulong r2, ulong r3)
+    {
+        unchecked
+        {
+            var st = salt ^ r0;
+            st = BitOperations.RotateLeft(st, 17) + r1;
+            var k0 = st ^ r0;
+            st = BitOperations.RotateLeft(st, 29) ^ r2;
+            var k1 = st + r1;
+            st = BitOperations.RotateLeft(st, 13) + r3;
+            var k2 = st ^ r2;
+            st = BitOperations.RotateLeft(st, 41) ^ r0;
+            var k3 = st + r3;
+            return (k0, k1, k2, k3);
+        }
+    }
+
+    private static int EncryptStatelessInt32(int value, int salt, in StatelessKeySchedule schedule)
+    {
+        var (k0, k1, k2, k3) = DeriveRoundKeys32(
+            unchecked((uint)salt), schedule.R0, schedule.R1, schedule.R2, schedule.R3);
+        unchecked
+        {
+            var v = (uint)value;
+            v = BitOperations.RotateLeft(v + k0, 7) ^ k1;
+            v = BitOperations.RotateLeft(v + k1, 11);
+            v ^= v >> 17;
+            v ^= k2;
+            v = BitOperations.RotateLeft(v + k2, 15);
+            v ^= v >> 19;
+            v ^= k3;
+            v = BitOperations.RotateLeft(v + k3, 5) ^ k0;
+            return (int)v;
+        }
+    }
+
+    private static long EncryptStatelessInt64(long value, long salt, in StatelessKeySchedule schedule)
+    {
+        var (k0, k1, k2, k3) = DeriveRoundKeys64(
+            unchecked((ulong)salt), schedule.R0, schedule.R1, schedule.R2, schedule.R3);
+        unchecked
+        {
+            var v = (ulong)value;
+            v = BitOperations.RotateLeft(v + k0, 13) ^ k1;
+            v = BitOperations.RotateLeft(v + k1, 23);
+            v ^= v >> 33;
+            v ^= k2;
+            v = BitOperations.RotateLeft(v + k2, 31);
+            v ^= v >> 37;
+            v ^= k3;
+            v = BitOperations.RotateLeft(v + k3, 11) ^ k0;
+            return (long)v;
+        }
+    }
+
     #endregion
 
     #region Decryptor Injection
@@ -1490,9 +1774,9 @@ public class ConstantEncryptionObfuscator : IObfuscator
     private static TypeDef CreateDecryptorType(
         ModuleDef module,
         EncryptionAlgorithm algorithm,
-        int saltSeed,
         out FieldDef keyField,
-        out FieldDef indexXorField)
+        out FieldDef indexXorField,
+        out FieldDef[] roundFields)
     {
         // Create internal static class for decryption
         var typeDef = new TypeDefUser(
@@ -1502,7 +1786,6 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
         typeDef.Attributes = TypeAttributes.NotPublic | TypeAttributes.Sealed | TypeAttributes.Abstract;
 
-        // Add key field
         keyField = new FieldDefUser(
             "_k",
             new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
@@ -1515,7 +1798,32 @@ public class ConstantEncryptionObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(indexXorField);
 
-        // Add encrypted data field (byte[][])
+        if (algorithm == EncryptionAlgorithm.Xor)
+        {
+            // Stateless zero-allocation mode: 4 ulong round keys derived from _k in .cctor,
+            // zero _d byte[][] or _cm/_ci/_cl/_cf/_cd cache arrays, zero heap allocations.
+            roundFields = new FieldDef[4];
+            for (var r = 0; r < 4; r++)
+            {
+                roundFields[r] = new FieldDefUser(
+                    $"_r{r}",
+                    new FieldSig(module.CorLibTypes.UInt64),
+                    FieldAttributes.Private | FieldAttributes.Static);
+                typeDef.Fields.Add(roundFields[r]);
+            }
+
+            var decryptInt32 = CreateStatelessDecryptInt32(module, indexXorField, roundFields);
+            var decryptInt64 = CreateStatelessDecryptInt64(module, indexXorField, roundFields);
+            typeDef.Methods.Add(decryptInt32);
+            typeDef.Methods.Add(decryptInt64);
+            typeDef.Methods.Add(CreateStatelessDecryptSingle(module, decryptInt32));
+            typeDef.Methods.Add(CreateStatelessDecryptDouble(module, decryptInt64));
+            return typeDef;
+        }
+
+        roundFields = Array.Empty<FieldDef>();
+
+        // Explicit Aes256 mode: keep pre-computed cached _d + _cm/_ci/_cl/_cf/_cd arrays.
         var byteArrayType = new SZArraySig(module.CorLibTypes.Byte);
         var dataField = new FieldDefUser(
             "_d",
@@ -1523,7 +1831,6 @@ public class ConstantEncryptionObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
         typeDef.Fields.Add(dataField);
 
-        // Per-index decrypted value caches and initialization bitmask (allocated in .cctor).
         var maskField = new FieldDefUser(
             "_cm",
             new FieldSig(new SZArraySig(module.CorLibTypes.Byte)),
@@ -1550,27 +1857,21 @@ public class ConstantEncryptionObfuscator : IObfuscator
         typeDef.Fields.Add(floatCacheField);
         typeDef.Fields.Add(doubleCacheField);
 
-        // Algorithm-aware decryptor: AES uses per-entry random IV; XOR mixes the constant index
-        // and per-build saltSeed via a 32-bit ARX function so identical/short constants never share a static pad.
-        var isAes = algorithm == EncryptionAlgorithm.Aes256;
-        var bytesDecrypt = isAes
-            ? DecryptorIl.CreateAesDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static)
-            : DecryptorIl.CreateIndexedXorDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static, saltSeed);
+        var bytesDecrypt = DecryptorIl.CreateAesDecryptBytes(module, "D", MethodAttributes.Private | MethodAttributes.Static);
         typeDef.Methods.Add(bytesDecrypt);
 
-        // Add decrypt methods for each type
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptInt32", module.CorLibTypes.Int32, "ToInt32",
-            keyField, indexXorField, dataField, intCacheField, maskField, OpCodes.Ldelem_I4, OpCodes.Stelem_I4, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, intCacheField, maskField, OpCodes.Ldelem_I4, OpCodes.Stelem_I4, bytesDecrypt, passIndex: false));
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptInt64", module.CorLibTypes.Int64, "ToInt64",
-            keyField, indexXorField, dataField, longCacheField, maskField, OpCodes.Ldelem_I8, OpCodes.Stelem_I8, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, longCacheField, maskField, OpCodes.Ldelem_I8, OpCodes.Stelem_I8, bytesDecrypt, passIndex: false));
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptSingle", module.CorLibTypes.Single, "ToSingle",
-            keyField, indexXorField, dataField, floatCacheField, maskField, OpCodes.Ldelem_R4, OpCodes.Stelem_R4, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, floatCacheField, maskField, OpCodes.Ldelem_R4, OpCodes.Stelem_R4, bytesDecrypt, passIndex: false));
         typeDef.Methods.Add(CreateNumericDecryptMethod(
             module, "DecryptDouble", module.CorLibTypes.Double, "ToDouble",
-            keyField, indexXorField, dataField, doubleCacheField, maskField, OpCodes.Ldelem_R8, OpCodes.Stelem_R8, bytesDecrypt, passIndex: !isAes));
+            keyField, indexXorField, dataField, doubleCacheField, maskField, OpCodes.Ldelem_R8, OpCodes.Stelem_R8, bytesDecrypt, passIndex: false));
 
         return typeDef;
     }
@@ -1580,8 +1881,10 @@ public class ConstantEncryptionObfuscator : IObfuscator
         TypeDef typeDef,
         FieldDef keyField,
         FieldDef indexXorField,
+        FieldDef[] roundFields,
         byte[] embeddedKey,
-        int indexXor,
+        in StatelessKeySchedule keySchedule,
+        EncryptionAlgorithm algorithm,
         out int cctorPrefixCount,
         out int cctorPrefixLocalCount)
     {
@@ -1593,14 +1896,310 @@ public class ConstantEncryptionObfuscator : IObfuscator
         var cctorBody = new CilBody { InitLocals = true };
         cctor.Body = cctorBody;
         DecryptorIl.EmitEncodedKey(cctorBody, module, keyField, embeddedKey);
-        cctorBody.Instructions.Add(Instruction.CreateLdcI4(indexXor));
-        cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
+
+        if (algorithm == EncryptionAlgorithm.Xor)
+        {
+            for (var r = 0; r < 4; r++)
+                EmitDeriveUInt64FromKey(cctorBody, keyField, roundFields[r], r * 8);
+
+            // Mask _x using _r0 ^ _r2 derived from the unmasked _k so _x also depends on AntiTamper bridge integrity.
+            var encodedX = keySchedule.IndexXor ^ unchecked((int)(keySchedule.R0 ^ keySchedule.R2));
+            cctorBody.Instructions.Add(Instruction.CreateLdcI4(encodedX));
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, roundFields[0]));
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, roundFields[2]));
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
+        }
+        else
+        {
+            cctorBody.Instructions.Add(Instruction.CreateLdcI4(keySchedule.IndexXor));
+            cctorBody.Instructions.Add(Instruction.Create(OpCodes.Stsfld, indexXorField));
+        }
+
         cctorPrefixCount = cctorBody.Instructions.Count;
         cctorPrefixLocalCount = cctorBody.Variables.Count;
         cctorBody.Instructions.Add(Instruction.Create(OpCodes.Ret));
         cctorBody.UpdateInstructionOffsets();
         typeDef.Methods.Add(cctor);
         return cctor;
+    }
+
+    private static void EmitDeriveUInt64FromKey(CilBody body, FieldDef keyField, FieldDef roundField, int baseIndex)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
+        body.Instructions.Add(Instruction.CreateLdcI4(baseIndex));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U8));
+        for (var b = 1; b < 8; b++)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));
+            body.Instructions.Add(Instruction.CreateLdcI4(baseIndex + b));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_U8));
+            body.Instructions.Add(Instruction.CreateLdcI4(b * 8));
+            body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+            body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        }
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, roundField));
+    }
+
+    private static MethodDef CreateStatelessDecryptInt32(
+        ModuleDef module,
+        FieldDef indexXorField,
+        FieldDef[] roundFields)
+    {
+        var method = new MethodDefUser(
+            "DecryptInt32",
+            MethodSig.CreateStatic(module.CorLibTypes.Int32, module.CorLibTypes.Int32, module.CorLibTypes.Int32),
+            MethodAttributes.Assembly | MethodAttributes.Static);
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var vLocal = new Local(module.CorLibTypes.UInt32);
+        var stLocal = new Local(module.CorLibTypes.UInt64);
+        var k0Local = new Local(module.CorLibTypes.UInt32);
+        var k1Local = new Local(module.CorLibTypes.UInt32);
+        var k2Local = new Local(module.CorLibTypes.UInt32);
+        var k3Local = new Local(module.CorLibTypes.UInt32);
+        foreach (var local in new[] { vLocal, stLocal, k0Local, k1Local, k2Local, k3Local })
+            body.Variables.Add(local);
+
+        // st = (ulong)(uint)(maskedSalt ^ _x) ^ _r0
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, indexXorField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, roundFields[0]));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, stLocal));
+
+        EmitStatelessKeyScheduleIl(body, stLocal, roundFields, is64Bit: false, k0Local, k1Local, k2Local, k3Local);
+
+        // Inverse 4-round ARX decryption on 32-bit block
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, vLocal));
+
+        // Round 3 inv: v ^= k0; v = RotR32(v, 5); v -= k3;
+        EmitDecryptArxRound(body, vLocal, k0Local, xorshift: 0, rotRight: 5, subKey: k3Local, is64Bit: false);
+        // Round 2 inv: v ^= k3; v ^= v >> 19; v = RotR32(v, 15); v -= k2;
+        EmitDecryptArxRound(body, vLocal, k3Local, xorshift: 19, rotRight: 15, subKey: k2Local, is64Bit: false);
+        // Round 1 inv: v ^= k2; v ^= v >> 17; v = RotR32(v, 11); v -= k1;
+        EmitDecryptArxRound(body, vLocal, k2Local, xorshift: 17, rotRight: 11, subKey: k1Local, is64Bit: false);
+        // Round 0 inv: v ^= k1; v = RotR32(v, 7); v -= k0;
+        EmitDecryptArxRound(body, vLocal, k1Local, xorshift: 0, rotRight: 7, subKey: k0Local, is64Bit: false);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateStatelessDecryptInt64(
+        ModuleDef module,
+        FieldDef indexXorField,
+        FieldDef[] roundFields)
+    {
+        var method = new MethodDefUser(
+            "DecryptInt64",
+            MethodSig.CreateStatic(module.CorLibTypes.Int64, module.CorLibTypes.Int64, module.CorLibTypes.Int64),
+            MethodAttributes.Assembly | MethodAttributes.Static);
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var vLocal = new Local(module.CorLibTypes.UInt64);
+        var stLocal = new Local(module.CorLibTypes.UInt64);
+        var k0Local = new Local(module.CorLibTypes.UInt64);
+        var k1Local = new Local(module.CorLibTypes.UInt64);
+        var k2Local = new Local(module.CorLibTypes.UInt64);
+        var k3Local = new Local(module.CorLibTypes.UInt64);
+        foreach (var local in new[] { vLocal, stLocal, k0Local, k1Local, k2Local, k3Local })
+            body.Variables.Add(local);
+
+        // st = ((ulong)maskedSalt ^ (((ulong)(uint)_x << 32) | (ulong)(uint)_x)) ^ _r0
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, indexXorField));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Dup));
+        body.Instructions.Add(Instruction.CreateLdcI4(32));
+        body.Instructions.Add(Instruction.Create(OpCodes.Shl));
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, roundFields[0]));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, stLocal));
+
+        EmitStatelessKeyScheduleIl(body, stLocal, roundFields, is64Bit: true, k0Local, k1Local, k2Local, k3Local);
+
+        // Inverse 4-round ARX decryption on 64-bit block
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, vLocal));
+
+        // Round 3 inv: v ^= k0; v = RotR64(v, 11); v -= k3;
+        EmitDecryptArxRound(body, vLocal, k0Local, xorshift: 0, rotRight: 11, subKey: k3Local, is64Bit: true);
+        // Round 2 inv: v ^= k3; v ^= v >> 37; v = RotR64(v, 31); v -= k2;
+        EmitDecryptArxRound(body, vLocal, k3Local, xorshift: 37, rotRight: 31, subKey: k2Local, is64Bit: true);
+        // Round 1 inv: v ^= k2; v ^= v >> 33; v = RotR64(v, 23); v -= k1;
+        EmitDecryptArxRound(body, vLocal, k2Local, xorshift: 33, rotRight: 23, subKey: k1Local, is64Bit: true);
+        // Round 0 inv: v ^= k1; v = RotR64(v, 13); v -= k0;
+        EmitDecryptArxRound(body, vLocal, k1Local, xorshift: 0, rotRight: 13, subKey: k0Local, is64Bit: true);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I8));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateStatelessDecryptSingle(ModuleDef module, MethodDef decryptInt32)
+    {
+        var method = new MethodDefUser(
+            "DecryptSingle",
+            MethodSig.CreateStatic(module.CorLibTypes.Single, module.CorLibTypes.Int32, module.CorLibTypes.Int32),
+            MethodAttributes.Assembly | MethodAttributes.Static);
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, decryptInt32));
+        if (FrameworkReferences.IsModernNet(module))
+        {
+            var bitConverterRef = FrameworkReferences.Type(module, "System", "BitConverter");
+            var int32BitsToSingle = new MemberRefUser(
+                module,
+                "Int32BitsToSingle",
+                MethodSig.CreateStatic(module.CorLibTypes.Single, module.CorLibTypes.Int32),
+                bitConverterRef);
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, int32BitsToSingle));
+        }
+        else
+        {
+            var bitsLocal = new Local(module.CorLibTypes.Int32);
+            body.Variables.Add(bitsLocal);
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, bitsLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloca_S, bitsLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldind_R4));
+        }
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static MethodDef CreateStatelessDecryptDouble(ModuleDef module, MethodDef decryptInt64)
+    {
+        var method = new MethodDefUser(
+            "DecryptDouble",
+            MethodSig.CreateStatic(module.CorLibTypes.Double, module.CorLibTypes.Int64, module.CorLibTypes.Int64),
+            MethodAttributes.Assembly | MethodAttributes.Static);
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var bitConverterRef = FrameworkReferences.Type(module, "System", "BitConverter");
+        var int64BitsToDouble = new MemberRefUser(
+            module,
+            "Int64BitsToDouble",
+            MethodSig.CreateStatic(module.CorLibTypes.Double, module.CorLibTypes.Int64),
+            bitConverterRef);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, decryptInt64));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, int64BitsToDouble));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
+    private static void EmitStatelessKeyScheduleIl(
+        CilBody body,
+        Local stLocal,
+        FieldDef[] roundFields,
+        bool is64Bit,
+        Local k0Local,
+        Local k1Local,
+        Local k2Local,
+        Local k3Local)
+    {
+        var steps = new (int Rot, int StFieldIdx, OpCode StOp, int KeyFieldIdx, OpCode KeyOp, Local OutLocal)[]
+        {
+            (17, 1, OpCodes.Add, 0, OpCodes.Xor, k0Local),
+            (29, 2, OpCodes.Xor, 1, OpCodes.Add, k1Local),
+            (13, 3, OpCodes.Add, 2, OpCodes.Xor, k2Local),
+            (41, 0, OpCodes.Xor, 3, OpCodes.Add, k3Local)
+        };
+
+        foreach (var (rot, stFieldIdx, stOp, keyFieldIdx, keyOp, outLocal) in steps)
+        {
+            EmitRotateIl(body, stLocal, rot, left: true, bitWidth: 64);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, roundFields[stFieldIdx]));
+            body.Instructions.Add(Instruction.Create(stOp));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, stLocal));
+
+            if (is64Bit)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, roundFields[keyFieldIdx]));
+                body.Instructions.Add(Instruction.Create(keyOp));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, outLocal));
+            }
+            else
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, stLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(32));
+                body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
+                body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_U4));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, outLocal));
+            }
+        }
+    }
+
+    private static void EmitDecryptArxRound(
+        CilBody body, Local vLocal, Local xorKey, int xorshift, int rotRight, Local subKey, bool is64Bit)
+    {
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, xorKey));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, vLocal));
+
+        if (xorshift > 0)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vLocal));
+            body.Instructions.Add(Instruction.CreateLdcI4(xorshift));
+            body.Instructions.Add(Instruction.Create(OpCodes.Shr_Un));
+            body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, vLocal));
+        }
+
+        EmitRotateIl(body, vLocal, rotRight, left: false, bitWidth: is64Bit ? 64 : 32);
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, vLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, subKey));
+        body.Instructions.Add(Instruction.Create(OpCodes.Sub));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, vLocal));
+    }
+
+    private static void EmitRotateIl(CilBody body, Local valueLocal, int shift, bool left, int bitWidth)
+    {
+        var firstOp = left ? OpCodes.Shl : OpCodes.Shr_Un;
+        var secondOp = left ? OpCodes.Shr_Un : OpCodes.Shl;
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, valueLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(shift));
+        body.Instructions.Add(Instruction.Create(firstOp));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, valueLocal));
+        body.Instructions.Add(Instruction.CreateLdcI4(bitWidth - shift));
+        body.Instructions.Add(Instruction.Create(secondOp));
+        body.Instructions.Add(Instruction.Create(OpCodes.Or));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, valueLocal));
     }
 
     /// <summary>

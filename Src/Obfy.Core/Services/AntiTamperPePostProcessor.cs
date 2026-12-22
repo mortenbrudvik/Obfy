@@ -19,13 +19,70 @@ public sealed class AntiTamperPePostProcessor : IPePostProcessor
         if (context.AntiTamperMetadata.InMemoryIlMethods.Count > 0)
             PatchInMemoryIlHash(pePath, context.AntiTamperMetadata);
 
-        AssemblyHashComputer.PatchIntegrityHash(pePath);
+        PatchIntegrityHash(pePath, context.AntiTamperMetadata);
+    }
+
+    private static void PatchIntegrityHash(string pePath, AntiTamperMetadata metadata)
+    {
+        if (metadata.BlobField is not { } targetField ||
+            metadata.Marker is not { Length: AssemblyHashComputer.MagicSize } expectedMarker)
+        {
+            AssemblyHashComputer.PatchIntegrityHash(pePath);
+            return;
+        }
+
+        var bytes = File.ReadAllBytes(pePath);
+        var hasBridge = metadata.IsIntegrityBridge;
+        var expectedBlobSize = hasBridge ? AssemblyHashComputer.BridgeBlobSize : AssemblyHashComputer.BlobSize;
+
+        int blobOffset;
+        using (var loaded = ModuleDefMD.Load(bytes))
+        {
+            var resolvedField = ResolveWrittenField(loaded, targetField);
+            if (resolvedField is null || !resolvedField.HasFieldRVA || resolvedField.RVA == 0)
+            {
+                throw new InvalidOperationException(
+                    $"Could not resolve anti-tamper blob field '{targetField.DeclaringType?.FullName}::{targetField.Name}' in written PE.");
+            }
+
+            var rva = (uint)resolvedField.RVA;
+            blobOffset = MethodBodyPeEncryptor.RvaToOffset(bytes, rva);
+            if (blobOffset < 0 || (long)blobOffset + expectedBlobSize > bytes.Length)
+            {
+                throw new InvalidOperationException(
+                    $"Anti-tamper blob RVA 0x{rva:X} maps outside the PE image (offset={blobOffset}, size={expectedBlobSize}).");
+            }
+
+            if (resolvedField.InitialValue is { Length: > 0 } initial && initial.Length != expectedBlobSize)
+            {
+                throw new InvalidOperationException(
+                    $"Anti-tamper blob size {initial.Length} does not match expected size {expectedBlobSize}.");
+            }
+
+            if (!bytes.AsSpan(blobOffset, AssemblyHashComputer.MagicSize).SequenceEqual(expectedMarker))
+            {
+                throw new InvalidOperationException(
+                    "Anti-tamper blob marker at resolved RVA does not match the expected per-build marker.");
+            }
+        }
+
+        var hashOffset = blobOffset + AssemblyHashComputer.MagicSize;
+        var hash = AssemblyHashComputer.ComputeIntegrityHash(bytes, hashOffset, hasBridge);
+        Buffer.BlockCopy(hash, 0, bytes, hashOffset, AssemblyHashComputer.HashSize);
+        if (hasBridge)
+        {
+            for (var i = 0; i < AssemblyHashComputer.BridgeSecretSize; i++)
+                bytes[hashOffset + AssemblyHashComputer.HashSize + i] ^= hash[i];
+        }
+
+        File.WriteAllBytes(pePath, bytes);
     }
 
     private static void PatchInMemoryIlHash(string pePath, AntiTamperMetadata metadata)
     {
         var bytes = File.ReadAllBytes(pePath);
         byte[] expectedIlHash;
+        var ilHashOffset = -1;
         using (var loaded = ModuleDefMD.Load(bytes))
         {
             Dictionary<string, MethodDef>? methodsByFullName = null;
@@ -56,11 +113,51 @@ public sealed class AntiTamperPePostProcessor : IPePostProcessor
             }
 
             expectedIlHash = hasher.GetHashAndReset();
+
+            if (metadata.IlBlobField is { } targetIlField)
+            {
+                var resolvedIlField = ResolveWrittenField(loaded, targetIlField);
+                if (resolvedIlField is null || !resolvedIlField.HasFieldRVA || resolvedIlField.RVA == 0)
+                    throw new InvalidOperationException($"Could not resolve anti-tamper IL blob field '{targetIlField.FullName}'.");
+
+                var ilBlobOffset = MethodBodyPeEncryptor.RvaToOffset(bytes, (uint)resolvedIlField.RVA);
+                if (ilBlobOffset < 0 || (long)ilBlobOffset + AntiTamperMetadata.IlBlobSize > bytes.Length)
+                    throw new InvalidOperationException("Anti-tamper IL blob RVA maps outside the PE image.");
+
+                if (!bytes.AsSpan(ilBlobOffset, AntiTamperMetadata.IlMagicSize).SequenceEqual(metadata.IlHashMagic))
+                    throw new InvalidOperationException("Anti-tamper IL blob marker at resolved RVA does not match expected marker.");
+
+                ilHashOffset = ilBlobOffset + AntiTamperMetadata.IlMagicSize;
+            }
         }
 
-        var ilHashOffset = FindUniqueIlHashOffset(bytes, metadata.IlHashMagic);
+        if (ilHashOffset < 0)
+            ilHashOffset = FindUniqueIlHashOffset(bytes, metadata.IlHashMagic);
+
         Buffer.BlockCopy(expectedIlHash, 0, bytes, ilHashOffset, AntiTamperMetadata.IlHashSize);
         File.WriteAllBytes(pePath, bytes);
+    }
+
+    private static FieldDef? ResolveWrittenField(ModuleDefMD loaded, FieldDef target)
+    {
+        var targetDeclaringType = target.DeclaringType?.FullName;
+        var targetName = target.Name.String;
+        if (string.IsNullOrEmpty(targetDeclaringType) || string.IsNullOrEmpty(targetName))
+            return null;
+
+        foreach (var type in loaded.GetTypes())
+        {
+            if (!string.Equals(type.FullName, targetDeclaringType, StringComparison.Ordinal))
+                continue;
+
+            foreach (var field in type.Fields)
+            {
+                if (string.Equals(field.Name.String, targetName, StringComparison.Ordinal))
+                    return field;
+            }
+        }
+
+        return null;
     }
 
     private static int FindUniqueIlHashOffset(byte[] peBytes, byte[] magic)

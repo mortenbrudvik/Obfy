@@ -70,6 +70,7 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                 : module.Assembly.Name.String;
             var searchDirs = BuildSearchDirectories(inputDir, context.DependencySearchDirectories);
             var key = EncryptionHelper.GenerateKey(EncryptionAlgorithm.Xor);
+            var embeddedMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             var embedded = 0;
 
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -122,15 +123,18 @@ public class DependencyEmbeddingObfuscator : IObfuscator
                 var rawBytes = File.ReadAllBytes(path);
                 EnqueueTransitiveRefs(rawBytes, visited, queue);
 
-                var compressedPayload = CompressWithLengthHeader(rawBytes);
-                var encryptedBytes = EncryptionHelper.EncryptBytesSaltedXor(compressedPayload, key);
+                var encryptedBytes = EncodeEmbeddedPayload(rawBytes, key);
                 module.Resources.Add(new EmbeddedResource(resourceName, encryptedBytes));
+                embeddedMap[simple] = resourceName;
                 embedded++;
                 stats.AssembliesEmbedded++;
             }
 
             if (embedded > 0)
+            {
+                context.EmbeddedDependencies = new EmbeddedDependencyManifest(key, embeddedMap);
                 InjectResolver(module, context, key);
+            }
             else
             {
                 const string unused =
@@ -276,6 +280,18 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         {
             // Non-PE or synthetic test payloads still embed cleanly without transitive refs.
         }
+    }
+
+    /// <summary>
+    /// Compresses and encrypts raw dependency bytes in the exact wire format decoded by the
+    /// injected <c>&lt;Embed&gt;</c> resolver.
+    /// </summary>
+    internal static byte[] EncodeEmbeddedPayload(byte[] rawAssemblyBytes, byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(rawAssemblyBytes);
+        ArgumentNullException.ThrowIfNull(key);
+        var compressedPayload = CompressWithLengthHeader(rawAssemblyBytes);
+        return EncryptionHelper.EncryptBytesSaltedXor(compressedPayload, key);
     }
 
     private static byte[] CompressWithLengthHeader(byte[] rawBytes)

@@ -76,6 +76,10 @@ public class AntiDebugObfuscator : IObfuscator
                 RuntimeInjection.AppendHelperModuleInitializerCall(context, module, checkMethod);
                 stats.ProtectionsApplied++;
 
+                var entryPoint = module.EntryPoint;
+                var entryPointAllowed = false;
+                var eligibleMethods = new List<MethodDef>();
+
                 foreach (var type in module.GetTypes())
                 {
                     if (type == antiDebugType || RuntimeInjection.IsInjectedHelper(context, type))
@@ -86,10 +90,65 @@ public class AntiDebugObfuscator : IObfuscator
                     foreach (var method in type.Methods)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        if (!IsEligibleMethodBody(method))
+                            continue;
+                        if (method.IsStaticConstructor && type.IsGlobalModuleType)
+                            continue;
                         if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
                             continue;
+
+                        if (method == entryPoint)
+                        {
+                            entryPointAllowed = true;
+                            continue;
+                        }
+
+                        eligibleMethods.Add(method);
+                    }
+                }
+
+                var userInstrumentedCount = 0;
+                if (entryPointAllowed && entryPoint != null && InjectDebuggerCheck(entryPoint, antiDebugType))
+                {
+                    stats.ProtectionsApplied++;
+                    userInstrumentedCount++;
+                }
+
+                var deferredMethods = new List<MethodDef>();
+                foreach (var method in eligibleMethods)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (QualifiesForDebuggerCheck(method))
+                    {
                         if (InjectDebuggerCheck(method, antiDebugType))
+                        {
                             stats.ProtectionsApplied++;
+                            userInstrumentedCount++;
+                        }
+                    }
+                    else
+                    {
+                        deferredMethods.Add(method);
+                    }
+                }
+
+                // Minimum-coverage fallback so tiny assemblies/libraries still retain >= 2 user call sites.
+                const int minimumUserCallSites = 2;
+                if (userInstrumentedCount < minimumUserCallSites && deferredMethods.Count > 0)
+                {
+                    foreach (var method in deferredMethods
+                                 .OrderByDescending(static m => m.Body.Instructions.Count)
+                                 .ThenBy(static m => m.MDToken.Raw)
+                                 .ThenBy(static m => m.FullName, StringComparer.Ordinal))
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (userInstrumentedCount >= minimumUserCallSites)
+                            break;
+                        if (InjectDebuggerCheck(method, antiDebugType))
+                        {
+                            stats.ProtectionsApplied++;
+                            userInstrumentedCount++;
+                        }
                     }
                 }
 
@@ -1017,6 +1076,49 @@ public class AntiDebugObfuscator : IObfuscator
         }
 
         nextFail = (FailKind)(((int)nextFail + 1) % 3);
+    }
+
+    private static bool IsEligibleMethodBody(MethodDef method) =>
+        method.HasBody &&
+        !method.IsPinvokeImpl &&
+        !method.IsAbstract &&
+        method.Body.Instructions.Count > 0;
+
+    /// <summary>
+    /// Selects non-trivial methods for targeted <c>Check()</c> injection so tiny property
+    /// accessors and trivial leaf helpers are spared unless minimum-coverage fallback needs them.
+    /// </summary>
+    internal static bool QualifiesForDebuggerCheck(MethodDef method)
+    {
+        if (!IsEligibleMethodBody(method))
+            return false;
+
+        if (method.IsGetter || method.IsSetter || method.IsAddOn || method.IsRemoveOn || method.IsFire)
+            return false;
+
+        var instructions = method.Body.Instructions;
+        if (method.IsStaticConstructor)
+            return method.DeclaringType?.IsGlobalModuleType != true && instructions.Count >= 4;
+
+        if (instructions.Count >= 8)
+            return true;
+
+        var callCount = 0;
+        foreach (var instr in instructions)
+        {
+            var flow = instr.OpCode.FlowControl;
+            if (instr.OpCode == OpCodes.Switch || flow is FlowControl.Branch or FlowControl.Cond_Branch)
+                return true;
+
+            if (flow == FlowControl.Call)
+            {
+                callCount++;
+                if (callCount >= 2)
+                    return true;
+            }
+        }
+
+        return false;
     }
 
     private static bool InjectDebuggerCheck(MethodDef method, TypeDef antiDebugType)

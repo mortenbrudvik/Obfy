@@ -1846,8 +1846,60 @@ public class StringEncryptionObfuscator : IObfuscator
         body.UpdateInstructionOffsets();
     }
 
-    internal const char ResourceCipherPrefix = '\u0001';
-    internal const string ResourceCipherTag = "\u0001\u0002\u000E";
+    internal const int ResourceCipherTagLength = 6;
+
+    /// <summary>
+    /// Derives a deterministic, per-build 6-character sentinel tag from <paramref name="key"/>
+    /// (<c>'\u0001'</c> plus five private-use characters in <c>U+E000..U+E0FF</c> from <c>SHA-256(key)</c>)
+    /// so encrypted <c>.resources</c> strings carry no fixed global signature across builds.
+    /// </summary>
+    internal static string DeriveResourceCipherTag(byte[] key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+
+        Span<byte> hash = stackalloc byte[32];
+        SHA256.HashData(key, hash);
+
+        Span<char> tagChars = stackalloc char[ResourceCipherTagLength];
+        tagChars[0] = '\u0001';
+        for (var i = 0; i < ResourceCipherTagLength - 1; i++)
+            tagChars[i + 1] = (char)(0xE000 + hash[i]);
+
+        return new string(tagChars);
+    }
+
+    private static bool IsAlreadyProtectedResourceString(string value, string currentTag)
+    {
+        if (value.StartsWith(currentTag, StringComparison.Ordinal))
+            return true;
+
+        // Recognize prior-build 6-char sentinel tags ('\u0001' + 5 chars in U+E000..U+E0FF)
+        // followed by a valid Base64 payload of >= 8 bytes (minimum SaltedXOR/AES ciphertext size, including MinStringLength = 0 empty strings)
+        // so re-obfuscating protected output does not double-wrap already-encrypted resources.
+        if (value.Length < 18 || value[0] != '\u0001')
+            return false;
+
+        for (var i = 1; i < ResourceCipherTagLength; i++)
+        {
+            if (value[i] is < '\uE000' or > '\uE0FF')
+                return false;
+        }
+
+        var payload = value.AsSpan(ResourceCipherTagLength);
+        if (payload.Length % 4 != 0)
+            return false;
+
+        foreach (var ch in payload)
+        {
+            if (ch is ' ' or '\t' or '\r' or '\n')
+                return false;
+        }
+
+        Span<byte> decoded = payload.Length <= 512
+            ? stackalloc byte[384]
+            : new byte[(payload.Length / 4) * 3];
+        return Convert.TryFromBase64Chars(payload, decoded, out var bytesWritten) && bytesWritten >= 8;
+    }
 
     private bool EncryptResourceStrings(
         ModuleDef module,
@@ -1857,6 +1909,7 @@ public class StringEncryptionObfuscator : IObfuscator
         ObfuscationStatistics stats,
         PipelineContext context)
     {
+        var resourceCipherTag = DeriveResourceCipherTag(key);
         var encryptedAny = false;
         for (var i = 0; i < module.Resources.Count; i++)
         {
@@ -1872,7 +1925,7 @@ public class StringEncryptionObfuscator : IObfuscator
 
             var data = embedded.CreateReader().ToArray();
             var encrypted = TryEncryptResourceFile(
-                data, key, settings, out var rewritten, out var count, out var alreadyProtected, out var error);
+                data, key, resourceCipherTag, settings, out var rewritten, out var count, out var alreadyProtected, out var error);
 
             if (alreadyProtected > 0)
             {
@@ -1916,7 +1969,7 @@ public class StringEncryptionObfuscator : IObfuscator
         }
 
         if (encryptedAny)
-            RewriteResourceManagerGetString(module, decryptorType, context);
+            RewriteResourceManagerGetString(module, decryptorType, resourceCipherTag, context);
 
         return encryptedAny;
     }
@@ -1924,6 +1977,7 @@ public class StringEncryptionObfuscator : IObfuscator
     private static bool TryEncryptResourceFile(
         byte[] data,
         byte[] key,
+        string resourceCipherTag,
         StringEncryptionSettings settings,
         out byte[] rewritten,
         out int count,
@@ -1945,7 +1999,7 @@ public class StringEncryptionObfuscator : IObfuscator
             while (enumerator.MoveNext())
             {
                 var value = enumerator.Value;
-                if (value is string prefixed && prefixed.StartsWith(ResourceCipherTag, StringComparison.Ordinal))
+                if (value is string prefixed && IsAlreadyProtectedResourceString(prefixed, resourceCipherTag))
                 {
                     // Already Obfy ciphertext (a second pass over protected output): keep it as is.
                     alreadyProtected++;
@@ -1956,7 +2010,7 @@ public class StringEncryptionObfuscator : IObfuscator
                     var encryptedBytes = EncryptStringBytes(s, key, settings.Algorithm);
                     writer.AddResource(
                         enumerator.Key.ToString()!,
-                        ResourceCipherTag + Convert.ToBase64String(encryptedBytes));
+                        resourceCipherTag + Convert.ToBase64String(encryptedBytes));
                     count++;
                 }
                 else
@@ -1981,7 +2035,11 @@ public class StringEncryptionObfuscator : IObfuscator
         }
     }
 
-    private static void RewriteResourceManagerGetString(ModuleDef module, TypeDef decryptorType, PipelineContext context)
+    private static void RewriteResourceManagerGetString(
+        ModuleDef module,
+        TypeDef decryptorType,
+        string resourceCipherTag,
+        PipelineContext context)
     {
         var bytesDecrypt = decryptorType.FindMethod("AesDecrypt") ?? decryptorType.FindMethod("XorDecrypt");
         var keyField = decryptorType.FindField("_k");
@@ -1991,7 +2049,7 @@ public class StringEncryptionObfuscator : IObfuscator
         var utf16 = decryptorType.FindMethod("Utf16") ?? DecryptorIl.CreateUtf16ToString(module);
         if (!decryptorType.Methods.Contains(utf16))
             decryptorType.Methods.Add(utf16);
-        var decode = CreateResourceStringDecode(module, bytesDecrypt, keyField, utf16);
+        var decode = CreateResourceStringDecode(module, bytesDecrypt, keyField, utf16, resourceCipherTag);
         decryptorType.Methods.Add(decode);
         var hook = CreateResourceStringHook(module, decode, paramCount: 1);
         var hook2 = CreateResourceStringHook(module, decode, paramCount: 2);
@@ -2099,7 +2157,11 @@ public class StringEncryptionObfuscator : IObfuscator
     }
 
     private static MethodDef CreateResourceStringDecode(
-        ModuleDef module, MethodDef bytesDecrypt, FieldDef keyField, MethodDef utf16ToString)
+        ModuleDef module,
+        MethodDef bytesDecrypt,
+        FieldDef keyField,
+        MethodDef utf16ToString,
+        string resourceCipherTag)
     {
         var convertType = FrameworkReferences.Type(module, "System", "Convert");
         var stringType = FrameworkReferences.Type(module, "System", "String");
@@ -2134,19 +2196,23 @@ public class StringEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, retPlain));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getLength));
-        body.Instructions.Add(Instruction.CreateLdcI4(ResourceCipherTag.Length));
+        body.Instructions.Add(Instruction.CreateLdcI4(resourceCipherTag.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Ble, retPlain));
-        for (var idx = 0; idx < ResourceCipherTag.Length; idx++)
+        for (var idx = 0; idx < resourceCipherTag.Length; idx++)
         {
+            var charMask = RandomNumberGenerator.GetInt32(0x1000, 0xFFFF);
+            var maskedChar = resourceCipherTag[idx] ^ charMask;
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
             body.Instructions.Add(Instruction.CreateLdcI4(idx));
             body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, getChars));
-            body.Instructions.Add(Instruction.CreateLdcI4(ResourceCipherTag[idx]));
+            body.Instructions.Add(Instruction.CreateLdcI4(maskedChar));
+            body.Instructions.Add(Instruction.CreateLdcI4(charMask));
+            body.Instructions.Add(Instruction.Create(OpCodes.Xor));
             body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, retPlain));
         }
 
         body.Instructions.Add(tryStart);
-        body.Instructions.Add(Instruction.CreateLdcI4(ResourceCipherTag.Length));
+        body.Instructions.Add(Instruction.CreateLdcI4(resourceCipherTag.Length));
         body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, substring));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, fromBase64));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, keyField));

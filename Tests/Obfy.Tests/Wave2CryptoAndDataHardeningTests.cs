@@ -465,27 +465,74 @@ public class Wave2CryptoAndDataHardeningTests : IDisposable
 
             var decryptor = module.Types.Single(t => t.Name == "<ConstantDecryptor>");
             decryptor.FindField("_x").ShouldNotBeNull();
-            decryptor.FindField("_cm").ShouldNotBeNull();
-            decryptor.FindField("_ci").ShouldNotBeNull();
-            decryptor.FindField("_cl").ShouldNotBeNull();
-            decryptor.FindField("_cf").ShouldNotBeNull();
-            decryptor.FindField("_cd").ShouldNotBeNull();
-
-            // Verify every call site passes index ^ _x (not raw 0..7).
             var suit = module.Types.Single(t => t.Name == "ConstSuite");
-            var passedArgs = suit.Methods
-                .Where(m => m.HasBody)
-                .SelectMany(m => m.Body.Instructions
-                    .Select((instr, idx) => (instr, prev: idx > 0 ? m.Body.Instructions[idx - 1] : null))
-                    .Where(p => p.instr.OpCode == OpCodes.Call &&
-                                p.instr.Operand is IMethod called &&
-                                called.DeclaringType?.Name == "<ConstantDecryptor>"))
-                .Select(p => TryReadLdcI4(p.prev!)!.Value)
-                .ToList();
 
-            passedArgs.Count.ShouldBe(8);
-            passedArgs.ShouldNotBe([0, 1, 2, 3, 4, 5, 6, 7]);
-            passedArgs.Distinct().Count().ShouldBe(8);
+            if (algorithm == EncryptionAlgorithm.Xor)
+            {
+                decryptor.FindField("_d").ShouldBeNull();
+                decryptor.FindField("_cm").ShouldBeNull();
+                decryptor.FindField("_ci").ShouldBeNull();
+                decryptor.FindField("_cl").ShouldBeNull();
+                decryptor.FindField("_cf").ShouldBeNull();
+                decryptor.FindField("_cd").ShouldBeNull();
+                for (var r = 0; r < 4; r++)
+                    decryptor.FindField($"_r{r}").ShouldNotBeNull();
+
+                // Verify every call site passes 2-arg (encoded, maskedSalt) with distinct per-site salts.
+                var passedSalts = new List<long>();
+                foreach (var m in suit.Methods.Where(m => m.HasBody))
+                {
+                    var ins = m.Body.Instructions;
+                    for (var idx = 0; idx < ins.Count; idx++)
+                    {
+                        if (ins[idx].OpCode != OpCodes.Call ||
+                            ins[idx].Operand is not IMethod called ||
+                            called.DeclaringType?.Name != "<ConstantDecryptor>")
+                        {
+                            continue;
+                        }
+
+                        called.MethodSig.Params.Count.ShouldBe(2);
+                        idx.ShouldBeGreaterThanOrEqualTo(2);
+                        if (ins[idx - 1].OpCode == OpCodes.Ldc_I8)
+                        {
+                            ins[idx - 2].OpCode.ShouldBe(OpCodes.Ldc_I8);
+                            passedSalts.Add((long)ins[idx - 1].Operand);
+                        }
+                        else
+                        {
+                            TryReadLdcI4(ins[idx - 2]).HasValue.ShouldBeTrue();
+                            passedSalts.Add(TryReadLdcI4(ins[idx - 1])!.Value);
+                        }
+                    }
+                }
+
+                passedSalts.Count.ShouldBe(8);
+                passedSalts.Distinct().Count().ShouldBe(8);
+            }
+            else
+            {
+                decryptor.FindField("_cm").ShouldNotBeNull();
+                decryptor.FindField("_ci").ShouldNotBeNull();
+                decryptor.FindField("_cl").ShouldNotBeNull();
+                decryptor.FindField("_cf").ShouldNotBeNull();
+                decryptor.FindField("_cd").ShouldNotBeNull();
+
+                // Verify every call site passes index ^ _x (not raw 0..7).
+                var passedArgs = suit.Methods
+                    .Where(m => m.HasBody)
+                    .SelectMany(m => m.Body.Instructions
+                        .Select((instr, idx) => (instr, prev: idx > 0 ? m.Body.Instructions[idx - 1] : null))
+                        .Where(p => p.instr.OpCode == OpCodes.Call &&
+                                    p.instr.Operand is IMethod called &&
+                                    called.DeclaringType?.Name == "<ConstantDecryptor>"))
+                    .Select(p => TryReadLdcI4(p.prev!)!.Value)
+                    .ToList();
+
+                passedArgs.Count.ShouldBe(8);
+                passedArgs.ShouldNotBe([0, 1, 2, 3, 4, 5, 6, 7]);
+                passedArgs.Distinct().Count().ShouldBe(8);
+            }
 
             module.Write(output);
         }

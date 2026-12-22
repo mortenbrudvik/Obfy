@@ -1462,6 +1462,13 @@ public class AssemblyObfuscatorTests
         var a = CreateTestMethod(type, "A");
         var b = CreateTestMethod(type, "B");
         var c = CreateTestMethod(type, "C");
+        foreach (var m in new[] { a, b, c })
+        {
+            m.Body.Instructions.Clear();
+            for (var i = 0; i < 7; i++)
+                m.Body.Instructions.Add(Instruction.Create(OpCodes.Nop));
+            m.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        }
         var entry = CreateTestMethod(type, "Main", isPublic: true);
         module.EntryPoint = entry;
 
@@ -1698,7 +1705,9 @@ public class AssemblyObfuscatorTests
 
         // Assert
         context.AntiTamperMetadata.ShouldNotBeNull();
-        context.AntiTamperMetadata.ShouldBe(AntiTamperMetadata.Injected);
+        context.AntiTamperMetadata!.BlobField.ShouldNotBeNull();
+        context.AntiTamperMetadata.Marker.ShouldNotBeNull();
+        context.AntiTamperMetadata.Marker!.Length.ShouldBe(AntiTamperMetadata.MagicSize);
     }
 
     [Fact]
@@ -2670,7 +2679,8 @@ public class AssemblyObfuscatorTests
         result.Success.ShouldBeTrue();
         result.Statistics.ConstantsEncrypted.ShouldBeGreaterThan(0);
         tryStart.GetLdcI4Value().ShouldNotBe(123456);
-        handled.Body.Instructions[1].OpCode.ShouldBe(OpCodes.Call);
+        // Stateless Xor pushes (encoded, maskedSalt) before calling DecryptInt32(int, int).
+        handled.Body.Instructions[2].OpCode.ShouldBe(OpCodes.Call);
         handled.Body.HasExceptionHandlers.ShouldBeTrue();
     }
 
@@ -3687,7 +3697,8 @@ public class AssemblyObfuscatorTests
         var context = PipelineContext.ForAssembly(module, new ObfySettings { Protection = { ReferenceProxy = true } });
         (await obfuscator.ObfuscateAsync(context)).Success.ShouldBeTrue();
 
-        var called = (IMethod)caller.Body.Instructions[1].Operand;
+        var callInstr = caller.Body.Instructions.Single(i => i.OpCode == OpCodes.Callvirt);
+        var called = (IMethod)callInstr.Operand;
         called.Name.String.ShouldBe("get_Length");
     }
 
@@ -3713,7 +3724,8 @@ public class AssemblyObfuscatorTests
         });
         (await obfuscator.ObfuscateAsync(context)).Success.ShouldBeTrue();
 
-        var called = (IMethod)caller.Body.Instructions[1].Operand;
+        var callInstr = caller.Body.Instructions.Single(i => i.OpCode == OpCodes.Call);
+        var called = (IMethod)callInstr.Operand;
         called.DeclaringType.Name.String.ShouldStartWith("<RefProxy");
         var proxy = called.ResolveMethodDef();
         proxy.ShouldNotBeNull();

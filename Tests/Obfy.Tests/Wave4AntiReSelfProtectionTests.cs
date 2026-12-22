@@ -457,8 +457,12 @@ public class Wave4AntiReSelfProtectionTests : IDisposable
         var result = await pipeline.ExecuteAsync(context);
         result.Success.ShouldBeTrue(result.ErrorMessage);
 
-        context.AntiTamperMetadata.ShouldBeSameAs(AntiTamperMetadata.Injected);
-        context.AntiTamperMetadata!.InMemoryIlMethods.ShouldBeEmpty();
+        context.AntiTamperMetadata.ShouldNotBeNull();
+        context.AntiTamperMetadata!.BlobField.ShouldNotBeNull();
+        context.AntiTamperMetadata.Marker.ShouldNotBeNull();
+        context.AntiTamperMetadata.Marker!.Length.ShouldBe(AntiTamperMetadata.MagicSize);
+        context.AntiTamperMetadata.IlBlobField.ShouldBeNull();
+        context.AntiTamperMetadata.InMemoryIlMethods.ShouldBeEmpty();
 
         var antiTamper = context.Module!.Types.Single(t => t.Name == "<AntiTamper>");
         antiTamper.FindField("_ilBlob").ShouldBeNull();

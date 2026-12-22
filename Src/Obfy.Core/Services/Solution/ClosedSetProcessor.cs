@@ -1,3 +1,4 @@
+using System.Reflection.PortableExecutable;
 using dnlib.DotNet;
 using Microsoft.Extensions.Logging;
 using Obfy.Core.Models;
@@ -156,6 +157,8 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 jobs.Add(new ModuleJob(item, settings, relativeOutputs[i], context));
             }
 
+            PopulateDependencySearchDirectories(jobs);
+
             if (closedSetXamlTypes is { Count: > 0 })
             {
                 foreach (var job in jobs)
@@ -256,9 +259,20 @@ public class ClosedSetProcessor : IClosedSetProcessor
             tempDir = Path.Combine(Path.GetTempPath(), $"obfy-closed-{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
 
-            var unitySnapshots = new List<UnityLinkXmlGenerator.UnityLinkSnapshot>();
-            for (var jobIndex = 0; jobIndex < jobs.Count; jobIndex++)
+            var depGraph = BuildDependencyGraph(jobs);
+            var saveOrder = OrderJobsDependencyPostOrder(jobs.Count, depGraph.Edges, out var hasDependencyCycle);
+            if (hasDependencyCycle)
             {
+                _logger.LogWarning(
+                    "Closed-set dependency cycle detected; saving {Count} module(s) in deterministic post-order",
+                    jobs.Count);
+            }
+
+            var savedTempPaths = new Dictionary<int, string>();
+            var unitySnapshots = new List<UnityLinkXmlGenerator.UnityLinkSnapshot>();
+            for (var orderIndex = 0; orderIndex < saveOrder.Count; orderIndex++)
+            {
+                var jobIndex = saveOrder[orderIndex];
                 var job = jobs[jobIndex];
                 cancellationToken.ThrowIfCancellationRequested();
                 var tempPath = Path.Combine(tempDir, job.RelativeOutput);
@@ -272,10 +286,24 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 {
                     unitySnapshots.Add(linkSnapshot);
                 }
+
+                if (job.Context.EmbeddedDependencies is { } manifest && job.Context.Module is not null)
+                {
+                    await ReembedClosedSetDependenciesAsync(
+                        jobIndex,
+                        job.Context.Module,
+                        manifest,
+                        jobs,
+                        savedTempPaths,
+                        depGraph,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
                 try
                 {
                     await _assemblyProcessor.SaveAsync(job.Context, tempPath, cancellationToken).ConfigureAwait(false);
                     job.Loaded.Saved = true;
+                    savedTempPaths[jobIndex] = tempPath;
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -356,14 +384,24 @@ public class ClosedSetProcessor : IClosedSetProcessor
         List<ClosedSetLoadFailure> loadFailures,
         CancellationToken cancellationToken)
     {
-        var ctx = ModuleDef.CreateModuleContext();
-        var resolver = (AssemblyResolver)ctx.AssemblyResolver;
+        var buckets = new Dictionary<string, TfmResolverBucket>(StringComparer.OrdinalIgnoreCase);
 
         foreach (var input in inputs)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
+                var tfm = ClosedSetPath.FindTfmSegment(input.AssemblyPath) ?? string.Empty;
+                if (!buckets.TryGetValue(tfm, out var bucket))
+                {
+                    bucket = new TfmResolverBucket();
+                    buckets[tfm] = bucket;
+                }
+
+                var inputDir = Path.GetDirectoryName(Path.GetFullPath(input.AssemblyPath));
+                if (!string.IsNullOrEmpty(inputDir) && bucket.SearchDirs.Add(inputDir))
+                    bucket.Resolver.PostSearchPaths.Add(inputDir);
+
                 var bytes = await File.ReadAllBytesAsync(input.AssemblyPath, cancellationToken).ConfigureAwait(false);
                 WebcilMetadata? webcilMetadata = null;
                 var isWasmExtension = Path.GetExtension(input.AssemblyPath).Equals(".wasm", StringComparison.OrdinalIgnoreCase);
@@ -378,10 +416,15 @@ public class ClosedSetProcessor : IClosedSetProcessor
                     throw new InvalidOperationException("File is a WebAssembly module but not a .NET Webcil container.");
                 }
 
-                var module = ModuleDefMD.Load(bytes, ctx);
+                var module = ModuleDefMD.Load(bytes, bucket.Context);
                 module.Location = input.AssemblyPath;
-                resolver.AddToCache(module);
-                loaded.Add(new LoadedModule(input, module, webcilMetadata));
+                bucket.Resolver.AddToCache(module);
+                var item = new LoadedModule(input, module, webcilMetadata);
+                loaded.Add(item);
+                bucket.Modules.Add(item);
+
+                if (module.Assembly?.Name?.String is { Length: > 0 } asmName)
+                    bucket.AssemblyNames.Add(asmName);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -394,16 +437,50 @@ public class ClosedSetProcessor : IClosedSetProcessor
             }
         }
 
-        // Only attach modern .NET shared-framework paths to the shared resolver when EVERY
-        // closed-set assembly targets modern .NET, preventing .NET BCL pollution in mixed sets.
-        if (loadFailures.Count == 0 &&
-            loaded.Count > 0 &&
-            loaded.All(static item => FrameworkReferences.IsModernNet(item.Module)))
+        if (loadFailures.Count == 0 && loaded.Count > 0)
         {
-            foreach (var item in loaded.OrderByDescending(
-                         static m => FrameworkReferences.TryGetModernNetTargetVersion(m.Module)?.Major ?? 0))
+            if (buckets.TryGetValue(string.Empty, out var neutralBucket) && buckets.Count > 1)
             {
-                AssemblyProcessor.AddModernRuntimeSearchPath(item.Module, resolver);
+                var neutralNameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                foreach (var item in neutralBucket.Modules)
+                {
+                    if (item.Module.Assembly?.Name?.String is { Length: > 0 } name)
+                        neutralNameCounts[name] = neutralNameCounts.GetValueOrDefault(name) + 1;
+                }
+
+                foreach (var (tfm, targetBucket) in buckets)
+                {
+                    if (string.IsNullOrEmpty(tfm))
+                        continue;
+
+                    foreach (var item in neutralBucket.Modules)
+                    {
+                        var name = item.Module.Assembly?.Name?.String;
+                        if (string.IsNullOrEmpty(name) ||
+                            neutralNameCounts.GetValueOrDefault(name) != 1 ||
+                            targetBucket.AssemblyNames.Contains(name))
+                        {
+                            continue;
+                        }
+
+                        targetBucket.Resolver.AddToCache(item.Module);
+                    }
+                }
+            }
+
+            // Evaluate modern .NET shared-framework paths per TFM bucket so mixed sets
+            // (e.g. net48 + net8.0) still resolve modern BCL references without polluting net48.
+            foreach (var bucket in buckets.Values)
+            {
+                if (bucket.Modules.Count > 0 &&
+                    bucket.Modules.All(static item => FrameworkReferences.IsModernNet(item.Module)))
+                {
+                    foreach (var item in bucket.Modules.OrderByDescending(
+                                 static m => FrameworkReferences.TryGetModernNetTargetVersion(m.Module)?.Major ?? 0))
+                    {
+                        AssemblyProcessor.AddModernRuntimeSearchPath(item.Module, bucket.Resolver);
+                    }
+                }
             }
         }
     }
@@ -797,6 +874,310 @@ public class ClosedSetProcessor : IClosedSetProcessor
         {
             _logger.LogWarning("Failed to delete the closed-set temp directory ({ExceptionType})", ex.GetType().Name);
         }
+    }
+
+    private static void PopulateDependencySearchDirectories(List<ModuleJob> jobs)
+    {
+        if (jobs.Count <= 1)
+            return;
+
+        var tfms = new string[jobs.Count];
+        var dirs = new string?[jobs.Count];
+        var neutralNameCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var namesByTfm = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var path = jobs[i].Loaded.Input.AssemblyPath;
+            var tfm = ClosedSetPath.FindTfmSegment(path) ?? string.Empty;
+            tfms[i] = tfm;
+            dirs[i] = Path.GetDirectoryName(Path.GetFullPath(path));
+
+            var simpleName = GetModuleSimpleName(jobs[i]);
+            if (string.IsNullOrEmpty(tfm))
+            {
+                neutralNameCounts[simpleName] = neutralNameCounts.GetValueOrDefault(simpleName) + 1;
+            }
+            else
+            {
+                if (!namesByTfm.TryGetValue(tfm, out var set))
+                {
+                    set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    namesByTfm[tfm] = set;
+                }
+                set.Add(simpleName);
+            }
+        }
+
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var ownTfm = tfms[i];
+            var searchDirs = jobs[i].Context.DependencySearchDirectories;
+            for (var j = 0; j < jobs.Count; j++)
+            {
+                if (i == j || string.IsNullOrEmpty(dirs[j]))
+                    continue;
+
+                if (string.Equals(tfms[j], ownTfm, StringComparison.OrdinalIgnoreCase))
+                    searchDirs.Add(dirs[j]!);
+            }
+
+            if (!string.IsNullOrEmpty(ownTfm))
+            {
+                namesByTfm.TryGetValue(ownTfm, out var ownTfmNames);
+                for (var j = 0; j < jobs.Count; j++)
+                {
+                    if (i == j || !string.IsNullOrEmpty(tfms[j]) || string.IsNullOrEmpty(dirs[j]))
+                        continue;
+
+                    var neutralName = GetModuleSimpleName(jobs[j]);
+                    if (neutralNameCounts.GetValueOrDefault(neutralName) == 1 &&
+                        (ownTfmNames is null || !ownTfmNames.Contains(neutralName)))
+                    {
+                        searchDirs.Add(dirs[j]!);
+                    }
+                }
+            }
+        }
+    }
+
+    private static string GetModuleSimpleName(ModuleJob job) =>
+        job.Loaded.Module.Assembly?.Name?.String is { Length: > 0 } name
+            ? name
+            : Path.GetFileNameWithoutExtension(job.Loaded.Input.AssemblyPath);
+
+    private static DependencyGraph BuildDependencyGraph(List<ModuleJob> jobs)
+    {
+        var tfms = new string[jobs.Count];
+        var byTfmAndName = new Dictionary<string, Dictionary<string, List<int>>>(StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var tfm = ClosedSetPath.FindTfmSegment(jobs[i].Loaded.Input.AssemblyPath) ?? string.Empty;
+            var name = GetModuleSimpleName(jobs[i]);
+            tfms[i] = tfm;
+
+            if (!byTfmAndName.TryGetValue(tfm, out var byName))
+            {
+                byName = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+                byTfmAndName[tfm] = byName;
+            }
+
+            if (!byName.TryGetValue(name, out var indices))
+            {
+                indices = [];
+                byName[name] = indices;
+            }
+
+            indices.Add(i);
+        }
+
+        var graph = new DependencyGraph(tfms, byTfmAndName, jobs.Count);
+        for (var i = 0; i < jobs.Count; i++)
+        {
+            var edges = graph.Edges[i];
+            var seen = new HashSet<int>();
+            var module = jobs[i].Context.Module ?? jobs[i].Loaded.Module;
+
+            if (jobs[i].Context.EmbeddedDependencies is { } manifest)
+            {
+                foreach (var depName in manifest.SimpleNameToResourceName.Keys)
+                {
+                    var depIdx = graph.ResolveSibling(i, depName);
+                    if (depIdx >= 0 && depIdx != i && seen.Add(depIdx))
+                        edges.Add(depIdx);
+                }
+            }
+
+            foreach (var asmRef in module.GetAssemblyRefs())
+            {
+                var depName = asmRef.Name?.String;
+                if (string.IsNullOrEmpty(depName))
+                    continue;
+
+                var depIdx = graph.ResolveSibling(i, depName);
+                if (depIdx >= 0 && depIdx != i && seen.Add(depIdx))
+                    edges.Add(depIdx);
+            }
+        }
+
+        return graph;
+    }
+
+    private static List<int> OrderJobsDependencyPostOrder(
+        int count,
+        IReadOnlyList<List<int>> edges,
+        out bool hasCycle)
+    {
+        var order = new List<int>(count);
+        var state = new byte[count]; // 0 = unvisited, 1 = visiting, 2 = visited
+        var cycleFound = false;
+
+        void Visit(int node)
+        {
+            state[node] = 1;
+            foreach (var dep in edges[node])
+            {
+                if (dep == node)
+                    continue;
+
+                if (state[dep] == 1)
+                {
+                    cycleFound = true;
+                    continue;
+                }
+
+                if (state[dep] == 0)
+                    Visit(dep);
+            }
+
+            state[node] = 2;
+            order.Add(node);
+        }
+
+        for (var i = 0; i < count; i++)
+        {
+            if (state[i] == 0)
+                Visit(i);
+        }
+
+        hasCycle = cycleFound;
+        return order;
+    }
+
+    private static async Task ReembedClosedSetDependenciesAsync(
+        int hostIndex,
+        ModuleDef hostModule,
+        EmbeddedDependencyManifest manifest,
+        List<ModuleJob> jobs,
+        Dictionary<int, string> savedTempPaths,
+        DependencyGraph depGraph,
+        CancellationToken cancellationToken)
+    {
+        foreach (var (simpleName, resourceName) in manifest.SimpleNameToResourceName)
+        {
+            var depIndex = depGraph.ResolveSibling(hostIndex, simpleName);
+            if (depIndex < 0 || depIndex == hostIndex)
+                continue;
+            if (!savedTempPaths.TryGetValue(depIndex, out var savedDepPath))
+                continue;
+
+            var depJob = jobs[depIndex];
+            if (depJob.Context.WebcilMetadata is not null)
+                continue;
+            if (depJob.PackedPath is not null && !depJob.Settings.Packing.IsPortable)
+                continue;
+
+            var obfuscatedBytes = await TryReadManagedAssemblyBytesAsync(savedDepPath, cancellationToken)
+                .ConfigureAwait(false);
+            if (obfuscatedBytes is null)
+                continue;
+
+            var reencodedPayload = DependencyEmbeddingObfuscator.EncodeEmbeddedPayload(obfuscatedBytes, manifest.Key);
+            for (var r = 0; r < hostModule.Resources.Count; r++)
+            {
+                if (hostModule.Resources[r] is EmbeddedResource existing &&
+                    string.Equals(existing.Name?.String, resourceName, StringComparison.Ordinal))
+                {
+                    hostModule.Resources[r] = new EmbeddedResource(existing.Name, reencodedPayload, existing.Attributes);
+                    break;
+                }
+            }
+        }
+    }
+
+    private static async Task<byte[]?> TryReadManagedAssemblyBytesAsync(string path, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path))
+            return null;
+
+        var bytes = await File.ReadAllBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var stream = new MemoryStream(bytes, writable: false);
+            using var pe = new PEReader(stream, PEStreamOptions.LeaveOpen);
+            return pe.HasMetadata && pe.PEHeaders.CorHeader is not null ? bytes : null;
+        }
+        catch (BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
+    private sealed class DependencyGraph
+    {
+        private readonly string[] _tfms;
+        private readonly Dictionary<string, Dictionary<string, List<int>>> _byTfmAndName;
+
+        public DependencyGraph(
+            string[] tfms,
+            Dictionary<string, Dictionary<string, List<int>>> byTfmAndName,
+            int jobCount)
+        {
+            _tfms = tfms;
+            _byTfmAndName = byTfmAndName;
+            Edges = new List<int>[jobCount];
+            for (var i = 0; i < jobCount; i++)
+                Edges[i] = [];
+        }
+
+        public List<int>[] Edges { get; }
+
+        public int ResolveSibling(int dependantIndex, string depSimpleName)
+        {
+            var dependantTfm = _tfms[dependantIndex];
+            var sameTfm = ResolveInBucket(dependantTfm, dependantIndex, depSimpleName, out var ambiguous);
+            if (sameTfm >= 0 || ambiguous)
+                return sameTfm;
+
+            if (!string.IsNullOrEmpty(dependantTfm))
+                return ResolveInBucket(string.Empty, dependantIndex, depSimpleName, out _);
+
+            return -1;
+        }
+
+        private int ResolveInBucket(string tfm, int excludeIndex, string simpleName, out bool ambiguous)
+        {
+            ambiguous = false;
+            if (!_byTfmAndName.TryGetValue(tfm, out var byName) ||
+                !byName.TryGetValue(simpleName, out var candidates))
+            {
+                return -1;
+            }
+
+            var found = -1;
+            foreach (var idx in candidates)
+            {
+                if (idx == excludeIndex)
+                    continue;
+
+                if (found >= 0)
+                {
+                    ambiguous = true;
+                    return -1;
+                }
+
+                found = idx;
+            }
+
+            return found;
+        }
+    }
+
+    private sealed class TfmResolverBucket
+    {
+        public TfmResolverBucket()
+        {
+            Context = ModuleDef.CreateModuleContext();
+            Resolver = (AssemblyResolver)Context.AssemblyResolver;
+        }
+
+        public ModuleContext Context { get; }
+        public AssemblyResolver Resolver { get; }
+        public List<LoadedModule> Modules { get; } = [];
+        public HashSet<string> AssemblyNames { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> SearchDirs { get; } = new(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     }
 
     private sealed class LoadedModule(ClosedSetInput input, ModuleDefMD module, WebcilMetadata? webcilMetadata = null)

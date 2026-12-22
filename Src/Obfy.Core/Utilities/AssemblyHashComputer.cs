@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using dnlib.DotNet;
+using dnlib.DotNet.Emit;
 
 namespace Obfy.Core.Utilities;
 
@@ -25,11 +27,12 @@ public static class AssemblyHashComputer
     /// </summary>
     public static readonly byte[] BridgeMagic = BuildBridgeMagic();
 
+    public const int MagicSize = 16;
     public const int HashSize = 32;
-    public const int BlobSize = 16 + HashSize;
+    public const int BlobSize = MagicSize + HashSize;
     public const int BridgeSecretSize = 32;
-    public const int BridgeSecretOffset = 16 + HashSize;
-    public const int BridgeBlobSize = 16 + HashSize + BridgeSecretSize;
+    public const int BridgeSecretOffset = MagicSize + HashSize;
+    public const int BridgeBlobSize = MagicSize + HashSize + BridgeSecretSize;
 
     private static byte[] BuildMagic() =>
         DecodeMagic(
@@ -86,19 +89,55 @@ public static class AssemblyHashComputer
     }
 
     /// <summary>
-    /// Finds the unique magic marker and returns the file offset of the 32-byte hash slot.
-    /// Throws <see cref="InvalidOperationException"/> if the marker occurs more than once.
+    /// Finds the unique anti-tamper integrity hash offset (32-byte slot) in <paramref name="fileBytes"/>.
+    /// Checks static <see cref="Magic"/>/<see cref="BridgeMagic"/> markers first (throwing
+    /// <see cref="InvalidOperationException"/> if a static marker occurs more than once), and falls back
+    /// to <see cref="ModuleDefMD"/> metadata/RVA resolution when no static marker is present.
     /// </summary>
     public static int FindHashOffset(byte[] fileBytes) => FindHashOffset(fileBytes, out _);
 
     /// <summary>
-    /// Finds the unique standard or bridge magic marker and returns the file offset of the 32-byte
-    /// hash slot, setting <paramref name="hasBridge"/> when the 80-byte bridge blob is present.
-    /// Throws <see cref="InvalidOperationException"/> if a marker occurs more than once.
+    /// Finds the unique anti-tamper integrity hash offset (32-byte slot) in <paramref name="fileBytes"/>,
+    /// setting <paramref name="hasBridge"/> when the 80-byte bridge blob is present.
+    /// Checks static <see cref="Magic"/>/<see cref="BridgeMagic"/> markers first (throwing
+    /// <see cref="InvalidOperationException"/> if a static marker occurs more than once), and falls back
+    /// to <see cref="ModuleDefMD"/> metadata/RVA resolution when no static marker is present.
     /// </summary>
     public static int FindHashOffset(byte[] fileBytes, out bool hasBridge)
     {
         ArgumentNullException.ThrowIfNull(fileBytes);
+        var staticOffset = TryFindStaticMagicOffset(fileBytes, out hasBridge);
+        if (staticOffset >= 0)
+            return staticOffset;
+
+        return TryFindHashOffsetByMetadata(fileBytes, out hasBridge);
+    }
+
+    /// <summary>
+    /// Locates the 32-byte anti-tamper hash slot in <paramref name="peBytes"/> by inspecting
+    /// <see cref="ModuleDefMD"/> for the <c>HasFieldRVA</c> blob on an anti-tamper verifier type,
+    /// falling back to <see cref="FindHashOffset(byte[])"/> for legacy/raw buffers.
+    /// </summary>
+    public static int FindHashOffsetByMetadata(byte[] peBytes) => FindHashOffsetByMetadata(peBytes, out _);
+
+    /// <summary>
+    /// Locates the 32-byte anti-tamper hash slot in <paramref name="peBytes"/> by inspecting
+    /// <see cref="ModuleDefMD"/> for the <c>HasFieldRVA</c> blob on an anti-tamper verifier type,
+    /// setting <paramref name="hasBridge"/> when the 80-byte bridge blob is present, and falling back
+    /// to static marker search for legacy/raw buffers.
+    /// </summary>
+    public static int FindHashOffsetByMetadata(byte[] peBytes, out bool hasBridge)
+    {
+        ArgumentNullException.ThrowIfNull(peBytes);
+        var metadataOffset = TryFindHashOffsetByMetadata(peBytes, out hasBridge);
+        if (metadataOffset >= 0)
+            return metadataOffset;
+
+        return TryFindStaticMagicOffset(peBytes, out hasBridge);
+    }
+
+    private static int TryFindStaticMagicOffset(byte[] fileBytes, out bool hasBridge)
+    {
         var magic = Magic;
         var bridgeMagic = BridgeMagic;
         var maxStandard = fileBytes.Length - BlobSize;
@@ -125,6 +164,197 @@ public static class AssemblyHashComputer
         }
 
         return foundOffset;
+    }
+
+    private static int TryFindHashOffsetByMetadata(byte[] peBytes, out bool hasBridge)
+    {
+        hasBridge = false;
+        if (peBytes.Length < 0x40 || peBytes[0] != (byte)'M' || peBytes[1] != (byte)'Z')
+            return -1;
+
+        if (!TryReadPeHeader(peBytes, out var numberOfSections, out _, out _, out var sectionStart, out _, out _))
+            return -1;
+
+        try
+        {
+            using var module = ModuleDefMD.Load(peBytes);
+            FieldDef? foundField = null;
+            var foundSize = 0;
+
+            foreach (var type in module.GetTypes())
+            {
+                if (!IsAntiTamperVerifierType(type))
+                    continue;
+
+                if (!TryResolveBlobFieldOnType(type, out var candidateField, out var candidateSize) ||
+                    candidateField is null)
+                {
+                    continue;
+                }
+
+                if (foundField is not null)
+                    return -1;
+
+                foundField = candidateField;
+                foundSize = candidateSize;
+            }
+
+            if (foundField is null)
+                return -1;
+
+            if (!TryRvaToOffset(
+                    peBytes,
+                    (int)sectionStart,
+                    numberOfSections,
+                    (uint)foundField.RVA,
+                    (uint)foundSize,
+                    out var blobOffset))
+            {
+                return -1;
+            }
+
+            hasBridge = foundSize == BridgeBlobSize;
+            return blobOffset + MagicSize;
+        }
+        catch (Exception ex) when (ex is BadImageFormatException or InvalidDataException or IOException)
+        {
+            return -1;
+        }
+    }
+
+    internal static bool IsAntiTamperVerifierType(TypeDef type)
+    {
+        if (!type.IsAbstract || !type.IsSealed)
+            return false;
+
+        var typeName = type.Name?.String;
+        if (!string.IsNullOrEmpty(typeName) &&
+            typeName.StartsWith("<PrivateImplementationDetails>", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        var hasSha256 = false;
+        var hasFailFastOrProcess = false;
+        var hasLocationOrFileRead = false;
+
+        foreach (var method in type.Methods)
+        {
+            if (!method.IsStatic || !method.HasBody || method.Body is null)
+                continue;
+
+            foreach (var instr in method.Body.Instructions)
+            {
+                if (instr.Operand is not IMethod called)
+                    continue;
+
+                var declName = called.DeclaringType?.FullName;
+                var methodName = called.Name?.String;
+                if (string.Equals(declName, "System.Security.Cryptography.SHA256", StringComparison.Ordinal))
+                {
+                    hasSha256 = true;
+                }
+                else if ((string.Equals(declName, "System.Environment", StringComparison.Ordinal) &&
+                          string.Equals(methodName, "FailFast", StringComparison.Ordinal)) ||
+                         (string.Equals(declName, "System.Diagnostics.Process", StringComparison.Ordinal) &&
+                          string.Equals(methodName, "GetCurrentProcess", StringComparison.Ordinal)))
+                {
+                    hasFailFastOrProcess = true;
+                }
+                else if ((string.Equals(declName, "System.Reflection.Assembly", StringComparison.Ordinal) &&
+                          string.Equals(methodName, "get_Location", StringComparison.Ordinal)) ||
+                         (string.Equals(declName, "System.IO.File", StringComparison.Ordinal) &&
+                          string.Equals(methodName, "ReadAllBytes", StringComparison.Ordinal)))
+                {
+                    hasLocationOrFileRead = true;
+                }
+            }
+        }
+
+        return hasSha256 && hasFailFastOrProcess && hasLocationOrFileRead;
+    }
+
+    internal static bool TryResolveBlobFieldOnType(TypeDef type, out FieldDef? blobField, out int blobSize)
+    {
+        blobField = null;
+        blobSize = 0;
+
+        var ilBlobFields = new HashSet<FieldDef>();
+        foreach (var method in type.Methods)
+        {
+            if (!method.IsStatic || !method.HasBody || method.Body is null)
+                continue;
+
+            var callsGetIl = false;
+            foreach (var instr in method.Body.Instructions)
+            {
+                if (instr.Operand is IMethod called &&
+                    string.Equals(called.Name?.String, "GetILAsByteArray", StringComparison.Ordinal))
+                {
+                    callsGetIl = true;
+                    break;
+                }
+            }
+
+            if (!callsGetIl)
+                continue;
+
+            foreach (var instr in method.Body.Instructions)
+            {
+                if (instr.OpCode.Code == Code.Ldtoken && instr.Operand is FieldDef f)
+                    ilBlobFields.Add(f);
+            }
+        }
+
+        FieldDef? candidate = null;
+        var candidateSize = 0;
+        var candidateCount = 0;
+
+        foreach (var field in type.Fields)
+        {
+            if (!field.IsStatic || !field.HasFieldRVA || field.RVA == 0)
+                continue;
+            if (ilBlobFields.Contains(field))
+                continue;
+            if (string.Equals(field.Name?.String, "_ilBlob", StringComparison.Ordinal))
+                continue;
+
+            var size = GetRvaBlobSize(field);
+            if (size is not (BlobSize or BridgeBlobSize))
+                continue;
+
+            if (string.Equals(field.Name?.String, "_blob", StringComparison.Ordinal))
+            {
+                blobField = field;
+                blobSize = size;
+                return true;
+            }
+
+            candidate = field;
+            candidateSize = size;
+            candidateCount++;
+        }
+
+        if (candidateCount == 1 && candidate is not null)
+        {
+            blobField = candidate;
+            blobSize = candidateSize;
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static int GetRvaBlobSize(FieldDef field)
+    {
+        if (field.InitialValue is { Length: > 0 } init)
+            return init.Length;
+
+        var typeDef = field.FieldSig?.Type?.RemovePinnedAndModifiers()?.TryGetTypeDef();
+        if (typeDef?.ClassLayout is { } layout && layout.ClassSize > 0)
+            return (int)layout.ClassSize;
+
+        return 0;
     }
 
     /// <summary>
@@ -157,7 +387,7 @@ public static class AssemblyHashComputer
     public static void PatchIntegrityHash(string assemblyPath)
     {
         var bytes = File.ReadAllBytes(assemblyPath);
-        var hashOffset = FindHashOffset(bytes, out var hasBridge);
+        var hashOffset = FindHashOffsetByMetadata(bytes, out var hasBridge);
         if (hashOffset < 0)
             throw new InvalidOperationException("Anti-tamper magic blob was not found; cannot patch integrity hash.");
 

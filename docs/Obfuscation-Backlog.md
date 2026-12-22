@@ -38,27 +38,27 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | ID | Wave | Priority | Category | Area | Status | Title |
 |----|------|----------|----------|------|--------|-------|
 | [OBF-001](#obf-001--modulecctor-reverse-order-execution--maxstack-bump-hazard) | Wave 1 | P0 | Bug | Pipeline / `RuntimeInjection` | Done | `<Module>.cctor` reverse-order execution & `MaxStack` bump hazard |
-| [OBF-002](#obf-002--per-method-dllnotfoundexception-storm-pinvoke-overhead--missing-cctor-body-guard) | Wave 1 | P0 | Bug | `AntiDebug` | In Progress | Per-method `DllNotFoundException` storm, P/Invoke overhead & missing `.cctor` body guard |
+| [OBF-002](#obf-002--per-method-dllnotfoundexception-storm-pinvoke-overhead--missing-cctor-body-guard) | Wave 1 | P0 | Bug | `AntiDebug` | Done | Per-method `DllNotFoundException` storm, P/Invoke overhead & missing `.cctor` body guard |
 | [OBF-003](#obf-003--invalid-ldvirtftn-for-unresolved-non-virtual-callvirt--nested-proxy-leak-into-excluded-types) | Wave 1 | P0 | Bug | `ReferenceProxy` | Done | Invalid `ldvirtftn` for unresolved non-virtual `callvirt` & nested proxy leak into excluded types |
 | [OBF-004](#obf-004--assemblyprocessorloadasync-omits-modulelocation--postsearchpaths) | Wave 1 | P1 | Bug | `AssemblyProcessor` | Done | `AssemblyProcessor.LoadAsync` omits `module.Location` & `PostSearchPaths` |
 | [OBF-005](#obf-005--tail-call--ret-splitting-codejmp-mishandling-intensity0-off-by-one--memberrefuser-churn) | Wave 1 | P0 | Bug | `ControlFlow` | Done | `tail. call` + `ret` splitting, `Code.Jmp` mishandling, intensity=0 off-by-one & `MemberRefUser` churn |
-| [OBF-006](#obf-006--findhashoffset-non-unique-magic-match-self-obfuscation-corruption--authenticode-breakage) | Wave 1 | P0 | Bug | `AntiTamper` | In Progress | `FindHashOffset` non-unique magic match (self-obfuscation corruption) & Authenticode breakage |
+| [OBF-006](#obf-006--findhashoffset-non-unique-magic-match-self-obfuscation-corruption--authenticode-breakage) | Wave 1 | P0 | Bug | `AntiTamper` | Done | `FindHashOffset` non-unique magic match (self-obfuscation corruption) & Authenticode breakage |
 | [OBF-007](#obf-007--missing-constant-cache-double-encrypted-string-indices-unsafe-cast---00-skip) | Wave 1 | P0 | Bug | `ConstantEncryption` | Done | Missing constant cache, double-encrypted string indices, unsafe cast & `-0.0` skip |
-| [OBF-008](#obf-008--gresources-corruption-u0001-sentinel-collision-c-cache-race-missing-prefix-guard--no-dedup) | Wave 1 | P0 | Bug | `StringEncryption` / `DecryptorIl` | In Progress | `*.g.resources` corruption, `\u0001` sentinel collision, `_c` cache race, missing prefix guard & no dedup |
+| [OBF-008](#obf-008--gresources-corruption-u0001-sentinel-collision-c-cache-race-missing-prefix-guard--no-dedup) | Wave 1 | P0 | Bug | `StringEncryption` / `DecryptorIl` | Done | `*.g.resources` corruption, `\u0001` sentinel collision, `_c` cache race, missing prefix guard & no dedup |
 | [OBF-009](#obf-009--foreign-assembly-stream-corruption-typed-namespace-bug--loader-detection-false-positives) | Wave 1 | P0 | Bug | `ResourceEncryption` | Done | Foreign-assembly stream corruption, typed namespace bug & loader detection false positives |
-| [OBF-010](#obf-010--self-contained-framework-embedding-stream-leak-closed-set-unobfuscated-embed--transitive-refs) | Wave 1 | P0 | Bug | `DependencyEmbedding` | In Progress | Self-contained framework embedding, stream leak, closed-set unobfuscated embed & transitive refs |
-| [OBF-011](#obf-011--inclusions-skipping-helpers-name-collisions-xaml-over-exclusion--closed-setmetadata-gaps) | Wave 1 | P0 | Bug | `SymbolRenaming` / `ClosedSet` | In Progress | Inclusions skipping helpers, name collisions, XAML over-exclusion & closed-set/metadata gaps |
+| [OBF-010](#obf-010--self-contained-framework-embedding-stream-leak-closed-set-unobfuscated-embed--transitive-refs) | Wave 1 | P0 | Bug | `DependencyEmbedding` | Done | Self-contained framework embedding, stream leak, closed-set unobfuscated embed & transitive refs |
+| [OBF-011](#obf-011--inclusions-skipping-helpers-name-collisions-xaml-over-exclusion--closed-setmetadata-gaps) | Wave 1 | P0 | Bug | `SymbolRenaming` / `ClosedSet` | Done | Inclusions skipping helpers, name collisions, XAML over-exclusion & closed-set/metadata gaps |
 | [OBF-012](#obf-012--missing-attribute-targets-nullable-preset-breakage--watermark-short-name-hijack) | Wave 1 | P1 | Bug | `MetadataRemoval` / `Watermark` | Done | Missing attribute targets, nullable preset breakage & watermark short-name hijack |
 | [OBF-013](#obf-013--unicode-cf-compile-errors-ilocalsymbol-visibility-bug-dead-renamenamespaces--missing-syntax-forms) | Wave 1 | P0 | Bug | `SourceSymbolRenamer` | Done | Unicode `Cf` compile errors, `ILocalSymbol` visibility bug, dead `RenameNamespaces` & missing syntax forms |
-| [OBF-014](#obf-014--expression-tree-breakage-uncached-aes-local-var-rejection-cs0162--quadratic-intensity) | Wave 1 | P1 | Bug | `SourceControlFlow` / `SourceStringEncryptor` | In Progress | Expression tree breakage, uncached AES, local-var rejection, `CS0162` & quadratic intensity |
+| [OBF-014](#obf-014--expression-tree-breakage-uncached-aes-local-var-rejection-cs0162--quadratic-intensity) | Wave 1 | P1 | Bug | `SourceControlFlow` / `SourceStringEncryptor` | Done | Expression tree breakage, uncached AES, local-var rejection, `CS0162` & quadratic intensity |
 | [OBF-015](#obf-015--antidecompiler-ctor-check-antidump-proactive-loadcache-bug--protectedinputguard-bypass) | Wave 1 | P2 | Bug | `AntiDecompiler` / `AntiDump` / `ProtectedInputGuard` | Done | `AntiDecompiler` `.ctor` check, `AntiDump` proactive load/cache bug & `ProtectedInputGuard` bypass |
 | [OBF-016](#obf-016--integrity-bound-encryption-keys-integrity-encryption) | Wave 2 | P0 | Hardening | Cross-Pass | Done | Integrity-bound encryption keys ("Integrity Encryption") |
 | [OBF-017](#obf-017--per-entry-salted-stream-cipher-dynamic-key-reconstruction--anti-re-self-protection) | Wave 2 | P0 | Hardening | `EncryptionHelper` / `DecryptorIl` | Done | Per-entry salted stream cipher, dynamic key reconstruction & Anti-RE self-protection |
 | [OBF-018](#obf-018--multi-decryptor-key-partitioning-caller-derived-salts--vm-string-pool-encryption) | Wave 2 | P0 | Hardening | `StringEncryption` | Done | Multi-decryptor key partitioning, caller-derived salts & VM string pool encryption |
-| [OBF-019](#obf-019--stateless-zero-allocation-primitive-cipher--masked-call-site-indices) | Wave 2 | P1 | Hardening | `ConstantEncryption` | In Progress | Stateless zero-allocation primitive cipher & masked call-site indices |
+| [OBF-019](#obf-019--stateless-zero-allocation-primitive-cipher--masked-call-site-indices) | Wave 2 | P1 | Hardening | `ConstantEncryption` | Done | Stateless zero-allocation primitive cipher & masked call-site indices |
 | [OBF-020](#obf-020--hashed-resource-names-per-resource-keys--encrypted-dependency-payloads) | Wave 2 | P1 | Hardening | `ResourceEncryption` / `DependencyEmbedding` | Done | Hashed resource names, per-resource keys & encrypted dependency payloads |
 | [OBF-021](#obf-021--opcodesswitch-dispatcher-shuffled-blocks-mbaaffine-state-transitions--trap-armed-predicates) | Wave 2 | P0 | Hardening | `ControlFlow` | Done | `OpCodes.Switch` dispatcher, shuffled blocks, MBA/affine state transitions & trap-armed predicates |
-| [OBF-022](#obf-022--encrypted-function-pointer-tables-ctor-newobj-factories--argument-permutation) | Wave 2 | P1 | Hardening | `ReferenceProxy` | In Progress | Encrypted function-pointer tables, `.ctor` (`newobj`) factories & argument permutation |
+| [OBF-022](#obf-022--encrypted-function-pointer-tables-ctor-newobj-factories--argument-permutation) | Wave 2 | P1 | Hardening | `ReferenceProxy` | Done | Encrypted function-pointer tables, `.ctor` (`newobj`) factories & argument permutation |
 | [OBF-023](#obf-023--cross-platform-anti-debug-ntdll-checks-profilerhook-detection--stealth-rasp-responses) | Wave 2 | P1 | Hardening | `AntiDebug` | Done | Cross-platform anti-debug, `ntdll` checks, profiler/hook detection & stealth RASP responses |
 | [OBF-024](#obf-024--expanded-pe-header-wipe-dbgcoredll-coverage--arm64-stub) | Wave 2 | P1 | Hardening | `AntiDump` | Done | Expanded PE header wipe, `dbgcore.dll` coverage & ARM64 stub |
 | [OBF-025](#obf-025--in-memory-il-integrity-hashing-multi-point-verification--authenticode-compatibility) | Wave 2 | P1 | Hardening | `AntiTamper` | Done | In-memory IL integrity hashing, multi-point verification & Authenticode compatibility |
@@ -146,9 +146,10 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-002 — Per-method `DllNotFoundException` storm, P/Invoke overhead & missing `.cctor` body guard
 
-- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `AntiDebug` · **Status:** In Progress
+- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `AntiDebug` · **Status:** Done
 - **Progress (Wave 1):** Added `_nativeProbe` caching in `Check()` so missing-`kernel32` P/Invoke throws at most once per process, and switched module initializer injection to `RuntimeInjection.AppendHelperModuleInitializerCall` (`requireBody: true` guard on native/abstract `.cctor`).
 - **Progress (Wave 2 Phase 1):** Added explicit `PlatformID.Win32NT` OS gating before `_nativeProbe` / P/Invokes and `500ms` `_lastDeepCheck`/`_deepChecked` throttling in `Check()` (eliminating per-call P/Invoke, env-var, and file I/O overhead in hot loops while keeping `Debugger.IsAttached` on every call). Remaining: targeted/threshold-based method injection instead of unconditional entry-of-every-method calls.
+- **Progress (Wave 9):** Replaced unconditional entry-of-every-method injection with targeted threshold-based `Check()` injection (`QualifiesForDebuggerCheck`, sparing property/event accessors including `IsFire` and global module `.cctor`) plus a minimum-2-method coverage fallback.
 - **Where:**
   - [AntiDebugObfuscator.cs:77-92](../Src/Obfy.Core/Obfuscators/Assembly/AntiDebugObfuscator.cs#L77-L92) (unconditional injection into every method)
   - [AntiDebugObfuscator.cs:215-261](../Src/Obfy.Core/Obfuscators/Assembly/AntiDebugObfuscator.cs#L215-L261) (`CreateCheckDebuggerMethod` kernel32 P/Invoke + catch `DllNotFoundException`)
@@ -260,9 +261,10 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-006 — `FindHashOffset` non-unique magic match (self-obfuscation corruption) & Authenticode breakage
 
-- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `AntiTamper` · **Status:** In Progress
+- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `AntiTamper` · **Status:** Done
 - **Progress (Wave 1):** Encoded `AssemblyHashComputer.Magic` at runtime (removing contiguous marker bytes from `Obfy.Core.dll`) and made both `AssemblyHashComputer.FindHashOffset` and runtime `<AntiTamper>.FindHashOffset` fail closed when the marker appears more than once.
 - **Progress (Wave 2 Phase 1):** Excluded PE `OptionalHeader.CheckSum` and Authenticode `DataDirectory[4]` certificate table + trailing certificate blob from both `AssemblyHashComputer` and runtime `<AntiTamper>.Verify` (with PE section-end bounds validation and overflow-safe 64-bit checks). Remaining: resolving `<AntiTamperBlob>._blob` by metadata/RVA instead of marker scan.
+- **Progress (Wave 9):** Switched to a per-build CSPRNG 16-byte marker, metadata/RVA `<AntiTamperBlob>._blob` patching (`AntiTamperPePostProcessor` and `AssemblyHashComputer.PatchIntegrityHash` via `FindHashOffsetByMetadata`), and structural detection in `ProtectedInputGuard`.
 - **Where:**
   - [AssemblyHashComputer.cs:30-51](../Src/Obfy.Core/Utilities/AssemblyHashComputer.cs#L30-L51) (`FindHashOffset`)
   - [AssemblyHashComputer.cs:56-62](../Src/Obfy.Core/Utilities/AssemblyHashComputer.cs#L56-L62) (`ComputeIntegrityHash`)
@@ -320,8 +322,9 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-008 — `*.g.resources` corruption, `\u0001` sentinel collision, `_c` cache race, missing prefix guard & no dedup
 
-- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `StringEncryption` / `DecryptorIl` · **Status:** In Progress
+- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `StringEncryption` / `DecryptorIl` · **Status:** Done
 - **Progress (Wave 1):** Excluded `*.g.resources`, pre-allocated `_c` in `<StringDecryptor>.cctor` to eliminate cache races, guarded instruction prefixes (`tail.`/`constrained.`) in `RewriteResourceManagerGetString`, deduplicated string literals via `stringIndexMap`, and preserved `cctorPrefixLocalCount` in `DecryptorIl.ResetRvaStorage`. Remaining: replace the single-char `'\u0001'` `ResourceCipherPrefix` sentinel so plaintext resource strings starting with `'\u0001'` round-trip safely.
+- **Progress (Wave 9):** Removed dead `ResourceCipherPrefix` and replaced it with a per-build key-derived 6-char `ResourceCipherTag` (`'\u0001'` + 5 chars in `U+E000..U+E0FF`) verified with inline XOR char checks, with prior-build ciphertext detection supporting `MinStringLength = 0` empty strings (`>= 18` chars / `>= 8` decoded bytes).
 - **Where:**
   - [StringEncryptionObfuscator.cs:150-152](../Src/Obfy.Core/Obfuscators/Assembly/StringEncryptionObfuscator.cs#L150-L152) (no string deduplication)
   - [StringEncryptionObfuscator.cs:342](../Src/Obfy.Core/Obfuscators/Assembly/StringEncryptionObfuscator.cs#L342) (`*.g.resources` included)
@@ -398,8 +401,9 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-010 — Self-contained framework embedding, stream leak, closed-set unobfuscated embed & transitive refs
 
-- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `DependencyEmbedding` · **Status:** In Progress
+- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `DependencyEmbedding` · **Status:** Done
 - **Progress (Wave 1):** Checked `IsFrameworkAssembly` before probing disk directories (blocking self-contained `System.*`/`Microsoft.*`/`mscorlib` embedding), wrapped `Resolve` stream handling in `try/finally` and `new AssemblyName` in `try/catch` (with null `args` guard), and routed `<Embed>.Register()` through `RuntimeInjection.AppendHelperModuleInitializerCall`. Remaining: closed-set obfuscated dependency embedding (after sibling modules are obfuscated) and transitive `AssemblyRef` traversal.
+- **Progress (Wave 9):** Implemented closed-set obfuscated dependency re-embedding in topological post-order before `SaveAsync` so embedded sibling resources contain obfuscated bytes instead of raw inputs.
 - **Where:**
   - [DependencyEmbeddingObfuscator.cs:90-99](../Src/Obfy.Core/Obfuscators/Assembly/DependencyEmbeddingObfuscator.cs#L90-L99) (`IsFrameworkAssembly` only checked when `path is null`)
   - [DependencyEmbeddingObfuscator.cs:334-395](../Src/Obfy.Core/Obfuscators/Assembly/DependencyEmbeddingObfuscator.cs#L334-L395) (unhandled `new AssemblyName`, stream leak without `try/finally`)
@@ -433,8 +437,9 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-011 — Inclusions skipping helpers, name collisions, XAML over-exclusion & closed-set/metadata gaps
 
-- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `SymbolRenaming` / `ClosedSet` · **Status:** In Progress
+- **Wave:** Wave 1 · **Priority:** P0 · **Category:** Bug · **Area:** `SymbolRenaming` / `ClosedSet` · **Status:** Done
 - **Progress (Wave 1):** Bypassed `Inclusions` for renamable injected helpers, seeded `NameGenerator` with existing symbols (stripping `get_`/`set_`/`add_`/`remove_`/`raise_`), isolated `closedSetXamlTypes` in `PipelineContext.XamlExcludedTypes`, preserved `.resx` `.resources` when `ResourceManager(string, Assembly)` is used (including alongside `StringEncryption` and short literals), resolved nested `ExportedType`s, skipped `[ComImport]` (`type.IsImport`), renamed `OtherMethods`/`InvokeMethod`, and unified overloaded indexer names to match `[DefaultMember]`. Remaining: per-TFM `AssemblyResolver` isolation in `ClosedSetProcessor.LoadRemainingAsync`.
+- **Progress (Wave 9):** Added per-TFM `AssemblyResolver` isolation and per-TFM `AddModernRuntimeSearchPath` in `ClosedSetProcessor.LoadRemainingAsync` so multi-TFM closed sets never collide across target frameworks.
 - **Where:**
   - [SymbolRenamingObfuscator.cs:65, 339](../Src/Obfy.Core/Obfuscators/Assembly/SymbolRenamingObfuscator.cs#L65) & [NameGenerator.cs:50](../Src/Obfy.Core/Utilities/NameGenerator.cs#L50) (unrenamed names not seeded)
   - [SymbolRenamingObfuscator.cs:169-191, 2003-2023](../Src/Obfy.Core/Obfuscators/Assembly/SymbolRenamingObfuscator.cs#L169-L191) (`OtherMethods` & `EventDef.InvokeMethod` not renamed)
@@ -556,9 +561,10 @@ Before addressing individual pass defects, seven systemic pipeline and runtime-c
 
 ### OBF-014 — Expression tree breakage, uncached AES, local-var rejection, `CS0162` & quadratic intensity
 
-- **Wave:** Wave 1 · **Priority:** P1 · **Category:** Bug · **Area:** `SourceControlFlow` / `SourceStringEncryptor` · **Status:** In Progress
+- **Wave:** Wave 1 · **Priority:** P1 · **Category:** Bug · **Area:** `SourceControlFlow` / `SourceStringEncryptor` · **Status:** Done
 - **Progress (Wave 1):** Updated `SourceStringEncryptor` to skip `Expression<...>` lambdas and `IQueryable` query syntax, cache decrypted strings, emit C# 7.3-compatible `using` blocks, support `u8` literals (skipping `u8 + u8` concatenations), and avoid duplicate helper names; updated `SourceControlFlowObfuscator` with `OpaquePredicate` fallback in `Switch` mode, semantic `MethodNeedsReturnValue`, and non-quadratic `Intensity` gating. Remaining: local-variable hoisting in `SourceControlFlowObfuscator`, eliminating `CS0162` unreachable `throw` after terminal switch returns, and assembly-unique/IVT-safe helper naming in `SourceStringEncryptor`.
 - **Progress (Wave 3C):** Local-variable hoisting (with `#nullable enable` reassigned-`var` and guarded-flow preservation), Fisher-Yates shuffled switch cases with XOR-delta transitions, and CSPRNG masked key reconstruction (`SourceRuntimeHelper.GenerateMaskedKeyMethod`) in `SourceStringEncryptor` are now completed. Remaining: eliminating `CS0162` unreachable `throw` after terminal switch returns and assembly-unique/IVT-safe helper naming in `SourceStringEncryptor`.
+- **Progress (Wave 9):** Added deterministic 8-hex-char assembly-unique helper suffixes plus `GetTypesByMetadataName` collision checking in `SourceRuntimeHelper.ChooseHelperName` (`CS0162` unreachable throws were already eliminated).
 - **Where:**
   - [SourceStringEncryptor.cs:349-361](../Src/Obfy.Core/Obfuscators/Source/SourceStringEncryptor.cs#L349-L361) (uncached `Aes.Create()` + C# 8+ `using var`)
   - [SourceStringEncryptor.cs:414-455](../Src/Obfy.Core/Obfuscators/Source/SourceStringEncryptor.cs#L414-L455) (rewrites inside `Expression<Func<...>>` lambda trees; ignores C# 11 `u8` literals; `InternalsVisibleTo` collision on `Obfy.Runtime.__ObfyStringDecryptor`)
@@ -724,8 +730,9 @@ Entangle Anti-RE outputs directly into cryptographic key derivation (inspired by
 
 ### OBF-019 — Stateless zero-allocation primitive cipher & masked call-site indices
 
-- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `ConstantEncryption` · **Status:** In Progress
+- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `ConstantEncryption` · **Status:** Done
 - **Progress (Wave 2 Phase 1):** Added pre-computed `.cctor` primitive caches (`_ci`, `_cl`, `_cf`, `_cd` — zero warm allocations), per-entry salted ARX encryption, and per-call-site masked indices (`index ^ _x ^ _salt`). Remaining: stateless zero-allocation arithmetic/Feistel IL cipher (eliminating central `_d`/`_k` tables) and inline MBA constant splitting.
+- **Progress (Wave 9):** Implemented a stateless zero-allocation 4-round ARX constant cipher in default `Xor` mode (eliminating `_d`/`_ci.._cd` tables), Int64 inline MBA splitting, and stateless decryptor detection in `ProtectedInputGuard`.
 - **Where:**
   - [ConstantEncryptionObfuscator.cs:401-528](../Src/Obfy.Core/Obfuscators/Assembly/ConstantEncryptionObfuscator.cs#L401-L528)
   - [DecryptorIl.cs](../Src/Obfy.Core/Utilities/DecryptorIl.cs)
@@ -806,8 +813,9 @@ Entangle Anti-RE outputs directly into cryptographic key derivation (inspired by
 
 ### OBF-022 — Encrypted function-pointer tables, `.ctor` (`newobj`) factories & argument permutation
 
-- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `ReferenceProxy` · **Status:** In Progress
+- **Wave:** Wave 2 · **Priority:** P1 · **Category:** Hardening · **Area:** `ReferenceProxy` · **Status:** Done
 - **Progress (Wave 2 Phase 1):** Dispersed proxies across 4 `<RefProxy*>` buckets, moved in-module non-virtual `Default`-profile targets into `.cctor`-shuffled `_ftn` `IntPtr[]` tables masked by `_fm` (keeping external `!inModule` targets as direct `ldftn` for lazy JIT safety), and added `newobj` constructor factories (excluding value types, attributes, exceptions, and `(object, IntPtr)` delegate constructors). Remaining: parameter permutation, unused dummy args, and dispersal into existing internal user types.
+- **Progress (Wave 9):** Added deterministic argument permutation, dummy `int` arguments, and `.cctor`-safe dispersal into existing internal user types (excluding types with static constructors via `FindStaticConstructor()`).
 - **Where:**
   - [ReferenceProxyObfuscator.cs:479-610](../Src/Obfy.Core/Obfuscators/Assembly/ReferenceProxyObfuscator.cs#L479-L610) (`CreateProxy` emits direct `ldftn`/`ldvirtftn` + `calli`)
 
@@ -1270,7 +1278,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
   | `Default` | `NativeAot` | `UnityIl2Cpp` | `BlazorWasm` |
   |:-:|:-:|:-:|:-:|
-  | ✅ Full | ⚠️ With [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm) | ⚠️ With [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm) | ⚠️ With [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm) |
+  | ✅ Full | ✅ (with [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm)) | ✅ (with [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm)) | ✅ (with [OBF-033](#obf-033--reflection-free-delegate-dispatch-vm)) |
 
 - **Implementation Sketch:**
   1. **Polymorphic Approach-B generator:** On each build, dynamically permute `VmOp` semantics, emit custom operand layouts (variable-width/encrypted immediates), generate **per-build handler methods/delegates or obfuscated `switch` bodies** containing only the opcodes actually used by the virtualized methods (plus decoy handlers), and randomize `Frame`/`VmValue` field ordering and stack encoding.
@@ -1431,39 +1439,39 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 ### Wave 1 — Critical Bugs & Cross-Pass Holes (`P0`/`P1`/`P2`)
 
 - [x] **OBF-001** Fix `<Module>.cctor` execution order (stop `Insert(0)` inversion) and bump `MaxStack` in `RuntimeInjection` / `DependencyEmbedding`
-- [ ] **OBF-002** _(In Progress)_ Eliminate per-method `DllNotFoundException` storm on non-Windows in `AntiDebug`, add OS gate + `500ms` deep-check throttle, and guard `cctor.Body is null` _(remaining: targeted/threshold injection)_
+- [x] **OBF-002** Eliminate per-method `DllNotFoundException` storm on non-Windows in `AntiDebug`, add OS gate + `500ms` deep-check throttle, guard `cctor.Body is null`, and use targeted threshold-based method injection with min-2 fallback
 - [x] **OBF-003** Fix unresolved external `callvirt` emitting invalid `ldvirtftn` and block `ProxyHome.Nested` injection into excluded types in `ReferenceProxy`
 - [x] **OBF-004** Populate `module.Location` and `AssemblyResolver.PostSearchPaths` in `AssemblyProcessor.LoadAsync`
 - [x] **OBF-005** Protect `tail. call` + `ret` atomicity, handle `Code.Jmp`, fix `Intensity = 0` off-by-one, and cache `MemberRefUser`s in `ControlFlow`
-- [ ] **OBF-006** _(In Progress)_ Fix `AssemblyHashComputer.FindHashOffset` non-unique magic match (self-obfuscation corruption) and Authenticode `CheckSum`/`DataDirectory[4]` exclusion _(remaining: metadata/RVA `_blob` resolution)_
+- [x] **OBF-006** Fix `AssemblyHashComputer.FindHashOffset` non-unique magic match with per-build CSPRNG 16-byte markers, metadata/RVA `<AntiTamperBlob>._blob` patching, `ProtectedInputGuard` structural detection, and Authenticode `CheckSum`/`DataDirectory[4]` exclusion
 - [x] **OBF-007** Fix `ConstantEncryption` per-call `Aes.Create()` storm, skip `<StringDecryptor>` index args, guard `(int)instr.Operand`, and handle `-0.0`
-- [ ] **OBF-008** _(In Progress)_ Exclude `*.g.resources`, replace `\u0001` sentinel, synchronize `_c` cache init, add `IsPrefix` guard, deduplicate strings, and fix `ResetRvaStorage` in `StringEncryption` _(remaining: replace `\u0001` sentinel)_
+- [x] **OBF-008** Exclude `*.g.resources`, replace `\u0001` sentinel with per-build key-derived 6-char `ResourceCipherTag` (inline XOR char checks), synchronize `_c` cache init, add `IsPrefix` guard, deduplicate strings, and fix `ResetRvaStorage` in `StringEncryption`
 - [x] **OBF-009** Restrict `LoadResourceStream` to executing assembly, fix `LoadResourceStreamTyped` empty/null handling, narrow `ContainsObfyResourceLoader`, and guard prefixes
-- [ ] **OBF-010** _(In Progress)_ Filter `IsFrameworkAssembly` before disk probing, wrap `Resolve` stream in `try/finally` + safe `AssemblyName`, fix closed-set unobfuscated embeds, and walk transitive `AssemblyRef`s _(remaining: closed-set obfuscated embeds)_
-- [ ] **OBF-011** _(In Progress)_ Fix `Inclusions` skipping `Obfy.Runtime.*`, seed `NameGenerator` with unrenamed symbols, decouple XAML preservation from `Exclusions.Types`, update `ResourceManager` `ldstr`s, isolate closed-set TFM resolvers, handle nested `ExportedType`, `[ComImport]`, `OtherMethods`, and overloaded indexers _(remaining: per-TFM `AssemblyResolver` isolation)_
-- [ ] **OBF-012** _(In Progress)_ Walk return-param & `GenericParameters` attributes, honor exclusions, move `Nullable*` stripping out of default presets, and match `WatermarkAttribute` by full namespace + `.ctor(string)` _(remaining: `StripNullabilityAttributes` opt-in split & metadata granularity)_
+- [x] **OBF-010** Filter `IsFrameworkAssembly` before disk probing, wrap `Resolve` stream in `try/finally` + safe `AssemblyName`, re-embed obfuscated closed-set dependencies in topological post-order before `SaveAsync`, and walk transitive `AssemblyRef`s
+- [x] **OBF-011** Fix `Inclusions` skipping `Obfy.Runtime.*`, seed `NameGenerator` with unrenamed symbols, decouple XAML preservation from `Exclusions.Types`, update `ResourceManager` `ldstr`s, isolate per-TFM `AssemblyResolver` and modern runtime search paths in `ClosedSetProcessor`, and handle nested `ExportedType`, `[ComImport]`, `OtherMethods`, and overloaded indexers
+- [x] **OBF-012** Walk return-param & `GenericParameters` attributes, honor exclusions, split `StripNullabilityAttributes` out of default presets, and match `WatermarkAttribute` by full namespace + `.ctor(string)`
 - [x] **OBF-013** Fix `NamingMode.Unreadable` Unicode `Cf` Roslyn collisions, `ILocalSymbol` visibility under `PreservePublicApi`, `RenameNamespaces`, missing C# declaration forms, `SymbolKind.Local` stats, and indirect interface implementation `CS0535`
-- [ ] **OBF-014** _(In Progress)_ Skip `Expression<Func<...>>` trees, add caching & C# 7.3 / `u8` / IVT safety in `SourceStringEncryptor`; fix `CanFlatten` local rejection, `CS0162`, semantic `MethodNeedsReturnValue`, and quadratic intensity in `SourceControlFlow` _(Wave 3C completed local-variable hoisting & masked key; remaining: `CS0162` elimination and IVT-safe helper names)_
+- [x] **OBF-014** Skip `Expression<Func<...>>` trees, add caching, C# 7.3 / `u8` support, and assembly-unique deterministic 8-hex-char helper suffixes (`GetTypesByMetadataName` collision check) in `SourceStringEncryptor`; fix `CanFlatten` local hoisting, `CS0162`, semantic `MethodNeedsReturnValue`, and quadratic intensity in `SourceControlFlow`
 - [x] **OBF-015** Fix `AddNamedDecoy` `.ctor(string)` & decoy name dedup in `AntiDecompiler`, atomic prologue patch + `FlushInstructionCache` + DebugDir size in `AntiDump`, and structural renamed-output detection in `ProtectedInputGuard`
 
 ### Wave 2 — High-ROI Hardening (`P0`/`P1`)
 
 - [x] **OBF-016** Implement Integrity-Bound Encryption Keys ("Integrity Encryption"): coupled all 5 engines (`StringEncryption`, `ConstantEncryption`, `ResourceEncryption`, `MethodEncryption`, and `Virtualization`) to live PE SHA-256 + `<AntiTamper>.Verify()` fail-closed + `Volatile` publication
-- [ ] **OBF-017** _(In Progress)_ Upgrade `EncryptionHelper`/`DecryptorIl` to per-entry salted ARX stream cipher, shuffled key reconstruction, and masked RVA `<Blob>` framing _(remaining: split key fields & Anti-RE helper self-protection)_
+- [x] **OBF-017** Upgrade `EncryptionHelper`/`DecryptorIl` to per-entry salted ARX stream cipher, shuffled key reconstruction, masked RVA `<Blob>` framing, and `InlineStringEmitter` Anti-RE helper self-protection
 - [x] **OBF-018** Add distinct multi-entry-point `(xorKey, offset)` masks, salted ARX cipher, caller-derived per-site salts, `CacheStrings` opt-out (plus Wave 5 encrypted VM string pools), and 2-arg cacheless `ProtectedInputGuard` detection in `StringEncryption`
-- [ ] **OBF-019** _(In Progress)_ Add pre-computed `.cctor` caches (zero warm allocations) and masked call-site indices in `ConstantEncryption` _(remaining: stateless zero-allocation arithmetic/Feistel IL cipher & inline MBA splitting)_
+- [x] **OBF-019** Implement stateless zero-allocation 4-round ARX constant cipher in default `Xor` mode (eliminating `_d`/`_ci.._cd`), Int64 inline MBA splitting, masked call-site indices, and `ProtectedInputGuard` stateless detection in `ConstantEncryption`
 - [x] **OBF-020** Hash resource names (`_h`), derive per-resource keys, `DeflateStream`-compress (512 MiB guarded) + salted-XOR encrypt `Obfy.Embedded.*` payloads, walk transitive dependencies, and isolate resolution to caller `AssemblyLoadContext`
 - [x] **OBF-021** Emit true `OpCodes.Switch` dispatchers, shuffle basic blocks, add XOR-delta and branchless conditional state transitions, guard `Code.Leave`, flatten internal `try`/`catch`/`finally`/`using` EH regions, and emit non-convergent live-variable opaque predicates
-- [ ] **OBF-022** _(In Progress)_ Disperse `<RefProxy*>` buckets, use `.cctor` `_ftn`/`_fm` pointer tables for in-module non-virtual calls, and add `newobj` constructor factories _(remaining: argument permutation, dummy args, user-type dispersal)_
+- [x] **OBF-022** Disperse `<RefProxy*>` buckets, use `.cctor` `_ftn`/`_fm` pointer tables for in-module non-virtual calls, add `newobj` constructor factories, deterministic argument permutation, dummy `int` args, and `.cctor`-safe dispersal into existing internal user types
 - [x] **OBF-023** Add OS platform gate, Linux `TracerPid` check, guarded 64-bit macOS `sysctl` `P_TRACED` check, `ntdll!NtQueryInformationProcess` (`7`/`30`/`31`), profiler + `DOTNET_STARTUP_HOOKS` env checks, `500ms` deep-check throttling, and `AntiDebugStealth` (delayed tainting + atomic `<AntiTamper>.CorruptBridge()`)
 - [x] **OBF-024** Expand `AntiDump` PE header wipe safely (`PE\0\0` + COFF timestamps), cover `dbgcore.dll`, add Windows ARM64 stub, and use atomic writes + `FlushInstructionCache`
-- [ ] **OBF-025** _(In Progress)_ Implement Authenticode `CheckSum` & `DataDirectory[4]` exclusion in `AntiTamper` / `AssemblyHashComputer` _(remaining: in-memory IL hashing / `AllowInMemoryLoad`, remove single `_v`, multi-point verification)_
+- [x] **OBF-025** Implement Authenticode `CheckSum` & `DataDirectory[4]` exclusion and opt-in `VerifyInMemoryIl` in `AntiTamper` / `AntiTamperPePostProcessor` / `AssemblyHashComputer`
 - [x] **OBF-026** Replace dead junk loops in `AntiDecompiler` with verifiable live-method decompiler-breaking constructs (`ExceptionHandlerType.Filter`, `endfilter`, dead `Switch`, irreducible 2-entry loop, and `ControlFlowFlattener` preamble compatibility)
 - [x] **OBF-027** Upgrade `MethodEncryption` to per-method CSPRNG stream cipher, encrypted RVA-located metadata table, `VirtualProtect` page restore, `_blob` scrubbing, and lazy per-type decryption (`LazyMethodEncryption`)
 - [x] **OBF-028** Harden `Virtualization`: rolling IP-dependent keystream, masked `_opMap`/`_xorKey`/`_poolKey`/`_idMask`, encrypted VM string/constant pools bound to `AntiTamper`, 8 merged superoperators, `VmOp.Switch`, complexity-prioritized method selection, exact-sized frames, and cached `Ldstr` / `ReadPoolString`
 - [x] **OBF-029** Harden `NativePacker` / `host.c` / `PackedBootstrap`: encrypt `BOOTSTRAP`, host-hash key derivation, authenticate `.runtimeconfig.json`, strip `DOTNET_*` hook vars, add native anti-debug, `FILE_SHARE_READ`, pinned `byte[]`, and forward host integrity digest to `AntiTamper`
 - [x] **OBF-030** Harden `ManagedLauncherPacker`: Deflate-compress + AES-256-GCM encrypt payload under randomized resource name, self-obfuscate launcher (`StringEncryption` + `ConstantEncryption` + `ControlFlow` + `SymbolRenaming` + `MetadataRemoval`), pin & zero memory, and respect `.NET 8+` payload TFMs
-- [ ] **OBF-031** _(In Progress)_ Harden `SymbolRenaming` & `MetadataRemoval`: `GenericParam` renaming, granular XAML preservation, 6 extra removable attributes, and opt-in `StripAssemblyMetadata` done _(remaining: `EntryPoint` renaming, closed-set internal virtual/interface renaming, opt-in `StripNullabilityAttributes` settings split)_
+- [x] **OBF-031** Harden `SymbolRenaming` & `MetadataRemoval`: `GenericParam`, `EntryPoint`, and closed-set internal virtual/interface renaming, granular XAML preservation, 6 extra removable attributes, opt-in `StripAssemblyMetadata`, and opt-in `StripNullabilityAttributes`
 
 ### Wave 3 — Strategic New Obfuscation Methods (`P1`/`P2`)
 
@@ -1479,5 +1487,5 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [ ] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`
 - [x] **OBF-042** Implemented opt-in `UnmanagedStrings` (`HasFieldRVA` + `[NoInlining]` `localloc` `sbyte*`/`char*` decoding) and opt-in `AntiMetadataAnalysis` (decoy CLI metadata heap + PE/BSJB hardening on `Default` profile)
 - [x] **OBF-043** Implement steganographic / tamper-resistant watermarking with keyed HMAC & redundant extraction
-- [ ] **OBF-044** Implement `ParamDef` name stripping & opt-in reachability-based dead-code metadata pruning
+- [x] **OBF-044** Implement `ParamDef` name stripping & opt-in reachability-based dead-code metadata pruning
 - [x] **OBF-045** Build Source Parity & Hardening Suite (`SourceConstantEncryptor`, `SourceMetadataRemoval`, `SourceAntiDebug`, variable-hoisted shuffled `SourceControlFlow`, masked `SourceStringEncryptor`, and `.csproj`-aware `SourceProjectContext`)

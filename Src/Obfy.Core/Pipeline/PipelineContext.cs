@@ -103,6 +103,12 @@ public class PipelineContext
     internal List<string> DependencySearchDirectories { get; } = new();
 
     /// <summary>
+    /// Manifest of embedded dependency resources populated by <see cref="DependencyEmbeddingObfuscator"/>
+    /// so closed-set processing can re-embed already-obfuscated dependency bytes before saving the host module.
+    /// </summary>
+    internal EmbeddedDependencyManifest? EmbeddedDependencies { get; set; }
+
+    /// <summary>
     /// Gets the list of items skipped during obfuscation.
     /// </summary>
     public List<SkippedItem> SkippedItems { get; } = new();
@@ -217,3 +223,11 @@ public class PipelineContext
         };
     }
 }
+
+/// <summary>
+/// Records the encryption key and resource mapping produced by <see cref="DependencyEmbeddingObfuscator"/>
+/// so closed-set processing can re-encode obfuscated dependency assemblies before saving the host.
+/// </summary>
+internal sealed record EmbeddedDependencyManifest(
+    byte[] Key,
+    Dictionary<string, string> SimpleNameToResourceName);

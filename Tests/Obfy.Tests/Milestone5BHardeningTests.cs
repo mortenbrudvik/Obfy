@@ -36,8 +36,10 @@ public class Milestone5BHardeningTests : IDisposable
         GC.SuppressFinalize(this);
     }
 
-    [Fact]
-    public async Task ConstantEncryption_UsesRvaFieldAndIndexSaltedXor_ProducingDistinctCiphertextAndCorrectValues()
+    [Theory]
+    [InlineData(EncryptionAlgorithm.Xor)]
+    [InlineData(EncryptionAlgorithm.Aes256)]
+    public async Task ConstantEncryption_UsesRvaFieldAndIndexSaltedXor_ProducingDistinctCiphertextAndCorrectValues(EncryptionAlgorithm algorithm)
     {
         const string source = """
             public static class ConstantsHost
@@ -52,12 +54,12 @@ public class Milestone5BHardeningTests : IDisposable
             }
             """;
 
-        var dllPath = CoreServicesTestSupport.CompileLibrary(_dir, "ConstRva", source);
+        var dllPath = CoreServicesTestSupport.CompileLibrary(_dir, $"ConstRva_{algorithm}", source);
         using var module = ModuleDefMD.Load(File.ReadAllBytes(dllPath));
         var context = PipelineContext.ForAssembly(module, new ObfySettings
         {
             Level = ObfuscationLevel.Custom,
-            ConstantEncryption = { Enabled = true, Algorithm = EncryptionAlgorithm.Xor }
+            ConstantEncryption = { Enabled = true, Algorithm = algorithm }
         });
 
         var result = await new ConstantEncryptionObfuscator(NullLogger<ConstantEncryptionObfuscator>.Instance)
@@ -67,19 +69,65 @@ public class Milestone5BHardeningTests : IDisposable
 
         var decryptor = module.Types.Single(t => t.Name == "<ConstantDecryptor>");
         var cctor = decryptor.FindStaticConstructor()!;
-        // Only the 32-byte key uses inline stelem.i1; encrypted constants live in one RVA field.
+        // Only the 32-byte key uses inline stelem.i1.
         cctor.Body.Instructions.Count(i => i.OpCode == OpCodes.Stelem_I1).ShouldBe(32);
-        cctor.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Call && ((IMethod)i.Operand).Name == "InitializeArray");
 
-        var rvaField = decryptor.Fields.Single(f => f.HasFieldRVA);
-        var blobs = UnpackBlobs(rvaField.InitialValue, cctor);
-        blobs.Count.ShouldBe(7);
-        blobs[0].ShouldNotBe(blobs[1]);
-        blobs[1].ShouldNotBe(blobs[2]);
-        blobs[0].ShouldNotBe(blobs[2]);
-        blobs[3].ShouldNotBe(blobs[4]);
+        if (algorithm == EncryptionAlgorithm.Aes256)
+        {
+            cctor.Body.Instructions.ShouldContain(i => i.OpCode == OpCodes.Call && ((IMethod)i.Operand).Name == "InitializeArray");
 
-        var output = Path.Combine(_dir, "ConstRva.obf.dll");
+            var rvaField = decryptor.Fields.Single(f => f.HasFieldRVA);
+            var blobs = UnpackBlobs(rvaField.InitialValue, cctor);
+            blobs.Count.ShouldBe(7);
+            blobs[0].ShouldNotBe(blobs[1]);
+            blobs[1].ShouldNotBe(blobs[2]);
+            blobs[0].ShouldNotBe(blobs[2]);
+            blobs[3].ShouldNotBe(blobs[4]);
+        }
+        else
+        {
+            decryptor.Fields.ShouldNotContain(f => f.HasFieldRVA);
+            cctor.Body.Instructions.ShouldNotContain(i => i.OpCode == OpCodes.Call && ((IMethod)i.Operand).Name == "InitializeArray");
+            for (var r = 0; r < 4; r++)
+                decryptor.FindField($"_r{r}").ShouldNotBeNull();
+
+            var hostType = module.Types.Single(t => t.Name == "ConstantsHost");
+            static (int Encoded, int Salt) ReadStatelessInt32Call(MethodDef m)
+            {
+                var ins = m.Body.Instructions;
+                var callIdx = ins.ToList().FindIndex(i => i.OpCode == OpCodes.Call);
+                callIdx.ShouldBeGreaterThanOrEqualTo(2);
+                ((IMethod)ins[callIdx].Operand).MethodSig.Params.Count.ShouldBe(2);
+                return (ins[callIdx - 2].GetLdcI4Value(), ins[callIdx - 1].GetLdcI4Value());
+            }
+
+            static (long Encoded, long Salt) ReadStatelessInt64Call(MethodDef m)
+            {
+                var ins = m.Body.Instructions;
+                var callIdx = ins.ToList().FindIndex(i => i.OpCode == OpCodes.Call);
+                callIdx.ShouldBeGreaterThanOrEqualTo(2);
+                ((IMethod)ins[callIdx].Operand).MethodSig.Params.Count.ShouldBe(2);
+                return ((long)ins[callIdx - 2].Operand, (long)ins[callIdx - 1].Operand);
+            }
+
+            var a = ReadStatelessInt32Call(hostType.FindMethod("A")!);
+            var b = ReadStatelessInt32Call(hostType.FindMethod("B")!);
+            var c = ReadStatelessInt32Call(hostType.FindMethod("C")!);
+            new[] { a.Encoded, b.Encoded, c.Encoded }.Distinct().Count().ShouldBe(3);
+            new[] { a.Salt, b.Salt, c.Salt }.Distinct().Count().ShouldBe(3);
+            a.Encoded.ShouldNotBe(424242);
+            b.Encoded.ShouldNotBe(424242);
+            c.Encoded.ShouldNotBe(424242);
+
+            var l1 = ReadStatelessInt64Call(hostType.FindMethod("L1")!);
+            var l2 = ReadStatelessInt64Call(hostType.FindMethod("L2")!);
+            l1.Encoded.ShouldNotBe(l2.Encoded);
+            l1.Salt.ShouldNotBe(l2.Salt);
+            l1.Encoded.ShouldNotBe(1234567890123L);
+            l2.Encoded.ShouldNotBe(1234567890123L);
+        }
+
+        var output = Path.Combine(_dir, $"ConstRva_{algorithm}.obf.dll");
         module.Write(output);
 
         WithLoadedAssembly(output, asm =>

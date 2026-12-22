@@ -3,38 +3,58 @@ using dnlib.DotNet;
 namespace Obfy.Core.Models;
 
 /// <summary>
-/// Marker that the anti-tamper type was injected. Presence on the pipeline context tells the
-/// assembly writer to patch the integrity-hash blob after the module is written. Patching locates
-/// the hash slot by a magic byte sequence in the PE image, not by a metadata token.
+/// Per-run metadata for an injected anti-tamper protection instance. Presence on the pipeline
+/// context tells the assembly writer to patch the integrity-hash blob after the module is written,
+/// resolving <see cref="BlobField"/> by metadata/RVA and verifying its per-build <see cref="Marker"/>.
 /// Null on the context means anti-tamper did not run.
 /// </summary>
 public sealed class AntiTamperMetadata
 {
+    public const int MagicSize = 16;
     public const int IlMagicSize = 16;
     public const int IlHashSize = 32;
     public const int IlBlobSize = IlMagicSize + IlHashSize;
 
-    /// <summary>
-    /// Singleton used whenever the anti-tamper type has been injected without in-memory IL hashing.
-    /// </summary>
-    public static AntiTamperMetadata Injected { get; } = new();
-
-    private AntiTamperMetadata()
+    internal AntiTamperMetadata(
+        FieldDef? blobField,
+        byte[]? marker,
+        bool isIntegrityBridge,
+        IReadOnlyList<MethodDef>? inMemoryIlMethods = null,
+        byte[]? ilHashMagic = null,
+        FieldDef? ilBlobField = null)
     {
-        InMemoryIlMethods = Array.Empty<MethodDef>();
-        IlHashMagic = Array.Empty<byte>();
-    }
+        if (marker is not null && marker.Length != MagicSize)
+            throw new ArgumentException($"Anti-tamper marker must be {MagicSize} bytes.", nameof(marker));
 
-    internal AntiTamperMetadata(IReadOnlyList<MethodDef> inMemoryIlMethods, byte[] ilHashMagic)
-    {
-        ArgumentNullException.ThrowIfNull(inMemoryIlMethods);
-        ArgumentNullException.ThrowIfNull(ilHashMagic);
-        if (ilHashMagic.Length != IlMagicSize)
+        var methods = inMemoryIlMethods ?? Array.Empty<MethodDef>();
+        var ilMagic = ilHashMagic ?? Array.Empty<byte>();
+        if ((methods.Count > 0 || ilMagic.Length > 0) && ilMagic.Length != IlMagicSize)
             throw new ArgumentException($"IL hash magic must be {IlMagicSize} bytes.", nameof(ilHashMagic));
 
-        InMemoryIlMethods = inMemoryIlMethods;
-        IlHashMagic = ilHashMagic;
+        BlobField = blobField;
+        Marker = marker;
+        IsIntegrityBridge = isIntegrityBridge;
+        InMemoryIlMethods = methods;
+        IlHashMagic = ilMagic;
+        IlBlobField = ilBlobField;
     }
+
+    /// <summary>
+    /// The injected <c>&lt;AntiTamperBlob&gt;._blob</c> <c>HasFieldRVA</c> field (subject to in-place
+    /// symbol renaming prior to PE write).
+    /// </summary>
+    public FieldDef? BlobField { get; }
+
+    /// <summary>
+    /// Per-build 16-byte CSPRNG marker stored at bytes <c>[0..16)</c> of <see cref="BlobField"/>.
+    /// </summary>
+    public byte[]? Marker { get; }
+
+    /// <summary>
+    /// Whether the injected blob includes the 32-byte integrity-bound bridge secret (<c>80</c> bytes total
+    /// instead of <c>48</c>).
+    /// </summary>
+    public bool IsIntegrityBridge { get; }
 
     /// <summary>
     /// Methods whose raw IL bytes are verified in memory by <c>&lt;AntiTamper&gt;::VerifyInMemoryIl</c>.
@@ -47,4 +67,9 @@ public sealed class AntiTamperMetadata
     /// Empty when in-memory IL hashing is disabled.
     /// </summary>
     internal byte[] IlHashMagic { get; }
+
+    /// <summary>
+    /// The injected <c>_ilBlob</c> <c>HasFieldRVA</c> field when <see cref="InMemoryIlMethods"/> is non-empty.
+    /// </summary>
+    internal FieldDef? IlBlobField { get; }
 }

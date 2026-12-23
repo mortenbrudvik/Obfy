@@ -42,8 +42,9 @@ public static class NativePacker
         public const uint FlagAesGcm = 1u << 0;
         public const uint FlagVerifyRuntimeConfig = 1u << 1;
         public const uint FlagAntiDebug = 1u << 2;
+        public const uint FlagJitHook = 1u << 3;
         public const uint FlagRequired = FlagAesGcm | FlagVerifyRuntimeConfig;
-        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug;
+        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug | FlagJitHook;
         public const int NonceSize = 12;
         public const int KeySize = 32;
         public const int HashSize = 32;
@@ -60,6 +61,19 @@ public static class NativePacker
         public const int RuntimeConfigSha256Offset = 100;
         public const int TagOffset = 132;
         public const int AadSize = TagOffset;
+    }
+
+    /// <summary>On-demand JIT-hook table layout matching <c>ObfyJitTableHeader</c> / <c>ObfyJitMethodEntry</c> in host.c.</summary>
+    internal static class JitTableHeader
+    {
+        public const uint Magic = 0x31544A4Fu; // "OJT1" LE
+        public const uint Version = 1u;
+        public const int HeaderSize = 48;
+        public const int EntrySize = 48;
+        public const int MasterKeyOffset = 16;
+        public const int CipherHashOffset = 8;
+        public const int NonceLoOffset = 40;
+        public const int NonceHiOffset = 44;
     }
 
     public static string RuntimeConfigPathFor(string assemblyPath) =>
@@ -181,75 +195,163 @@ public static class NativePacker
     /// The swap is transactional: if the runtimeconfig cannot be published the original PE is
     /// restored, and a payload the host cannot run is refused before any file is touched.
     /// </summary>
-    public static string Pack(string assemblyPath, ObfySettings settings, string runtimeConfigSourcePath)
+    public static string Pack(string assemblyPath, ObfySettings settings, string runtimeConfigSourcePath) =>
+        Pack(assemblyPath, settings, runtimeConfigSourcePath, methodEncryption: null);
+
+    public static string Pack(
+        string assemblyPath,
+        ObfySettings settings,
+        string runtimeConfigSourcePath,
+        MethodEncryptionMetadata? methodEncryption)
     {
-        if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
-            throw new InvalidOperationException("Packing requires an existing assembly file.");
-
-        var managed = File.ReadAllBytes(assemblyPath);
-        using (var module = ModuleDefMD.Load(managed))
-        {
-            if (module.EntryPoint == null)
-                throw new InvalidOperationException("Packing requires an assembly with an entry point.");
-        }
-
-        // Decide whether the payload can run under the packed host before anything on disk changes.
-        var target = ResolvePayloadTarget(managed, runtimeConfigSourcePath);
-        ValidatePayloadTarget(target);
-        var tfmMajor = target.Major;
-
-        var tempPath = assemblyPath + ".obfypack";
-        var runtimeConfigPath = RuntimeConfigPathFor(assemblyPath);
-        var runtimeConfigTemp = runtimeConfigPath + ".obfytmp";
+        var isJitHook = methodEncryption is { IsJitHook: true };
         try
         {
-            ushort subsystem;
-            using (var pe = new PEReader(new MemoryStream(managed)))
+            if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
+                throw new InvalidOperationException("Packing requires an existing assembly file.");
+
+            var managed = File.ReadAllBytes(assemblyPath);
+            using (var module = ModuleDefMD.Load(managed))
             {
-                var peHeader = pe.PEHeaders.PEHeader
-                    ?? throw new InvalidOperationException("Packing requires a valid PE optional header.");
-                subsystem = (ushort)peHeader.Subsystem;
+                if (module.EntryPoint == null)
+                    throw new InvalidOperationException("Packing requires an assembly with an entry point.");
             }
 
-            var stub = LoadEmbeddedStub();
-            StampStub(stub, subsystem);
+            // Decide whether the payload can run under the packed host before anything on disk changes.
+            var target = ResolvePayloadTarget(managed, runtimeConfigSourcePath);
+            ValidatePayloadTarget(target);
+            var tfmMajor = target.Major;
 
-            var runtimeConfigBytes = Encoding.UTF8.GetBytes(BuildRuntimeConfig(tfmMajor, runtimeConfigSourcePath));
-            var runtimeConfigSha256 = SHA256.HashData(runtimeConfigBytes);
-            var flags = OverlayHeader.FlagRequired |
-                        (settings?.Protection?.AntiDebug == true ? OverlayHeader.FlagAntiDebug : 0u);
-
-            byte[] header;
-            byte[] ciphertext;
-            var bindingHash = ComputeHostBindingHash(stub);
+            var tempPath = assemblyPath + ".obfypack";
+            var runtimeConfigPath = RuntimeConfigPathFor(assemblyPath);
+            var runtimeConfigTemp = runtimeConfigPath + ".obfytmp";
+            byte[]? combinedPlaintext = null;
             try
             {
-                EncryptOverlay(managed, tfmMajor, bindingHash, runtimeConfigSha256, flags, out header, out ciphertext);
+                ushort subsystem;
+                using (var pe = new PEReader(new MemoryStream(managed)))
+                {
+                    var peHeader = pe.PEHeaders.PEHeader
+                        ?? throw new InvalidOperationException("Packing requires a valid PE optional header.");
+                    subsystem = (ushort)peHeader.Subsystem;
+                }
+
+                var stub = LoadEmbeddedStub();
+                StampStub(stub, subsystem);
+
+                var runtimeConfigBytes = Encoding.UTF8.GetBytes(BuildRuntimeConfig(tfmMajor, runtimeConfigSourcePath));
+                var runtimeConfigSha256 = SHA256.HashData(runtimeConfigBytes);
+                var flags = OverlayHeader.FlagRequired |
+                            (settings?.Protection?.AntiDebug == true ? OverlayHeader.FlagAntiDebug : 0u) |
+                            (isJitHook ? OverlayHeader.FlagJitHook : 0u);
+
+                var overlayPlaintext = managed;
+                if (isJitHook)
+                {
+                    combinedPlaintext = BuildJitTablePayload(managed, methodEncryption!);
+                    overlayPlaintext = combinedPlaintext;
+                }
+
+                byte[] header;
+                byte[] ciphertext;
+                var bindingHash = ComputeHostBindingHash(stub);
+                try
+                {
+                    EncryptOverlay(overlayPlaintext, tfmMajor, bindingHash, runtimeConfigSha256, flags, out header, out ciphertext);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(bindingHash);
+                }
+
+                using (var output = File.Create(tempPath))
+                {
+                    output.Write(stub);
+                    output.Write(header);
+                    output.Write(ciphertext);
+                }
+
+                File.WriteAllBytes(runtimeConfigTemp, runtimeConfigBytes);
+
+                Publish(tempPath, assemblyPath, runtimeConfigTemp, runtimeConfigPath);
+                return assemblyPath;
+            }
+            catch (Exception ex)
+            {
+                TryDelete(tempPath);
+                TryDelete(runtimeConfigTemp);
+                if (ex is InvalidOperationException)
+                    throw;
+                throw new InvalidOperationException($"{ex.GetType().Name}: {ex.Message}", ex);
             }
             finally
             {
-                CryptographicOperations.ZeroMemory(bindingHash);
+                if (combinedPlaintext is not null)
+                    CryptographicOperations.ZeroMemory(combinedPlaintext);
             }
-
-            using (var output = File.Create(tempPath))
-            {
-                output.Write(stub);
-                output.Write(header);
-                output.Write(ciphertext);
-            }
-
-            File.WriteAllBytes(runtimeConfigTemp, runtimeConfigBytes);
-
-            Publish(tempPath, assemblyPath, runtimeConfigTemp, runtimeConfigPath);
-            return assemblyPath;
         }
-        catch (Exception ex)
+        finally
         {
-            TryDelete(tempPath);
-            TryDelete(runtimeConfigTemp);
-            if (ex is InvalidOperationException)
-                throw;
-            throw new InvalidOperationException($"{ex.GetType().Name}: {ex.Message}", ex);
+            if (isJitHook)
+                methodEncryption!.ClearMasterKey();
+        }
+    }
+
+    internal static byte[] BuildJitTablePayload(ReadOnlySpan<byte> managed, MethodEncryptionMetadata metadata)
+    {
+        if (metadata.MasterKey is not { Length: MethodEncryptionMetadata.MasterKeySize } masterKey)
+            throw new InvalidOperationException("JIT-hook packing requires an initialized 32-byte master key.");
+        if (metadata.JitEntries.Count != metadata.Entries.Count)
+            throw new InvalidOperationException("JIT-hook entry table does not match encrypted method count.");
+
+        var sorted = metadata.JitEntries
+            .OrderBy(static e => e.IlSize)
+            .ThenBy(static e => e.NonceLo)
+            .ThenBy(static e => e.NonceHi)
+            .ToArray();
+
+        for (var i = 0; i < sorted.Length; i++)
+        {
+            var entry = sorted[i];
+            if (entry.IlSize == 0)
+                throw new InvalidOperationException("JIT-hook entry has an empty IL body size.");
+            if (entry.CipherSha256 is not { Length: OverlayHeader.HashSize })
+                throw new InvalidOperationException("JIT-hook entry is missing its 32-byte ciphertext SHA-256 hash.");
+        }
+
+        var tableSize = (long)JitTableHeader.HeaderSize + (long)sorted.Length * JitTableHeader.EntrySize;
+        var totalSize = tableSize + managed.Length;
+        if (totalSize > int.MaxValue)
+            throw new InvalidOperationException("JIT-hook overlay payload exceeds supported size.");
+
+        var payload = new byte[(int)totalSize];
+        try
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(0), JitTableHeader.Magic);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(4), JitTableHeader.Version);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(8), (uint)sorted.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(12), (uint)managed.Length);
+            masterKey.AsSpan().CopyTo(payload.AsSpan(JitTableHeader.MasterKeyOffset, MethodEncryptionMetadata.MasterKeySize));
+
+            var offset = JitTableHeader.HeaderSize;
+            for (var i = 0; i < sorted.Length; i++)
+            {
+                var entry = sorted[i];
+                BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(offset), entry.IlSize);
+                BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(offset + 4), 0u);
+                entry.CipherSha256.AsSpan().CopyTo(payload.AsSpan(offset + JitTableHeader.CipherHashOffset, OverlayHeader.HashSize));
+                BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(offset + JitTableHeader.NonceLoOffset), entry.NonceLo);
+                BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(offset + JitTableHeader.NonceHiOffset), entry.NonceHi);
+                offset += JitTableHeader.EntrySize;
+            }
+
+            managed.CopyTo(payload.AsSpan(offset));
+            return payload;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(payload);
+            throw;
         }
     }
 

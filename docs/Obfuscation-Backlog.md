@@ -76,7 +76,7 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-037](#obf-037--native-webcil-wasm-container-support--automatic-unityblazor-exclusions--linkxml) | Wave 3 | P1 | New Technique | AOT / Blazor / Unity | Done | Native Webcil (`.wasm`) container support + Unity/Blazor exclusions & `link.xml` generation |
 | [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | Done | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
 | [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Wave 3 | P2 | New Technique | Metadata | Done | Full XAML / BAML resource rewriting (WPF / WinUI / MAUI) |
-| [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | Wave 3 | P2 | New Technique | Native / JIT | Open | On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` |
+| [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | Wave 3 | P2 | New Technique | Native / JIT | Done | On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` |
 | [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Open | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
 | [OBF-042](#obf-042--unmanagedstring-sbyte-rva--opt-in-pecli-metadata-stream-hardening) | Wave 3 | P2 | New Technique | Metadata | Done | `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening |
 | [OBF-043](#obf-043--steganographic--tamper-resistant-watermarking) | Wave 3 | P2 | New Technique | Metadata | Done | Steganographic / tamper-resistant watermarking |
@@ -1315,7 +1315,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-040 — On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost`
 
-- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Native / JIT · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Native / JIT · **Status:** Done
+- **Progress (Wave 11):** Implemented opt-in `ProtectionSettings.JitHookMethodEncryption` across config/schema/UI/CLI/profile gating (single-warning `Default` fallback when native win-x64 packing is inactive), `MethodEncryptionObfuscator` (`NoInlining` + clearing `AggressiveInlining`, skipping `<MethodCrypt>`), `MethodBodyPeEncryptor` + `NativePacker` `OJT1` table payload (`OBFY_FLAG_JIT_HOOK`, pre-allocation validation, key zeroing), and `Obfy.NativeHost` (`host.c` `clrjit.dll` `ICorJitCompiler::compileMethod` vtable hook with XOR-masked key, constant-time SHA-256 IL lookup, `OJT1` RID/size/flags invariants, `ILCodeSize == 0` guard, SEH-safe key wiping, persistent hook lifetime through CoreCLR shutdown, and JIT env-var stripping). Verified across .NET 8/9/10 with TieredCompilation/DynamicPGO, >512 B heap fallback, EH, duplicates, concurrent first-time JIT, `ProcessExit` uncalled-method compilation, closed-set EXE+Library, and tamper/corrupt `OJT1` fail-closed tests.
 - **Threat Addressed:** Current `MethodEncryption` decrypts **every** method body into plaintext in `.text` at `<Module>.cctor` startup (and when packed via `NativePacker`/`ManagedLauncherPacker`, `MethodImageDecryptor.Decrypt` decrypts every method before `LoadFromStream`!). Once `<Module>.cctor` finishes, a single memory dump recovers all IL in plaintext.
 - **Architecture Fit:** Extend `Obfy.NativeHost` (`host.c`) on Windows x64 (`Default` profile) with an **in-process `clrjit.dll` `ICorJitCompiler::compileMethod` vtable hook** installed after `hostfxr` initializes the CLR and before invoking the payload's entry point.
 - **Profile Compatibility:**
@@ -1484,7 +1485,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [x] **OBF-037** Add native Webcil (`.wasm`) container support + automatic Unity/Blazor rename exclusions and `link.xml` generation
 - [x] **OBF-038** Expanded ISA & Polymorphic Approach-B VM (seeded switch handler permutation + 32 decoy traps, `catch`/`finally`/`fault`/`using`/`rethrow` EH, `OpCodes.Switch`, encrypted VM pools, 8 superoperators, closed generics, and `byref`/`out`/custom struct semantics across `Default` and reflection-free AOT/Unity/Blazor profiles)
 - [x] **OBF-039** Implement full XAML / BAML resource rewriting (WPF / WinUI / MAUI opt-in)
-- [ ] **OBF-040** Implement on-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` (Windows x64)
+- [x] **OBF-040** Implement on-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` (Windows x64)
 - [ ] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`
 - [x] **OBF-042** Implemented opt-in `UnmanagedStrings` (`HasFieldRVA` + `[NoInlining]` `localloc` `sbyte*`/`char*` decoding) and opt-in `AntiMetadataAnalysis` (decoy CLI metadata heap + PE/BSJB hardening on `Default` profile)
 - [x] **OBF-043** Implement steganographic / tamper-resistant watermarking with keyed HMAC & redundant extraction

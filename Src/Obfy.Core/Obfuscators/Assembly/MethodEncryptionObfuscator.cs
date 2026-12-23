@@ -63,7 +63,7 @@ public class MethodEncryptionObfuscator : IObfuscator
                         continue;
 
                     considered++;
-                    if (method.HasGenericParameters || method.DeclaringType.HasGenericParameters)
+                    if (method.HasGenericParameters || HasGenericDeclaringType(method.DeclaringType))
                     {
                         genericSkipped++;
                         context.SkippedItems.Add(SkippedItem.GenericMethodSkipped(method.FullName));
@@ -92,10 +92,34 @@ public class MethodEncryptionObfuscator : IObfuscator
                 return Task.FromResult(ObfuscationResult.Successful(stats));
             }
 
-            const string windowsWarning =
-                "Method encryption is Windows-only (kernel32!VirtualProtect). Encrypted bodies stay ciphertext if decryption fails; invoking them will crash. Not NativeAOT / IL2CPP.";
-            context.Warnings.Add(windowsWarning);
-            _logger.LogWarning("{Warning}", windowsWarning);
+            var useJitHook = context.Settings.Protection.JitHookMethodEncryption;
+            if (useJitHook &&
+                (!context.Settings.Packing.Enabled ||
+                 !context.Settings.Packing.IsNativeWin64 ||
+                 module.EntryPoint is null))
+            {
+                var fallbackWarning = module.EntryPoint is null
+                    ? "JIT-hook method encryption requires an executable entry point; falling back to managed method encryption for library assemblies."
+                    : "JIT-hook method encryption requires native win-x64 packing (packing.enabled=true, packing.rid=win-x64); falling back to managed method encryption.";
+                context.Warnings.Add(fallbackWarning);
+                _logger.LogWarning("{Warning}", fallbackWarning);
+                useJitHook = false;
+            }
+
+            if (useJitHook)
+            {
+                const string jitHookWindowsWarning =
+                    "JIT-hook method encryption is Windows x64-only (ICorJitCompiler::compileMethod hook in Obfy.NativeHost). Not NativeAOT / IL2CPP.";
+                context.Warnings.Add(jitHookWindowsWarning);
+                _logger.LogWarning("{Warning}", jitHookWindowsWarning);
+            }
+            else
+            {
+                const string windowsWarning =
+                    "Method encryption is Windows-only (kernel32!VirtualProtect). Encrypted bodies stay ciphertext if decryption fails; invoking them will crash. Not NativeAOT / IL2CPP.";
+                context.Warnings.Add(windowsWarning);
+                _logger.LogWarning("{Warning}", windowsWarning);
+            }
 
             var masterKey = RandomNumberGenerator.GetBytes(MethodEncryptionMetadata.MasterKeySize);
             try
@@ -103,7 +127,15 @@ public class MethodEncryptionObfuscator : IObfuscator
                 // Group contiguously by declaring type when LazyMethodEncryption is enabled so each
                 // type owns one contiguous slice [startIndex .. startIndex + count) in the v2 blob.
                 var lazyMode = context.Settings.Protection.LazyMethodEncryption;
-                if (lazyMode && module.EntryPoint is null)
+                if (useJitHook && lazyMode)
+                {
+                    const string supersedesWarning =
+                        "JIT-hook method encryption supersedes lazyMethodEncryption; using on-demand native JIT decryption.";
+                    context.Warnings.Add(supersedesWarning);
+                    _logger.LogWarning("{Warning}", supersedesWarning);
+                    lazyMode = false;
+                }
+                else if (lazyMode && module.EntryPoint is null)
                 {
                     const string libraryFallbackWarning =
                         "Lazy method encryption requires an executable entry point; falling back to module-initializer decryption for library assemblies.";
@@ -156,7 +188,19 @@ public class MethodEncryptionObfuscator : IObfuscator
                     bridgeSecret = secret;
                 }
 
-                if (lazyMode)
+                if (useJitHook)
+                {
+                    // Prevent RyuJIT from inlining raw ciphertext via ICorJitInfo::getMethodInfo;
+                    // every encrypted body must compile through compileMethod so the native hook decrypts it.
+                    foreach (var target in orderedTargets)
+                        target.ImplAttributes = (target.ImplAttributes & ~MethodImplAttributes.AggressiveInlining) | MethodImplAttributes.NoInlining;
+
+                    context.MethodEncryptionMetadata = new MethodEncryptionMetadata(entries, masterKey)
+                    {
+                        IsJitHook = true
+                    };
+                }
+                else if (lazyMode)
                 {
                     var decryptor = InjectLazyDecryptor(
                         module,
@@ -181,7 +225,7 @@ public class MethodEncryptionObfuscator : IObfuscator
                     }
 
                     foreach (var target in orderedTargets)
-                        target.ImplAttributes |= MethodImplAttributes.NoInlining;
+                        target.ImplAttributes = (target.ImplAttributes & ~MethodImplAttributes.AggressiveInlining) | MethodImplAttributes.NoInlining;
 
                     var eagerlyDecryptedTypes = new HashSet<TypeDef>();
                     if (module.EntryPoint?.DeclaringType is { } epType &&
@@ -270,6 +314,17 @@ public class MethodEncryptionObfuscator : IObfuscator
         }
 
         return null;
+    }
+
+    private static bool HasGenericDeclaringType(TypeDef? declaringType)
+    {
+        for (var current = declaringType; current is not null; current = current.DeclaringType)
+        {
+            if (current.HasGenericParameters)
+                return true;
+        }
+
+        return false;
     }
 
     private static bool IsEncryptCandidate(MethodDef method)

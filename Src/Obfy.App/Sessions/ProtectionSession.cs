@@ -147,12 +147,17 @@ public sealed class ProtectionSession
             else if (working.Protection.ProxyExternalCalls)
                 working.Protection.ReferenceProxy = true;
 
-            // The lazy method-encryption rule: lazy mode needs method encryption on, and turning it off clears lazy mode.
-            // A patch that touches methodEncryption.enabled decides; otherwise lazyMethodEncryption pulls it on.
+            // The lazy/JIT-hook method-encryption rule: both modes need method encryption on, and turning it off clears both.
+            // A patch that touches methodEncryption.enabled decides; otherwise either mode pulls method encryption on.
             if (patch.ContainsKey("methodEncryption.enabled") && !working.Protection.MethodEncryption)
+            {
                 working.Protection.LazyMethodEncryption = false;
-            else if (working.Protection.LazyMethodEncryption)
+                working.Protection.JitHookMethodEncryption = false;
+            }
+            else if (working.Protection.LazyMethodEncryption || working.Protection.JitHookMethodEncryption)
+            {
                 working.Protection.MethodEncryption = true;
+            }
 
             // The stealth anti-debug rule: stealth mode needs anti-debug on, and turning anti-debug off clears stealth mode.
             // A patch that touches antiDebug.enabled decides; otherwise antiDebugStealth pulls it on.

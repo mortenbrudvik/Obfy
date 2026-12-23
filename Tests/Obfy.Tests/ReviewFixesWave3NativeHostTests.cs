@@ -193,7 +193,7 @@ public class ReviewFixesWave3NativeHostTests
 
         var loadAndRunBody = source[loadAndRunIdx..wmainIdx];
         var freeBeforeRunIdx = loadAndRunBody.IndexOf("free_path_buffers(", StringComparison.Ordinal);
-        var runCallIdx = loadAndRunBody.IndexOf("run(plain, plain_len, host_digest,", StringComparison.Ordinal);
+        var runCallIdx = loadAndRunBody.IndexOf("run(pe_ptr, pe_len, host_digest,", StringComparison.Ordinal);
         var cleanupIdx = loadAndRunBody.IndexOf("cleanup:", StringComparison.Ordinal);
         var freeInCleanupIdx = loadAndRunBody.IndexOf("free_path_buffers(", cleanupIdx, StringComparison.Ordinal);
 

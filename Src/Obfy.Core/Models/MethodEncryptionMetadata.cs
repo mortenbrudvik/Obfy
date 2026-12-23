@@ -43,6 +43,11 @@ public readonly struct EncryptedMethodBody
 public readonly record struct MethodEncryptionGroup(int StartIndex, int Count, int GroupId);
 
 /// <summary>
+/// Per-method descriptor emitted into the native host's <c>OJT1</c> JIT-hook table after PE encryption.
+/// </summary>
+internal sealed record JitHookMethodRecord(uint IlSize, byte[] CipherSha256, uint NonceLo, uint NonceHi);
+
+/// <summary>
 /// Method-body encryption state: methods to encrypt in the PE after RVAs are assigned,
 /// plus the magic blob (v2 stream cipher or legacy v1) the runtime decryptor reads.
 /// </summary>
@@ -93,6 +98,10 @@ public sealed class MethodEncryptionMetadata
 
     internal byte[]? MasterKey { get; }
 
+    public bool IsJitHook { get; set; }
+
+    internal List<JitHookMethodRecord> JitEntries { get; } = new();
+
     public MethodEncryptionMetadata(IReadOnlyList<EncryptedMethodBody> entries)
         : this(entries, masterKey: null, groups: null)
     {
@@ -133,6 +142,12 @@ public sealed class MethodEncryptionMetadata
     {
         if (MasterKey is not null)
             CryptographicOperations.ZeroMemory(MasterKey);
+        for (var i = 0; i < JitEntries.Count; i++)
+        {
+            if (JitEntries[i].CipherSha256 is { Length: > 0 } hash)
+                CryptographicOperations.ZeroMemory(hash);
+        }
+        JitEntries.Clear();
     }
 
     public static int BlobSize(int methodCount) =>

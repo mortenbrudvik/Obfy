@@ -62,6 +62,20 @@ public static class RuntimeProfileGating
                 "protection.lazyMethodEncryption is ignored unless protection.methodEncryption is true.");
         }
 
+        if (settings.Protection.JitHookMethodEncryption && !settings.Protection.MethodEncryption)
+        {
+            warnings.Add(
+                "protection.jitHookMethodEncryption is ignored unless protection.methodEncryption is true.");
+        }
+        else if (settings.Protection.JitHookMethodEncryption &&
+                 AllowsPeMutation(settings.RuntimeProfile) &&
+                 (!settings.Packing.Enabled || !settings.Packing.IsNativeWin64))
+        {
+            settings.Protection.JitHookMethodEncryption = false;
+            warnings.Add(
+                "protection.jitHookMethodEncryption requires native win-x64 packing (packing.enabled=true, packing.rid=win-x64); falling back to managed method encryption.");
+        }
+
         if (settings.Protection.AntiDebugStealth && !settings.Protection.AntiDebug)
         {
             warnings.Add(
@@ -84,6 +98,13 @@ public static class RuntimeProfileGating
                 settings.Protection.MethodEncryption = false;
                 warnings.Add(
                     $"Method encryption disabled for {label}: it uses kernel32 VirtualProtect and is not safe on this runtime.");
+            }
+
+            if (settings.Protection.JitHookMethodEncryption)
+            {
+                settings.Protection.JitHookMethodEncryption = false;
+                warnings.Add(
+                    $"JIT-hook method encryption disabled for {label}: it hooks CoreCLR clrjit.dll in the native win-x64 host and is not supported on this runtime.");
             }
 
             if (settings.Protection.AntiDump)

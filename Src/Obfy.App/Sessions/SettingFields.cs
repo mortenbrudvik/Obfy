@@ -207,6 +207,7 @@ internal static class SettingFields
 
         Bool("methodEncryption", "enabled", false, s => s.Protection.MethodEncryption, (s, v) => s.Protection.MethodEncryption = v),
         Bool("methodEncryption", "lazyMethodEncryption", false, s => s.Protection.LazyMethodEncryption, (s, v) => s.Protection.LazyMethodEncryption = v),
+        Bool("methodEncryption", "jitHookMethodEncryption", false, s => s.Protection.JitHookMethodEncryption, (s, v) => s.Protection.JitHookMethodEncryption = v),
 
         Bool("virtualization", "enabled", false, s => s.Virtualization.Enabled, (s, v) => s.Virtualization.Enabled = v),
 

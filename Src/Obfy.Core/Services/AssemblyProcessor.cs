@@ -258,6 +258,13 @@ public class AssemblyProcessor : IAssemblyProcessor
             StrongNameKey = strongNameKey
         };
 
+        if (context.MethodEncryptionMetadata is not null)
+        {
+            // Keep per-method RVAs distinct so MethodBodyPeEncryptor never double-XORs pooled
+            // identical IL bodies and each method receives its own nonce and ciphertext hash.
+            writerOptions.ShareMethodBodies = false;
+        }
+
         if (context.Settings.Metadata.RemoveDebugInfo)
         {
             writerOptions.WritePdb = false;

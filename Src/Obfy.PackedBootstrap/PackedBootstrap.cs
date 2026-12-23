@@ -18,6 +18,9 @@ public static class PackedBootstrap
     private const int HostDigestLength = 32;
     private static int _resolvingHooked;
 
+    [UnmanagedCallersOnly(EntryPoint = "ObfyPackedWarmup")]
+    public static int ObfyPackedWarmup() => 0;
+
     [UnmanagedCallersOnly(EntryPoint = "ObfyPackedRun")]
     public static int ObfyPackedRun(IntPtr payload, int length, IntPtr hostDigest, int hostDigestLen)
     {

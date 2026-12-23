@@ -329,6 +329,7 @@ public class ConfigurationWizard
         || a.Protection.ProxyExternalCalls != b.Protection.ProxyExternalCalls
         || a.Protection.MethodEncryption != b.Protection.MethodEncryption
         || a.Protection.LazyMethodEncryption != b.Protection.LazyMethodEncryption
+        || a.Protection.JitHookMethodEncryption != b.Protection.JitHookMethodEncryption
         || a.Protection.AntiMetadataAnalysis != b.Protection.AntiMetadataAnalysis
         || a.Metadata.RemoveDebugInfo != b.Metadata.RemoveDebugInfo
         || a.Metadata.RemoveAttributes != b.Metadata.RemoveAttributes

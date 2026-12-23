@@ -62,6 +62,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
         string? tempDir = null;
         var loaded = new List<LoadedModule>();
         var loadFailures = new List<ClosedSetLoadFailure>();
+        var jobs = new List<ModuleJob>();
 
         try
         {
@@ -100,7 +101,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
             var hasEntryPoint = loaded.Any(static m => HasEntryPoint(m.Module));
             var referencedByExe = FindAssembliesReferencedByEntryPoints(loaded);
 
-            var jobs = new List<ModuleJob>(loaded.Count);
+            jobs.Capacity = loaded.Count;
             var relativeOutputs = AssignRelativeOutputPaths(loaded);
 
             var collision = FindOutputCollision(loaded, relativeOutputs);
@@ -335,7 +336,8 @@ public class ClosedSetProcessor : IClosedSetProcessor
                         job.Loaded.Input.AssemblyPath,
                         job.Context.Warnings,
                         out _,
-                        reportedAssemblyPath: finalDestPath);
+                        reportedAssemblyPath: finalDestPath,
+                        methodEncryption: job.Context.MethodEncryptionMetadata);
                     _logger.LogInformation("Packed closed-set module {Index} of {Count}", jobIndex + 1, jobs.Count);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -368,6 +370,9 @@ public class ClosedSetProcessor : IClosedSetProcessor
         }
         finally
         {
+            foreach (var job in jobs)
+                job.Context.MethodEncryptionMetadata?.ClearMasterKey();
+
             foreach (var item in loaded)
             {
                 if (!item.Saved)

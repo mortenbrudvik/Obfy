@@ -264,6 +264,7 @@ public class ObfySettings
         Protection.ProxyExternalCalls = false;
         Protection.MethodEncryption = methodEncryption;
         Protection.LazyMethodEncryption = false;
+        Protection.JitHookMethodEncryption = false;
         Protection.AntiMetadataAnalysis = false;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
@@ -732,6 +733,15 @@ public class ProtectionSettings
     public bool LazyMethodEncryption { get; set; } = false;
 
     /// <summary>
+    /// When <see cref="MethodEncryption"/> is enabled and native <c>win-x64</c> packing is active,
+    /// leaves method IL encrypted in the loaded PE image and decrypts each method body on demand
+    /// inside a native <c>ICorJitCompiler::compileMethod</c> hook in <c>Obfy.NativeHost</c>, wiping
+    /// the temporary plaintext buffer immediately after compilation. Falls back to managed
+    /// <see cref="MethodEncryption"/> on libraries or portable/unpacked runs.
+    /// </summary>
+    public bool JitHookMethodEncryption { get; set; } = false;
+
+    /// <summary>
     /// Whether to apply post-write PE and CLI metadata anti-analysis hardening (scrubs DOS stub text
     /// and COFF/linker build timestamps, randomizes PE section names, and injects a benign
     /// non-standard CLI metadata stream). Available on <see cref="RuntimeProfile.Default"/> only.
@@ -749,6 +759,7 @@ public class ProtectionSettings
         ProxyExternalCalls = ProxyExternalCalls,
         MethodEncryption = MethodEncryption,
         LazyMethodEncryption = LazyMethodEncryption,
+        JitHookMethodEncryption = JitHookMethodEncryption,
         AntiMetadataAnalysis = AntiMetadataAnalysis
     };
 }

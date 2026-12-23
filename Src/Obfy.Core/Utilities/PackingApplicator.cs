@@ -24,7 +24,8 @@ public static class PackingApplicator
         string runtimeConfigSourcePath,
         ICollection<string> warnings,
         out int emittedWarnings,
-        string? reportedAssemblyPath = null)
+        string? reportedAssemblyPath = null,
+        MethodEncryptionMetadata? methodEncryption = null)
     {
         string packed;
         if (settings.Packing.IsPortable)
@@ -34,7 +35,7 @@ public static class PackingApplicator
         }
         else
         {
-            packed = NativePacker.Pack(assemblyPath, settings, runtimeConfigSourcePath);
+            packed = NativePacker.Pack(assemblyPath, settings, runtimeConfigSourcePath, methodEncryption);
         }
 
         var reportAssembly = reportedAssemblyPath ?? assemblyPath;

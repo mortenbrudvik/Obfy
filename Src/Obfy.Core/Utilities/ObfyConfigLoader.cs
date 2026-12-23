@@ -158,6 +158,7 @@ public static class ObfyConfigLoader
             || normalized.Protection.ProxyExternalCalls != preset.Protection.ProxyExternalCalls
             || normalized.Protection.MethodEncryption != preset.Protection.MethodEncryption
             || normalized.Protection.LazyMethodEncryption != preset.Protection.LazyMethodEncryption
+            || normalized.Protection.JitHookMethodEncryption != preset.Protection.JitHookMethodEncryption
             || normalized.Protection.AntiMetadataAnalysis != preset.Protection.AntiMetadataAnalysis
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes

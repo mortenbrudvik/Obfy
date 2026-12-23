@@ -25,8 +25,12 @@
 #define OBFY_FLAG_AES_GCM (1u << 0)
 #define OBFY_FLAG_VERIFY_RUNTIMECONFIG (1u << 1)
 #define OBFY_FLAG_ANTI_DEBUG (1u << 2)
+#define OBFY_FLAG_JIT_HOOK (1u << 3)
 #define OBFY_FLAG_REQUIRED (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG)
-#define OBFY_FLAG_ALL_VALID (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG | OBFY_FLAG_ANTI_DEBUG)
+#define OBFY_FLAG_ALL_VALID (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG | OBFY_FLAG_ANTI_DEBUG | OBFY_FLAG_JIT_HOOK)
+#define OBFY_JIT_TABLE_MAGIC 0x31544A4Fu /* "OJT1" LE */
+#define OBFY_JIT_TABLE_VERSION 1u
+#define OBFY_CORJIT_OUTOFMEM ((int32_t)0x8007000Eu)
 #define OBFY_NONCE_SIZE 12u
 #define OBFY_KEY_SIZE 32u
 #define OBFY_HASH_SIZE 32u
@@ -56,6 +60,37 @@ typedef struct ObfyOverlayHeader
 static_assert(sizeof(ObfyOverlayHeader) == OBFY_HEADER_SIZE, "overlay header must be 148 bytes");
 static_assert(offsetof(ObfyOverlayHeader, tag) == OBFY_AAD_SIZE, "AAD must cover header prefix before tag");
 
+#pragma pack(push, 1)
+typedef struct ObfyJitTableHeader
+{
+    uint32_t magic;
+    uint32_t version;
+    uint32_t entry_count;
+    uint32_t pe_length;
+    uint8_t master_key[OBFY_KEY_SIZE];
+} ObfyJitTableHeader;
+
+typedef struct ObfyJitMethodEntry
+{
+    uint32_t il_size;
+    uint32_t flags;
+    uint8_t cipher_hash[OBFY_HASH_SIZE];
+    uint32_t nonce_lo;
+    uint32_t nonce_hi;
+} ObfyJitMethodEntry;
+#pragma pack(pop)
+
+static_assert(sizeof(ObfyJitTableHeader) == 48u, "OJT1 header must be 48 bytes");
+static_assert(sizeof(ObfyJitMethodEntry) == 48u, "OJT1 entry must be 48 bytes");
+
+typedef struct ObfyCorInfoMethodInfoPrefix
+{
+    void *ftn;           /* +0x00 */
+    void *scope;         /* +0x08 */
+    uint8_t *ILCode;     /* +0x10 */
+    uint32_t ILCodeSize; /* +0x18 */
+} ObfyCorInfoMethodInfoPrefix;
+
 /* ASCII "OBPYOVL1" as little-endian uint64. Must appear once in the image. */
 volatile uint64_t ObfyOverlayOffset = 0x314C564F5950424FULL;
 
@@ -64,6 +99,24 @@ typedef int (CORECLR_DELEGATE_CALLTYPE *obfy_run_fn)(
     int payload_len,
     void *host_digest,
     int host_digest_len);
+typedef int32_t (__stdcall *obfy_warmup_fn)(void);
+typedef void *(__cdecl *obfy_get_jit_fn)(void);
+typedef int32_t (__stdcall *obfy_compile_method_fn)(
+    void *this_ptr,
+    void *comp,
+    ObfyCorInfoMethodInfoPrefix *info,
+    uint32_t flags,
+    uint8_t **native_entry,
+    uint32_t *native_size_of_code);
+
+static ObfyJitMethodEntry *g_jit_entries = NULL;
+static uint32_t g_jit_entry_count = 0u;
+static uint32_t g_min_il_size = 0u;
+static uint32_t g_max_il_size = 0u;
+static uint8_t g_masked_key[OBFY_KEY_SIZE];
+static uint8_t g_key_pad[OBFY_KEY_SIZE];
+static obfy_compile_method_fn g_orig_compile_method = NULL;
+static int g_hook_installed = 0;
 typedef NTSTATUS (NTAPI *obfy_nt_query_info_process_fn)(
     HANDLE ProcessHandle,
     ULONG ProcessInformationClass,
@@ -138,6 +191,429 @@ static void decode_wstr(wchar_t *dst, const uint16_t *enc, size_t count, uint16_
     for (i = 0; i < count; i++)
         dst[i] = (wchar_t)(enc[i] ^ (uint16_t)(k + (uint16_t)(i * step)));
     dst[count] = L'\0';
+}
+
+static void decode_astr(char *dst, const uint8_t *enc, size_t count, uint8_t mask, uint8_t step)
+{
+    volatile uint8_t k = mask;
+    size_t i;
+    for (i = 0; i < count; i++)
+        dst[i] = (char)(enc[i] ^ (uint8_t)(k + (uint8_t)(i * step)));
+    dst[count] = '\0';
+}
+
+static uint32_t obfy_rotr32(uint32_t x, uint32_t n)
+{
+    return (x >> n) | (x << (32u - n));
+}
+
+static void obfy_sha256_compress(uint32_t state[8], const uint8_t block[64])
+{
+    static const uint32_t k[64] = {
+        0x428A2F98u, 0x71374491u, 0xB5C0FBCFu, 0xE9B5DBA5u, 0x3956C25Bu, 0x59F111F1u, 0x923F82A4u, 0xAB1C5ED5u,
+        0xD807AA98u, 0x12835B01u, 0x243185BEu, 0x550C7DC3u, 0x72BE5D74u, 0x80DEB1FEu, 0x9BDC06A7u, 0xC19BF174u,
+        0xE49B69C1u, 0xEFBE4786u, 0x0FC19DC6u, 0x240CA1CCu, 0x2DE92C6Fu, 0x4A7484AAu, 0x5CB0A9DCu, 0x76F988DAu,
+        0x983E5152u, 0xA831C66Du, 0xB00327C8u, 0xBF597FC7u, 0xC6E00BF3u, 0xD5A79147u, 0x06CA6351u, 0x14292967u,
+        0x27B70A85u, 0x2E1B2138u, 0x4D2C6DFCu, 0x53380D13u, 0x650A7354u, 0x766A0ABBu, 0x81C2C92Eu, 0x92722C85u,
+        0xA2BFE8A1u, 0xA81A664Bu, 0xC24B8B70u, 0xC76C51A3u, 0xD192E819u, 0xD6990624u, 0xF40E3585u, 0x106AA070u,
+        0x19A4C116u, 0x1E376C08u, 0x2748774Cu, 0x34B0BCB5u, 0x391C0CB3u, 0x4ED8AA4Au, 0x5B9CCA4Fu, 0x682E6FF3u,
+        0x748F82EEu, 0x78A5636Fu, 0x84C87814u, 0x8CC70208u, 0x90BEFFFAu, 0xA4506CEBu, 0xBEF9A3F7u, 0xC67178F2u
+    };
+    uint32_t w[64];
+    uint32_t a, b, c, d, e, f, g, h;
+    size_t i;
+
+    for (i = 0; i < 16; i++)
+    {
+        w[i] = ((uint32_t)block[i * 4] << 24) |
+               ((uint32_t)block[i * 4 + 1] << 16) |
+               ((uint32_t)block[i * 4 + 2] << 8) |
+               (uint32_t)block[i * 4 + 3];
+    }
+    for (i = 16; i < 64; i++)
+    {
+        uint32_t s0 = obfy_rotr32(w[i - 15], 7u) ^ obfy_rotr32(w[i - 15], 18u) ^ (w[i - 15] >> 3);
+        uint32_t s1 = obfy_rotr32(w[i - 2], 17u) ^ obfy_rotr32(w[i - 2], 19u) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+
+    a = state[0]; b = state[1]; c = state[2]; d = state[3];
+    e = state[4]; f = state[5]; g = state[6]; h = state[7];
+
+    for (i = 0; i < 64; i++)
+    {
+        uint32_t S1 = obfy_rotr32(e, 6u) ^ obfy_rotr32(e, 11u) ^ obfy_rotr32(e, 25u);
+        uint32_t ch = (e & f) ^ ((~e) & g);
+        uint32_t temp1 = h + S1 + ch + k[i] + w[i];
+        uint32_t S0 = obfy_rotr32(a, 2u) ^ obfy_rotr32(a, 13u) ^ obfy_rotr32(a, 22u);
+        uint32_t maj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t temp2 = S0 + maj;
+
+        h = g; g = f; f = e; e = d + temp1;
+        d = c; c = b; b = a; a = temp1 + temp2;
+    }
+
+    state[0] += a; state[1] += b; state[2] += c; state[3] += d;
+    state[4] += e; state[5] += f; state[6] += g; state[7] += h;
+    SecureZeroMemory(w, sizeof(w));
+}
+
+static void obfy_sha256(const uint8_t *data, size_t len, uint8_t out[OBFY_HASH_SIZE])
+{
+    uint32_t state[8] = {
+        0x6A09E667u, 0xBB67AE85u, 0x3C6EF372u, 0xA54FF53Au,
+        0x510E527Fu, 0x9B05688Cu, 0x1F83D9ABu, 0x5BE0CD19u
+    };
+    uint8_t tail[64];
+    size_t off = 0;
+    size_t rem;
+    uint64_t bits = (uint64_t)len * 8ULL;
+    size_t i;
+
+    while (len - off >= 64u)
+    {
+        obfy_sha256_compress(state, data + off);
+        off += 64u;
+    }
+
+    rem = len - off;
+    memset(tail, 0, sizeof(tail));
+    if (rem > 0u)
+        memcpy(tail, data + off, rem);
+    tail[rem] = 0x80u;
+    if (rem >= 56u)
+    {
+        obfy_sha256_compress(state, tail);
+        memset(tail, 0, sizeof(tail));
+    }
+
+    for (i = 0; i < 8u; i++)
+        tail[56u + i] = (uint8_t)(bits >> (56u - (i * 8u)));
+    obfy_sha256_compress(state, tail);
+
+    for (i = 0; i < 8u; i++)
+    {
+        out[i * 4u]      = (uint8_t)(state[i] >> 24);
+        out[i * 4u + 1u] = (uint8_t)(state[i] >> 16);
+        out[i * 4u + 2u] = (uint8_t)(state[i] >> 8);
+        out[i * 4u + 3u] = (uint8_t)state[i];
+    }
+    SecureZeroMemory(tail, sizeof(tail));
+    SecureZeroMemory(state, sizeof(state));
+}
+
+static uint8_t obfy_key_stream_byte(
+    const uint8_t master_key[OBFY_KEY_SIZE],
+    uint32_t j,
+    uint32_t nonce_lo,
+    uint32_t nonce_hi)
+{
+    uint32_t s = nonce_lo ^ (j * 0x9E3779B9u) ^ (nonce_hi * 0x85EBCA6Bu);
+    s ^= s >> 16;
+    s *= 0x7FEB352Du;
+    s ^= s >> 15;
+    return (uint8_t)(master_key[(j + (nonce_lo & 31u)) & 31u] ^ (s & 0xFFu) ^ ((s >> 8) & 0xFFu));
+}
+
+static int compare_jit_entries(const void *lhs, const void *rhs)
+{
+    const ObfyJitMethodEntry *a = (const ObfyJitMethodEntry *)lhs;
+    const ObfyJitMethodEntry *b = (const ObfyJitMethodEntry *)rhs;
+    if (a->il_size < b->il_size) return -1;
+    if (a->il_size > b->il_size) return 1;
+    if (a->nonce_lo < b->nonce_lo) return -1;
+    if (a->nonce_lo > b->nonce_lo) return 1;
+    if (a->nonce_hi < b->nonce_hi) return -1;
+    if (a->nonce_hi > b->nonce_hi) return 1;
+    return 0;
+}
+
+static void cleanup_jit_hook(void)
+{
+    if (g_hook_installed != 0)
+        return;
+
+    if (g_jit_entries != NULL)
+    {
+        SecureZeroMemory(g_jit_entries, (size_t)g_jit_entry_count * sizeof(ObfyJitMethodEntry));
+        HeapFree(GetProcessHeap(), 0, g_jit_entries);
+        g_jit_entries = NULL;
+    }
+    g_jit_entry_count = 0u;
+    g_min_il_size = 0u;
+    g_max_il_size = 0u;
+    SecureZeroMemory(g_masked_key, sizeof(g_masked_key));
+    SecureZeroMemory(g_key_pad, sizeof(g_key_pad));
+}
+
+static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe, int32_t *out_pe_len)
+{
+    ObfyJitTableHeader hdr;
+    uint64_t table_bytes;
+    uint32_t pe_len;
+    uint32_t i;
+    int sorted = 1;
+
+    *out_pe = NULL;
+    *out_pe_len = 0;
+
+    if (plain_len < sizeof(ObfyJitTableHeader))
+        return 0;
+
+    memcpy(&hdr, plain, sizeof(hdr));
+    if (hdr.magic != OBFY_JIT_TABLE_MAGIC || hdr.version != OBFY_JIT_TABLE_VERSION)
+    {
+        SecureZeroMemory(&hdr, sizeof(hdr));
+        return 0;
+    }
+
+    if (hdr.entry_count > 0x00FFFFFFu ||
+        (uint64_t)hdr.entry_count > ((uint64_t)plain_len - sizeof(ObfyJitTableHeader)) / sizeof(ObfyJitMethodEntry))
+    {
+        SecureZeroMemory(&hdr, sizeof(hdr));
+        return 0;
+    }
+
+    table_bytes = (uint64_t)sizeof(ObfyJitTableHeader) + (uint64_t)hdr.entry_count * (uint64_t)sizeof(ObfyJitMethodEntry);
+    pe_len = hdr.pe_length;
+    if (pe_len == 0u || (uint64_t)pe_len != (uint64_t)plain_len - table_bytes || pe_len > (uint32_t)INT32_MAX)
+    {
+        SecureZeroMemory(&hdr, sizeof(hdr));
+        return 0;
+    }
+
+    if (hdr.entry_count > 0u)
+    {
+        size_t alloc_bytes = (size_t)hdr.entry_count * sizeof(ObfyJitMethodEntry);
+        ObfyJitMethodEntry *entries = (ObfyJitMethodEntry *)HeapAlloc(GetProcessHeap(), 0, alloc_bytes);
+        if (entries == NULL)
+        {
+            SecureZeroMemory(&hdr, sizeof(hdr));
+            return 0;
+        }
+
+        memcpy(entries, plain + sizeof(ObfyJitTableHeader), alloc_bytes);
+        for (i = 0u; i < hdr.entry_count; i++)
+        {
+            if (entries[i].il_size == 0u || entries[i].flags != 0u)
+            {
+                SecureZeroMemory(entries, alloc_bytes);
+                HeapFree(GetProcessHeap(), 0, entries);
+                SecureZeroMemory(&hdr, sizeof(hdr));
+                return 0;
+            }
+            if (i > 0u && entries[i].il_size < entries[i - 1u].il_size)
+                sorted = 0;
+        }
+        if (!sorted)
+            qsort(entries, (size_t)hdr.entry_count, sizeof(ObfyJitMethodEntry), compare_jit_entries);
+
+        if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, g_key_pad, OBFY_KEY_SIZE, BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+        {
+            SecureZeroMemory(entries, alloc_bytes);
+            HeapFree(GetProcessHeap(), 0, entries);
+            SecureZeroMemory(&hdr, sizeof(hdr));
+            return 0;
+        }
+
+        for (i = 0u; i < OBFY_KEY_SIZE; i++)
+            g_masked_key[i] = (uint8_t)(hdr.master_key[i] ^ g_key_pad[i]);
+
+        g_jit_entries = entries;
+        g_jit_entry_count = hdr.entry_count;
+        g_min_il_size = entries[0].il_size;
+        g_max_il_size = entries[hdr.entry_count - 1u].il_size;
+    }
+
+    SecureZeroMemory(&hdr, sizeof(hdr));
+    SecureZeroMemory(plain, (size_t)table_bytes);
+    *out_pe = plain + table_bytes;
+    *out_pe_len = (int32_t)pe_len;
+    return 1;
+}
+
+static int32_t __stdcall obfy_hook_compile_method(
+    void *this_ptr,
+    void *comp,
+    ObfyCorInfoMethodInfoPrefix *info,
+    uint32_t flags,
+    uint8_t **native_entry,
+    uint32_t *native_size_of_code)
+{
+    int32_t rc = OBFY_CORJIT_OUTOFMEM;
+    uint8_t stack_buf[512];
+    uint8_t key[OBFY_KEY_SIZE];
+    uint8_t *heap_buf = NULL;
+    uint8_t *plain_buf = NULL;
+    uint8_t *orig_il = NULL;
+    uint32_t il_size = 0u;
+
+    if (info == NULL || info->ILCode == NULL || info->ILCodeSize == 0u || g_jit_entry_count == 0u ||
+        info->ILCodeSize < g_min_il_size || info->ILCodeSize > g_max_il_size)
+    {
+        return g_orig_compile_method(this_ptr, comp, info, flags, native_entry, native_size_of_code);
+    }
+
+    memset(key, 0, sizeof(key));
+    __try
+    {
+        uint32_t lo = 0u;
+        uint32_t hi = g_jit_entry_count;
+        const ObfyJitMethodEntry *matched = NULL;
+        il_size = info->ILCodeSize;
+
+        while (lo < hi)
+        {
+            uint32_t mid = lo + ((hi - lo) >> 1);
+            if (g_jit_entries[mid].il_size < il_size)
+                lo = mid + 1u;
+            else
+                hi = mid;
+        }
+
+        if (lo < g_jit_entry_count && g_jit_entries[lo].il_size == il_size)
+        {
+            uint8_t digest[OBFY_HASH_SIZE];
+            uint32_t idx;
+            obfy_sha256(info->ILCode, (size_t)il_size, digest);
+            for (idx = lo; idx < g_jit_entry_count && g_jit_entries[idx].il_size == il_size; idx++)
+            {
+                volatile uint8_t diff = 0u;
+                size_t k;
+                for (k = 0; k < OBFY_HASH_SIZE; k++)
+                    diff = (uint8_t)(diff | (uint8_t)(g_jit_entries[idx].cipher_hash[k] ^ digest[k]));
+                if (diff == 0u)
+                {
+                    matched = &g_jit_entries[idx];
+                    break;
+                }
+            }
+            SecureZeroMemory(digest, sizeof(digest));
+        }
+
+        if (matched != NULL)
+        {
+            uint32_t j;
+            if (il_size <= sizeof(stack_buf))
+            {
+                plain_buf = stack_buf;
+            }
+            else
+            {
+                heap_buf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, (size_t)il_size);
+                plain_buf = heap_buf;
+            }
+
+            if (plain_buf != NULL)
+            {
+                for (j = 0u; j < OBFY_KEY_SIZE; j++)
+                    key[j] = (uint8_t)(g_masked_key[j] ^ g_key_pad[j]);
+
+                for (j = 0u; j < il_size; j++)
+                    plain_buf[j] = (uint8_t)(info->ILCode[j] ^ obfy_key_stream_byte(key, j, matched->nonce_lo, matched->nonce_hi));
+
+                SecureZeroMemory(key, sizeof(key));
+                orig_il = info->ILCode;
+                info->ILCode = plain_buf;
+                rc = g_orig_compile_method(this_ptr, comp, info, flags, native_entry, native_size_of_code);
+            }
+            else
+            {
+                rc = OBFY_CORJIT_OUTOFMEM;
+            }
+        }
+        else
+        {
+            rc = g_orig_compile_method(this_ptr, comp, info, flags, native_entry, native_size_of_code);
+        }
+    }
+    __finally
+    {
+        SecureZeroMemory(key, sizeof(key));
+        if (orig_il != NULL)
+            info->ILCode = orig_il;
+        if (plain_buf != NULL)
+            SecureZeroMemory(plain_buf, (size_t)il_size);
+        if (heap_buf != NULL)
+            HeapFree(GetProcessHeap(), 0, heap_buf);
+    }
+
+    return rc;
+}
+
+static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_name)
+{
+    static const uint16_t enc_warmup_name[16] = {
+        0x6168u, 0x62D8u, 0x642Bu, 0x6599u, 0x6723u, 0x6967u, 0x6AFAu, 0x6C47u,
+        0x6DDAu, 0x6F36u, 0x70B2u, 0x7219u, 0x7479u, 0x75F3u, 0x7744u, 0x78B4u
+    };
+    static const uint16_t enc_clrjit_dll[10] = {
+        0x3316u, 0x34ACu, 0x3679u, 0x373Cu, 0x38C8u, 0x3998u, 0x3B19u, 0x3CE6u,
+        0x3DA1u, 0x3F74u
+    };
+    static const uint8_t enc_get_jit[6] = {
+        0xC0u, 0xB5u, 0x8Du, 0x68u, 0x22u, 0x00u
+    };
+    wchar_t warmup_name[17];
+    wchar_t clrjit_name[11];
+    char get_jit_name[7];
+    obfy_warmup_fn warmup = NULL;
+    HMODULE clrjit = NULL;
+    obfy_get_jit_fn get_jit = NULL;
+    void *jit = NULL;
+    void **vtable = NULL;
+    obfy_compile_method_fn orig = NULL;
+    DWORD old_prot = 0;
+    DWORD dummy_prot = 0;
+    int32_t rc;
+
+    decode_wstr(warmup_name, enc_warmup_name, 16u, 0x6127u, 0x0193u);
+    rc = get_fn(type_name, warmup_name, UNMANAGEDCALLERSONLY_METHOD, NULL, NULL, (void **)&warmup);
+    SecureZeroMemory(warmup_name, sizeof(warmup_name));
+    if (rc != 0 || warmup == NULL)
+        return 0;
+
+    (void)warmup();
+
+    decode_wstr(clrjit_name, enc_clrjit_dll, 10u, 0x3375u, 0x014Bu);
+    clrjit = GetModuleHandleW(clrjit_name);
+    SecureZeroMemory(clrjit_name, sizeof(clrjit_name));
+    if (clrjit == NULL)
+        return 0;
+
+    decode_astr(get_jit_name, enc_get_jit, 6u, 0xA7u, 0x29u);
+    get_jit = (obfy_get_jit_fn)GetProcAddress(clrjit, get_jit_name);
+    SecureZeroMemory(get_jit_name, sizeof(get_jit_name));
+    if (get_jit == NULL)
+        return 0;
+
+    jit = get_jit();
+    if (jit == NULL)
+        return 0;
+
+    vtable = *(void ***)jit;
+    if (vtable == NULL)
+        return 0;
+
+    if (!VirtualProtect(&vtable[0], sizeof(void *), PAGE_READWRITE, &old_prot))
+        return 0;
+
+    orig = (obfy_compile_method_fn)vtable[0];
+    if (orig == NULL || orig == obfy_hook_compile_method)
+    {
+        (void)VirtualProtect(&vtable[0], sizeof(void *), old_prot, &dummy_prot);
+        return 0;
+    }
+
+    g_orig_compile_method = orig;
+    MemoryBarrier();
+    g_hook_installed = 1;
+    (void)InterlockedExchangePointer((PVOID volatile *)&vtable[0], (PVOID)obfy_hook_compile_method);
+
+    if (!VirtualProtect(&vtable[0], sizeof(void *), old_prot, &dummy_prot))
+        return 0;
+
+    return 1;
 }
 
 static int read_exact(HANDLE file, void *buf, uint32_t len)
@@ -653,6 +1129,49 @@ static void sanitize_environment(uint32_t flags)
         SetEnvironmentVariableW(L"DOTNET_EnableDiagnostics", L"0");
         SetEnvironmentVariableW(L"COMPlus_EnableDiagnostics", L"0");
     }
+    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u)
+    {
+        static const uint16_t enc_dotnet_jitname[14] = {
+            0x455Du, 0x4691u, 0x48F7u, 0x4A26u, 0x4C68u, 0x4DA6u, 0x4FE8u, 0x5136u,
+            0x5328u, 0x5572u, 0x5685u, 0x58F1u, 0x5A38u, 0x5C7Fu
+        };
+        static const uint16_t enc_complus_jitname[15] = {
+            0x27F0u, 0x298Bu, 0x2B98u, 0x2DB6u, 0x2F9Bu, 0x327Du, 0x346Au, 0x3675u,
+            0x3871u, 0x3A25u, 0x3C29u, 0x3E20u, 0x401Eu, 0x42FDu, 0x44C4u
+        };
+        static const uint16_t enc_dotnet_altjit[13] = {
+            0x5875u, 0x59D1u, 0x5B5Fu, 0x5C36u, 0x5DA0u, 0x5F06u, 0x60E0u, 0x626Du,
+            0x63F5u, 0x6572u, 0x6639u, 0x6789u, 0x6939u
+        };
+        static const uint16_t enc_complus_altjit[14] = {
+            0x6A0Cu, 0x6C49u, 0x6DF0u, 0x6F24u, 0x7147u, 0x7297u, 0x74EAu, 0x760Fu,
+            0x7846u, 0x79D2u, 0x7B01u, 0x7D66u, 0x7E8Au, 0x80EEu
+        };
+        static const uint16_t enc_dotnet_altjitname[17] = {
+            0x71A7u, 0x7323u, 0x74A1u, 0x7630u, 0x7842u, 0x79C4u, 0x7B46u, 0x7CE3u,
+            0x7E47u, 0x7FC0u, 0x8177u, 0x82AFu, 0x843Bu, 0x8596u, 0x8700u, 0x8887u,
+            0x8A16u
+        };
+        static const uint16_t enc_complus_altjitname[18] = {
+            0x82D6u, 0x84C7u, 0x8636u, 0x883Eu, 0x8A0Du, 0x8C21u, 0x8E34u, 0x9065u,
+            0x926Cu, 0x944Cu, 0x9667u, 0x984Cu, 0x9990u, 0x9B98u, 0x9D91u, 0x9FB3u,
+            0xA1A8u, 0xA3DDu
+        };
+        wchar_t name[20];
+        decode_wstr(name, enc_dotnet_jitname, 14u, 0x4519u, 0x01C5u);
+        SetEnvironmentVariableW(name, NULL);
+        decode_wstr(name, enc_complus_jitname, 15u, 0x27B3u, 0x0211u);
+        SetEnvironmentVariableW(name, NULL);
+        decode_wstr(name, enc_dotnet_altjit, 13u, 0x5831u, 0x016Du);
+        SetEnvironmentVariableW(name, NULL);
+        decode_wstr(name, enc_complus_altjit, 14u, 0x6A4Fu, 0x01B7u);
+        SetEnvironmentVariableW(name, NULL);
+        decode_wstr(name, enc_dotnet_altjitname, 17u, 0x71E3u, 0x0189u);
+        SetEnvironmentVariableW(name, NULL);
+        decode_wstr(name, enc_complus_altjitname, 18u, 0x8295u, 0x01F3u);
+        SetEnvironmentVariableW(name, NULL);
+        SecureZeroMemory(name, sizeof(name));
+    }
 }
 
 static int load_and_run(
@@ -697,6 +1216,8 @@ static int load_and_run(
     int bs_decrypted = 0;
     int load_rc = 0;
     obfy_run_fn run = NULL;
+    uint8_t *pe_ptr = plain;
+    int32_t pe_len = plain_len;
     int32_t rc;
     int32_t result;
     int exit_code = 1;
@@ -720,6 +1241,13 @@ static int load_and_run(
     wchar_t method_name[14];
 
     sanitize_environment(flags);
+
+    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u &&
+        !parse_jit_table(plain, (uint32_t)plain_len, &pe_ptr, &pe_len))
+    {
+        invalid_payload();
+        goto cleanup;
+    }
 
     hostfxr_path = (char_t *)calloc(OBFY_PATH_CCH, sizeof(char_t));
     host_path = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
@@ -903,19 +1431,28 @@ static int load_and_run(
         NULL,
         NULL,
         (void **)&run);
-    SecureZeroMemory(type_name, sizeof(type_name));
     SecureZeroMemory(method_name, sizeof(method_name));
     if (rc != 0 || !run)
     {
+        SecureZeroMemory(type_name, sizeof(type_name));
         host_failed("Packed host failed: bootstrap missing.");
         goto cleanup;
     }
 
-    result = (int32_t)run(plain, plain_len, host_digest, (int)OBFY_HASH_SIZE);
+    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u && g_jit_entry_count > 0u && !install_jit_hook(get_fn, type_name))
+    {
+        SecureZeroMemory(type_name, sizeof(type_name));
+        host_failed("Packed host failed: runtime initialization error.");
+        goto cleanup;
+    }
+    SecureZeroMemory(type_name, sizeof(type_name));
+
+    result = (int32_t)run(pe_ptr, pe_len, host_digest, (int)OBFY_HASH_SIZE);
     SecureZeroMemory(plain, (size_t)plain_len);
     exit_code = (int)result;
 
 cleanup:
+    cleanup_jit_hook();
     if (bs_plain != NULL)
     {
         SecureZeroMemory(bs_plain, (size_t)bs_plain_len);

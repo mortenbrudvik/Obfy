@@ -19,10 +19,17 @@ internal static class MethodBodyPeEncryptor
         using var loaded = ModuleDefMD.Load(bytes);
 
         var masterKey = metadata.MasterKey;
+        var isJitHook = metadata.IsJitHook;
         var isV2 = masterKey is { Length: MethodEncryptionMetadata.MasterKeySize };
+        if (isJitHook && !isV2)
+            throw new InvalidOperationException("JIT-hook method encryption requires a 32-byte master key.");
+
+        if (isJitHook)
+            metadata.JitEntries.Clear();
 
         Dictionary<string, MethodDef>? methodsByFullName = null;
-        var v2Entries = isV2
+        var encryptedOffsets = new HashSet<int>();
+        var v2Entries = isV2 && !isJitHook
             ? new List<(uint Rva, int HeaderSize, int IlSize, uint NonceLo, uint NonceHi)>(metadata.Entries.Count)
             : null;
         var v1Entries = isV2
@@ -50,28 +57,50 @@ internal static class MethodBodyPeEncryptor
             if (isV2)
             {
                 var baseOffset = (int)ilOffset;
+                if (!encryptedOffsets.Add(baseOffset))
+                {
+                    throw new InvalidOperationException(
+                        $"Method {item.Method.FullName} shares PE body offset 0x{baseOffset:X} with another encrypted method; disable ShareMethodBodies when writing the PE.");
+                }
                 for (var j = 0; j < ilSize; j++)
                     bytes[baseOffset + j] ^= KeyStreamByte(masterKey!, j, item.NonceLo, item.NonceHi);
 
-                v2Entries!.Add((rva, headerSize, ilSize, item.NonceLo, item.NonceHi));
+                if (isJitHook)
+                {
+                    var cipherHash = SHA256.HashData(bytes.AsSpan(baseOffset, ilSize));
+                    metadata.JitEntries.Add(new JitHookMethodRecord((uint)ilSize, cipherHash, item.NonceLo, item.NonceHi));
+                }
+                else
+                {
+                    v2Entries!.Add((rva, headerSize, ilSize, item.NonceLo, item.NonceHi));
+                }
             }
             else
             {
+                var baseOffset = (int)ilOffset;
+                if (!encryptedOffsets.Add(baseOffset))
+                {
+                    throw new InvalidOperationException(
+                        $"Method {item.Method.FullName} shares PE body offset 0x{baseOffset:X} with another encrypted method; disable ShareMethodBodies when writing the PE.");
+                }
                 for (var i = 0; i < ilSize; i++)
-                    bytes[(int)ilOffset + i] ^= item.Key;
+                    bytes[baseOffset + i] ^= item.Key;
 
                 v1Entries!.Add((rva, headerSize, ilSize, item.Key));
             }
         }
 
-        var count = isV2 ? v2Entries!.Count : v1Entries!.Count;
+        var count = isJitHook ? metadata.JitEntries.Count : (isV2 ? v2Entries!.Count : v1Entries!.Count);
         if (count != metadata.Entries.Count)
             throw new InvalidOperationException("Method-encryption PE rewrite dropped one or more methods.");
 
-        if (isV2)
-            PatchBlobV2(bytes, v2Entries!, masterKey!);
-        else
-            PatchBlobV1(bytes, v1Entries!);
+        if (!isJitHook)
+        {
+            if (isV2)
+                PatchBlobV2(bytes, v2Entries!, masterKey!);
+            else
+                PatchBlobV1(bytes, v1Entries!);
+        }
 
         File.WriteAllBytes(assemblyPath, bytes);
     }

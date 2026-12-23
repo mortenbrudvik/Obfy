@@ -33,7 +33,7 @@ const options: Record<string, Record<string, unknown>> = {
   antiDecompiler: { injectJunkTypes: true, addSuppressIldasmAttribute: true, addDecoyAttributes: true, junkTypeCount: 5, junkMethodsPerType: 3, antiMetadataAnalysis: false },
   watermark: { id: "", steganographic: false },
   antiTamper: { checkEntryPoint: true, checkModuleInitializer: true, verifyInMemoryIl: false },
-  methodEncryption: { lazyMethodEncryption: false },
+  methodEncryption: { lazyMethodEncryption: false, jitHookMethodEncryption: false },
   controlFlow: { mode: "Switch", intensity: 50, outlineMethods: false },
   referenceProxy: { proxyExternalCalls: false },
   symbolRenaming: {

@@ -231,6 +231,14 @@ public class WizardDefaultsTests
         ])).ShouldBe(0);
         rewriteXamlContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
         rewriteXamlContext.Settings.SymbolRenaming.RewriteXaml.ShouldBeTrue();
+
+        var jitHookContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(jitHookContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.Protection.JitHookMethodEncryption = true)
+        ])).ShouldBe(0);
+        jitHookContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        jitHookContext.Settings.Protection.JitHookMethodEncryption.ShouldBeTrue();
     }
 
     [Fact]

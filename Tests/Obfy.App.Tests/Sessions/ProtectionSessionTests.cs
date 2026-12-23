@@ -1238,6 +1238,20 @@ public class ProtectionSessionTests
     }
 
     [Fact]
+    public void JitHookMethodEncryption_TurnsMethodEncryptionOn_AndTurningMethodEncryptionOffClearsIt()
+    {
+        var session = new ProtectionSession();
+
+        session.UpdateSetting("methodEncryption.jitHookMethodEncryption", true);
+        Settings(session).Protection.MethodEncryption.ShouldBeTrue();
+        Settings(session).Protection.JitHookMethodEncryption.ShouldBeTrue();
+
+        session.UpdateSetting("methodEncryption.enabled", false);
+        Settings(session).Protection.MethodEncryption.ShouldBeFalse();
+        Settings(session).Protection.JitHookMethodEncryption.ShouldBeFalse();
+    }
+
+    [Fact]
     public void AntiDebugStealth_TurnsAntiDebugOn_AndTurningAntiDebugOffClearsIt()
     {
         var session = new ProtectionSession();

@@ -367,7 +367,8 @@ public class ObfuscationService : IObfuscationService
                     runtimeConfigSourcePath,
                     context.Warnings,
                     out packingWarnings,
-                    reportedAssemblyPath: effectiveOutput);
+                    reportedAssemblyPath: effectiveOutput,
+                    methodEncryption: context.MethodEncryptionMetadata);
                 _logger.LogInformation("Packed output written");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

@@ -146,6 +146,11 @@
           "default": false,
           "description": "When methodEncryption is true, decrypt each type's encrypted method bodies lazily in its static constructor (.cctor) instead of decrypting all methods at module load."
         },
+        "jitHookMethodEncryption": {
+          "type": "boolean",
+          "default": false,
+          "description": "When methodEncryption is true and native win-x64 packing is enabled, keep method IL encrypted in memory and decrypt each method on demand inside the native host's ICorJitCompiler::compileMethod hook."
+        },
         "antiMetadataAnalysis": {
           "type": "boolean",
           "default": false,

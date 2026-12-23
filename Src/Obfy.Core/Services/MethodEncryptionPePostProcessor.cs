@@ -12,13 +12,22 @@ public sealed class MethodEncryptionPePostProcessor : IPePostProcessor
         if (context.MethodEncryptionMetadata is null)
             return;
 
+        var retainForPacker = context.MethodEncryptionMetadata.IsJitHook &&
+                              context.Settings.Packing.Enabled &&
+                              context.Settings.Packing.IsNativeWin64;
         try
         {
             MethodBodyPeEncryptor.Encrypt(pePath, context.MethodEncryptionMetadata);
         }
-        finally
+        catch
         {
             context.MethodEncryptionMetadata.ClearMasterKey();
+            throw;
+        }
+        finally
+        {
+            if (!retainForPacker)
+                context.MethodEncryptionMetadata.ClearMasterKey();
         }
     }
 }

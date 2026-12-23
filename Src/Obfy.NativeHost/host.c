@@ -744,7 +744,8 @@ static void free_path_buffers(
     char_t **hostfxr_path,
     wchar_t **host_path,
     wchar_t **app_base,
-    wchar_t **cfg)
+    wchar_t **cfg,
+    wchar_t **dotnet_root)
 {
     free(*hostfxr_path);
     *hostfxr_path = NULL;
@@ -754,6 +755,296 @@ static void free_path_buffers(
     *app_base = NULL;
     free(*cfg);
     *cfg = NULL;
+    free(*dotnet_root);
+    *dotnet_root = NULL;
+}
+
+typedef struct ObfyFxrVersion
+{
+    uint32_t major;
+    uint32_t minor;
+    uint32_t patch;
+    int is_stable;
+} ObfyFxrVersion;
+
+static int parse_u32_part_w(const wchar_t **pp, uint32_t *out)
+{
+    const wchar_t *p = *pp;
+    uint32_t val = 0u;
+    int digits = 0;
+
+    while (*p >= L'0' && *p <= L'9')
+    {
+        uint32_t d = (uint32_t)(*p - L'0');
+        if (val > (UINT32_MAX - d) / 10u)
+            return 0;
+        val = val * 10u + d;
+        digits = 1;
+        p++;
+    }
+
+    if (!digits)
+        return 0;
+    *pp = p;
+    *out = val;
+    return 1;
+}
+
+static int parse_fxr_version_w(const wchar_t *name, ObfyFxrVersion *out)
+{
+    const wchar_t *p = name;
+    ObfyFxrVersion v;
+
+    if (!name || !out)
+        return 0;
+    if (!parse_u32_part_w(&p, &v.major) || *p != L'.')
+        return 0;
+    p++;
+    if (!parse_u32_part_w(&p, &v.minor) || *p != L'.')
+        return 0;
+    p++;
+    if (!parse_u32_part_w(&p, &v.patch))
+        return 0;
+
+    if (*p == L'\0')
+    {
+        v.is_stable = 1;
+    }
+    else if (*p == L'-' && p[1] != L'\0')
+    {
+        v.is_stable = 0;
+    }
+    else
+    {
+        return 0;
+    }
+
+    *out = v;
+    return 1;
+}
+
+static int is_fxr_version_newer(const ObfyFxrVersion *candidate, const ObfyFxrVersion *best)
+{
+    if (candidate->major != best->major)
+        return candidate->major > best->major;
+    if (candidate->minor != best->minor)
+        return candidate->minor > best->minor;
+    if (candidate->patch != best->patch)
+        return candidate->patch > best->patch;
+    return candidate->is_stable > best->is_stable;
+}
+
+static int copy_trimmed_dir_w(wchar_t *dst, size_t cap, const wchar_t *src)
+{
+    size_t len;
+    if (!dst || !src || cap == 0u)
+        return 0;
+    len = wcslen(src);
+    while (len > 1u && src[len - 1u] == L'\\')
+    {
+        /* Keep drive root like C:\ intact. */
+        if (len == 3u && src[1] == L':')
+            break;
+        len--;
+    }
+    if (len + 1u > cap)
+        return 0;
+    wmemcpy(dst, src, len);
+    dst[len] = L'\0';
+    return 1;
+}
+
+static int path_append_w(wchar_t *dst, size_t cap, const wchar_t *seg)
+{
+    size_t len;
+    size_t slen;
+    size_t need_slash;
+
+    if (!dst || !seg || cap == 0u)
+        return 0;
+    len = wcslen(dst);
+    slen = wcslen(seg);
+    need_slash = (len > 0u && dst[len - 1u] != L'\\') ? 1u : 0u;
+    if (len > cap || cap - len <= need_slash || cap - len - need_slash <= slen)
+        return 0;
+
+    if (need_slash)
+        dst[len++] = L'\\';
+    wmemcpy(dst + len, seg, slen);
+    dst[len + slen] = L'\0';
+    return 1;
+}
+
+static int is_regular_file_w(const wchar_t *path)
+{
+    DWORD attrs = GetFileAttributesW(path);
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0u;
+}
+
+static int find_highest_fxr_w(
+    const wchar_t *root_dir,
+    const wchar_t *host_seg,
+    const wchar_t *fxr_seg,
+    const wchar_t *lib_name,
+    wchar_t *hostfxr_path,
+    size_t hostfxr_cap)
+{
+    wchar_t *fxr_dir = NULL;
+    wchar_t *pattern = NULL;
+    wchar_t *candidate = NULL;
+    WIN32_FIND_DATAW fd;
+    HANDLE find = INVALID_HANDLE_VALUE;
+    ObfyFxrVersion best = { 0u, 0u, 0u, 0 };
+    int found = 0;
+
+    fxr_dir = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    pattern = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    candidate = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    if (!fxr_dir || !pattern || !candidate)
+        goto done;
+
+    if (!copy_trimmed_dir_w(fxr_dir, OBFY_PATH_CCH, root_dir) ||
+        !path_append_w(fxr_dir, OBFY_PATH_CCH, host_seg) ||
+        !path_append_w(fxr_dir, OBFY_PATH_CCH, fxr_seg))
+    {
+        goto done;
+    }
+
+    if (wcscpy_s(pattern, OBFY_PATH_CCH, fxr_dir) != 0 ||
+        !path_append_w(pattern, OBFY_PATH_CCH, L"*"))
+    {
+        goto done;
+    }
+
+    find = FindFirstFileW(pattern, &fd);
+    if (find == INVALID_HANDLE_VALUE)
+        goto done;
+
+    do
+    {
+        ObfyFxrVersion ver;
+        if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0u)
+            continue;
+        if (!parse_fxr_version_w(fd.cFileName, &ver))
+            continue;
+        if (found && !is_fxr_version_newer(&ver, &best))
+            continue;
+
+        if (wcscpy_s(candidate, OBFY_PATH_CCH, fxr_dir) != 0 ||
+            !path_append_w(candidate, OBFY_PATH_CCH, fd.cFileName) ||
+            !path_append_w(candidate, OBFY_PATH_CCH, lib_name))
+        {
+            continue;
+        }
+
+        if (!is_regular_file_w(candidate))
+            continue;
+
+        if (wcscpy_s(hostfxr_path, hostfxr_cap, candidate) == 0)
+        {
+            best = ver;
+            found = 1;
+        }
+    } while (FindNextFileW(find, &fd));
+
+done:
+    if (find != INVALID_HANDLE_VALUE)
+        FindClose(find);
+    free(fxr_dir);
+    free(pattern);
+    free(candidate);
+    return found;
+}
+
+static int resolve_self_contained_hostfxr(
+    const wchar_t *exe_dir,
+    wchar_t *hostfxr_path,
+    size_t hostfxr_cap,
+    wchar_t *dotnet_root,
+    size_t root_cap)
+{
+    static const uint16_t enc_lib_name[11] = {
+        0x2829u, 0x2917u, 0x2ADCu, 0x2B92u, 0x2D7Bu, 0x2E2Cu, 0x2FF9u, 0x30ECu, 0x319Du, 0x335Cu, 0x340Bu
+    };
+    static const uint16_t enc_runtime_seg[7] = {
+        0x3921u, 0x3AE9u, 0x3B8Bu, 0x3D5Au, 0x3E1Eu, 0x3FADu, 0x416Cu
+    };
+    static const uint16_t enc_host_seg[4] = {
+        0x4A0Du, 0x4BA9u, 0x4D54u, 0x4EFCu
+    };
+    static const uint16_t enc_fxr_seg[3] = {
+        0x5B11u, 0x5C8Au, 0x5E1Fu
+    };
+    wchar_t lib_name[12];
+    wchar_t runtime_seg[8];
+    wchar_t host_seg[5];
+    wchar_t fxr_seg[4];
+    wchar_t *runtime_dir = NULL;
+    int ok = 0;
+
+    obfy_decode_wstr(lib_name, enc_lib_name, 11u, 0x2841u, 0x0137u);
+    obfy_decode_wstr(runtime_seg, enc_runtime_seg, 7u, 0x3953u, 0x0149u);
+    obfy_decode_wstr(host_seg, enc_host_seg, 4u, 0x4A65u, 0x0161u);
+    obfy_decode_wstr(fxr_seg, enc_fxr_seg, 3u, 0x5B77u, 0x017Bu);
+
+    runtime_dir = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    if (!runtime_dir)
+        goto done;
+
+    if (!copy_trimmed_dir_w(runtime_dir, OBFY_PATH_CCH, exe_dir) ||
+        !path_append_w(runtime_dir, OBFY_PATH_CCH, runtime_seg))
+    {
+        goto done;
+    }
+
+    /* 1. <exe_dir>\runtime\host\fxr\<highest-version>\hostfxr.dll (standard dotnet_root in runtime subdir) */
+    if (find_highest_fxr_w(runtime_dir, host_seg, fxr_seg, lib_name, hostfxr_path, hostfxr_cap) &&
+        wcscpy_s(dotnet_root, root_cap, runtime_dir) == 0)
+    {
+        ok = 1;
+        goto done;
+    }
+
+    /* 2. <exe_dir>\host\fxr\<highest-version>\hostfxr.dll (standard dotnet_root directly under exe_dir) */
+    if (find_highest_fxr_w(exe_dir, host_seg, fxr_seg, lib_name, hostfxr_path, hostfxr_cap) &&
+        copy_trimmed_dir_w(dotnet_root, root_cap, exe_dir))
+    {
+        ok = 1;
+        goto done;
+    }
+
+    /* 3. <exe_dir>\runtime\hostfxr.dll (flat inside runtime subdir) */
+    if (wcscpy_s(hostfxr_path, hostfxr_cap, runtime_dir) == 0 &&
+        path_append_w(hostfxr_path, hostfxr_cap, lib_name) &&
+        is_regular_file_w(hostfxr_path) &&
+        wcscpy_s(dotnet_root, root_cap, runtime_dir) == 0)
+    {
+        ok = 1;
+        goto done;
+    }
+
+    /* 4. <exe_dir>\hostfxr.dll (flat directly beside exe) */
+    if (copy_trimmed_dir_w(dotnet_root, root_cap, exe_dir) &&
+        wcscpy_s(hostfxr_path, hostfxr_cap, dotnet_root) == 0 &&
+        path_append_w(hostfxr_path, hostfxr_cap, lib_name) &&
+        is_regular_file_w(hostfxr_path))
+    {
+        ok = 1;
+        goto done;
+    }
+
+done:
+    free(runtime_dir);
+    obfy_secure_zero(lib_name, sizeof(lib_name));
+    obfy_secure_zero(runtime_seg, sizeof(runtime_seg));
+    obfy_secure_zero(host_seg, sizeof(host_seg));
+    obfy_secure_zero(fxr_seg, sizeof(fxr_seg));
+    if (!ok)
+    {
+        hostfxr_path[0] = L'\0';
+        dotnet_root[0] = L'\0';
+    }
+    return ok;
 }
 
 static void sanitize_environment(uint32_t flags)
@@ -821,6 +1112,42 @@ static void sanitize_environment(uint32_t flags)
         SetEnvironmentVariableW(name, NULL);
         obfy_secure_zero(name, sizeof(name));
     }
+    if ((flags & OBFY_FLAG_SELF_CONTAINED) != 0u)
+    {
+        static const uint16_t enc_dotnet_root[11] = {
+            0x3A53u, 0x3B0Du, 0x3C39u, 0x3DD6u, 0x3E86u, 0x3FBAu, 0x4146u, 0x4216u, 0x4320u, 0x44D5u, 0x4591u
+        };
+        static const uint16_t enc_dotnet_root_x64[15] = {
+            0x4B6Du, 0x4CC9u, 0x4DB7u, 0x4F0Eu, 0x50D8u, 0x51AEu, 0x5308u, 0x54E6u,
+            0x565Eu, 0x5721u, 0x589Fu, 0x5A77u, 0x5BDDu, 0x5CD4u, 0x5E0Bu
+        };
+        static const uint16_t enc_dotnet_root_arm64[17] = {
+            0x5C7Fu, 0x5DE1u, 0x5F75u, 0x60DAu, 0x6242u, 0x632Eu, 0x64B2u, 0x6632u,
+            0x679Cu, 0x6909u, 0x6AEDu, 0x6C73u, 0x6DDEu, 0x6F40u, 0x70C8u, 0x71CEu,
+            0x735Fu
+        };
+        static const uint16_t enc_dotnet_root_x86[16] = {
+            0x6D09u, 0x6E91u, 0x703Bu, 0x724Eu, 0x73D4u, 0x7576u, 0x76ECu, 0x7816u,
+            0x799Au, 0x7B29u, 0x7CA3u, 0x7EA0u, 0x8061u, 0x8192u, 0x830Du, 0x84E5u
+        };
+        static const uint16_t enc_multilevel_lookup[24] = {
+            0x7E1Bu, 0x805Du, 0x8191u, 0x8336u, 0x856Eu, 0x868Au, 0x88CEu, 0x8A09u,
+            0x8BA2u, 0x8DE6u, 0x8F09u, 0x9159u, 0x928Fu, 0x9433u, 0x967Fu, 0x9799u,
+            0x99C3u, 0x9B1Du, 0x9CB9u, 0x9EE7u, 0xA014u, 0xA245u, 0xA394u, 0xA524u
+        };
+        wchar_t name[28];
+        obfy_decode_wstr(name, enc_dotnet_root, 11u, 0x3A17u, 0x012Bu);
+        SetEnvironmentVariableW(name, NULL);
+        obfy_decode_wstr(name, enc_dotnet_root_x64, 15u, 0x4B29u, 0x015Du);
+        SetEnvironmentVariableW(name, NULL);
+        obfy_decode_wstr(name, enc_dotnet_root_arm64, 17u, 0x5C3Bu, 0x0173u);
+        SetEnvironmentVariableW(name, NULL);
+        obfy_decode_wstr(name, enc_dotnet_root_x86, 16u, 0x6D4Du, 0x0191u);
+        SetEnvironmentVariableW(name, NULL);
+        obfy_decode_wstr(name, enc_multilevel_lookup, 24u, 0x7E5Fu, 0x01B3u);
+        SetEnvironmentVariableW(name, L"0");
+        obfy_secure_zero(name, sizeof(name));
+    }
 }
 
 static int load_and_run(
@@ -841,6 +1168,7 @@ static int load_and_run(
     wchar_t *host_path = NULL;
     wchar_t *app_base = NULL;
     wchar_t *cfg = NULL;
+    wchar_t *dotnet_root = NULL;
     HANDLE cfg_lock_handle = INVALID_HANDLE_VALUE;
     uint8_t actual_cfg_sha256[OBFY_HASH_SIZE];
     size_t k;
@@ -909,7 +1237,8 @@ static int load_and_run(
     host_path = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
     app_base = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
     cfg = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
-    if (!hostfxr_path || !host_path || !app_base || !cfg)
+    dotnet_root = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    if (!hostfxr_path || !host_path || !app_base || !cfg || !dotnet_root)
     {
         host_failed("Packed host failed: out of memory.");
         goto cleanup;
@@ -941,17 +1270,50 @@ static int load_and_run(
         obfy_secure_zero(actual_cfg_sha256, sizeof(actual_cfg_sha256));
     }
 
-    if (get_hostfxr_path(hostfxr_path, &path_size, NULL) != 0)
+    n = GetModuleFileNameW(NULL, host_path, OBFY_PATH_CCH);
+    if (n == 0 || n >= OBFY_PATH_CCH)
+    {
+        host_failed("Packed host failed: runtime not found.");
+        goto cleanup;
+    }
+    if (!exe_directory(app_base, OBFY_PATH_CCH))
     {
         host_failed("Packed host failed: runtime not found.");
         goto cleanup;
     }
 
-    hostfxr = LoadLibraryW(hostfxr_path);
-    if (!hostfxr)
+    if ((flags & OBFY_FLAG_SELF_CONTAINED) != 0u)
     {
-        host_failed("Packed host failed: runtime not found.");
-        goto cleanup;
+        if (!resolve_self_contained_hostfxr(app_base, hostfxr_path, OBFY_PATH_CCH, dotnet_root, OBFY_PATH_CCH))
+        {
+            host_failed("Packed host failed: bundled runtime not found.");
+            goto cleanup;
+        }
+
+        hostfxr = LoadLibraryExW(
+            hostfxr_path,
+            NULL,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!hostfxr)
+        {
+            host_failed("Packed host failed: bundled runtime not found.");
+            goto cleanup;
+        }
+    }
+    else
+    {
+        if (get_hostfxr_path(hostfxr_path, &path_size, NULL) != 0)
+        {
+            host_failed("Packed host failed: runtime not found.");
+            goto cleanup;
+        }
+
+        hostfxr = LoadLibraryW(hostfxr_path);
+        if (!hostfxr)
+        {
+            host_failed("Packed host failed: runtime not found.");
+            goto cleanup;
+        }
     }
 
     init_fn = (hostfxr_initialize_for_runtime_config_fn)GetProcAddress(
@@ -967,21 +1329,9 @@ static int load_and_run(
         goto cleanup;
     }
 
-    n = GetModuleFileNameW(NULL, host_path, OBFY_PATH_CCH);
-    if (n == 0 || n >= OBFY_PATH_CCH)
-    {
-        host_failed("Packed host failed: runtime not found.");
-        goto cleanup;
-    }
-    if (!exe_directory(app_base, OBFY_PATH_CCH))
-    {
-        host_failed("Packed host failed: runtime not found.");
-        goto cleanup;
-    }
-
     params.size = sizeof(params);
     params.host_path = host_path;
-    params.dotnet_root = NULL;
+    params.dotnet_root = (flags & OBFY_FLAG_SELF_CONTAINED) != 0u ? dotnet_root : NULL;
 
     rc = init_fn(cfg, &params, &ctx);
     if (cfg_lock_handle != INVALID_HANDLE_VALUE)
@@ -1005,7 +1355,7 @@ static int load_and_run(
     }
 
     /* Release path buffers before running the managed payload so it gets full stack/heap headroom. */
-    free_path_buffers(&hostfxr_path, &host_path, &app_base, &cfg);
+    free_path_buffers(&hostfxr_path, &host_path, &app_base, &cfg, &dotnet_root);
 
     if (get_delegate_fn(ctx, hdt_load_assembly_bytes, (void **)&load_bytes) != 0 ||
         get_delegate_fn(ctx, hdt_get_function_pointer, (void **)&get_fn) != 0 ||
@@ -1123,7 +1473,7 @@ cleanup:
         CloseHandle(cfg_lock_handle);
         cfg_lock_handle = INVALID_HANDLE_VALUE;
     }
-    free_path_buffers(&hostfxr_path, &host_path, &app_base, &cfg);
+    free_path_buffers(&hostfxr_path, &host_path, &app_base, &cfg, &dotnet_root);
     if (ctx != NULL && close_fn != NULL)
         close_fn(ctx);
     if (ctx == NULL && hostfxr != NULL)

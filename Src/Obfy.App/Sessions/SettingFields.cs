@@ -242,6 +242,9 @@ internal static class SettingFields
             (s, v) => s.Packing.Rid = string.IsNullOrWhiteSpace(v) ? "win-x64" : v.Trim()),
         Text("packing", "hostPath", false, s => s.Packing.HostPath ?? "",
             (s, v) => s.Packing.HostPath = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
+        Bool("packing", "selfContained", false, s => s.Packing.SelfContained, (s, v) => s.Packing.SelfContained = v),
+        Text("packing", "runtimeRoot", false, s => s.Packing.RuntimeRoot ?? "",
+            (s, v) => s.Packing.RuntimeRoot = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
 
         Bool("incremental", "enabled", false, s => s.Incremental.Enabled, (s, v) => s.Incremental.Enabled = v),
 

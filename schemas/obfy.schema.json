@@ -364,6 +364,16 @@
           "type": ["string", "null"],
           "default": null,
           "description": "Optional path to a custom or pre-built native host binary. Overrides OBFY_NATIVE_HOST_PATH and embedded native host resources."
+        },
+        "selfContained": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, configure the native host to resolve a bundled .NET runtime strictly from app-local locations (app directory or runtime/ subfolder) and fail closed instead of using a machine-wide runtime. Requires a native RID."
+        },
+        "runtimeRoot": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Optional path to a self-contained runtime directory (flat publish output or standard dotnet_root with host/fxr and shared). When omitted, Obfy probes the input directory and its runtime/ subdirectory."
         }
       }
     },

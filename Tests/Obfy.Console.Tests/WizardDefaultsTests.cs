@@ -239,6 +239,22 @@ public class WizardDefaultsTests
         ])).ShouldBe(0);
         jitHookContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
         jitHookContext.Settings.Protection.JitHookMethodEncryption.ShouldBeTrue();
+
+        var selfContainedContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(selfContainedContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.Packing.SelfContained = true)
+        ])).ShouldBe(0);
+        selfContainedContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        selfContainedContext.Settings.Packing.SelfContained.ShouldBeTrue();
+
+        var runtimeRootContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(runtimeRootContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.Packing.RuntimeRoot = @"C:\custom-runtime")
+        ])).ShouldBe(0);
+        runtimeRootContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        runtimeRootContext.Settings.Packing.RuntimeRoot.ShouldBe(@"C:\custom-runtime");
     }
 
     [Fact]

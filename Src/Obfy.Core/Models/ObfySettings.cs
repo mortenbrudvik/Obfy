@@ -279,6 +279,8 @@ public class ObfySettings
         Virtualization.Enabled = false;
         Packing.Enabled = false;
         Packing.HostPath = null;
+        Packing.SelfContained = false;
+        Packing.RuntimeRoot = null;
         Incremental.Enabled = false;
     }
 
@@ -1110,9 +1112,10 @@ public class VirtualizationSettings
 }
 
 /// <summary>
-/// After save, emit a native framework-dependent CLR-host stub (<c>win-x64</c>, <c>win-arm64</c>,
-/// <c>linux-x64</c>, or <c>osx-arm64</c>) that replaces the managed PE, or a portable sibling
-/// managed launcher. Not Pre-JIT, not self-contained.
+/// After save, emit a native CLR-host stub (<c>win-x64</c>, <c>win-arm64</c>, <c>linux-x64</c>,
+/// or <c>osx-arm64</c>) that replaces the managed PE (framework-dependent by default, or
+/// self-contained via adjacent <c>dotnet_root</c> layout), or a portable sibling managed launcher.
+/// Not Pre-JIT.
 /// Requires an entry point; a missing entry point fails the run after the obfuscated file has
 /// already been written.
 /// </summary>
@@ -1138,6 +1141,21 @@ public class PackingSettings
     /// <c>OBFY_NATIVE_HOST_PATH</c> and then the embedded host resource for <see cref="Rid"/>.
     /// </summary>
     public string? HostPath { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/>, emit a self-contained native host that resolves a bundled
+    /// .NET runtime strictly from app-local locations (<c>exe_dir</c>, <c>exe_dir/runtime</c>,
+    /// <c>exe_dir/runtime/host/fxr</c>, or <c>exe_dir/host/fxr</c>) and fails closed instead of
+    /// falling back to a machine-wide runtime. Requires a native <see cref="Rid"/>.
+    /// </summary>
+    public bool SelfContained { get; set; } = false;
+
+    /// <summary>
+    /// Optional path to a self-contained runtime directory (flat publish output or standard
+    /// <c>dotnet_root</c> layout with <c>host/fxr</c> and <c>shared</c>). When omitted, Obfy
+    /// probes the input assembly's directory and its <c>runtime</c> subdirectory.
+    /// </summary>
+    public string? RuntimeRoot { get; set; }
 
     [JsonIgnore]
     public bool IsNativeWin64 =>
@@ -1173,7 +1191,9 @@ public class PackingSettings
     {
         Enabled = Enabled,
         Rid = Rid,
-        HostPath = HostPath
+        HostPath = HostPath,
+        SelfContained = SelfContained,
+        RuntimeRoot = RuntimeRoot
     };
 }
 

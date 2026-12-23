@@ -354,5 +354,7 @@ public class ConfigurationWizard
         || a.Virtualization.Enabled != b.Virtualization.Enabled
         || a.Packing.Enabled != b.Packing.Enabled
         || !string.Equals(a.Packing.HostPath, b.Packing.HostPath, StringComparison.Ordinal)
+        || a.Packing.SelfContained != b.Packing.SelfContained
+        || !string.Equals(a.Packing.RuntimeRoot, b.Packing.RuntimeRoot, StringComparison.Ordinal)
         || a.Incremental.Enabled != b.Incremental.Enabled;
 }

@@ -83,6 +83,7 @@ public static class IncrementalCache
         hasher.AppendData(jsonBytes);
         AppendSigningKey(hasher, preparedSettings);
         AppendPackingHost(hasher, preparedSettings);
+        AppendSelfContainedRuntimeRoot(hasher, inputPath, preparedSettings);
         AppendEmbeddedDependencies(hasher, inputPath, preparedSettings);
         return Convert.ToHexString(hasher.GetHashAndReset());
     }
@@ -118,6 +119,7 @@ public static class IncrementalCache
         hasher.AppendData(jsonBytes);
         AppendSigningKey(hasher, prepared);
         AppendPackingHost(hasher, prepared);
+        AppendSelfContainedRuntimeRoot(hasher, inputPaths.Count > 0 ? inputPaths[0] : null, prepared);
         AppendMergeEmbeddedDependencies(hasher, inputPaths, prepared);
         return Convert.ToHexString(hasher.GetHashAndReset());
     }
@@ -131,6 +133,7 @@ public static class IncrementalCache
             prepared.ApplyLevel();
         RuntimeProfileGating.Apply(prepared, []);
         PlatformExclusions.ApplyProfileExclusions(prepared);
+        prepared.Packing.RuntimeRoot = NormalizeRuntimeRoot(prepared.Packing.RuntimeRoot);
         prepared.PostBuildEnabled = false;
         return prepared;
     }
@@ -308,6 +311,69 @@ public static class IncrementalCache
         }
     }
 
+    private static void AppendSelfContainedRuntimeRoot(IncrementalHash hasher, string? inputPath, ObfySettings settings)
+    {
+        if (!settings.Packing.Enabled || !settings.Packing.IsNative)
+            return;
+
+        hasher.AppendData(settings.Packing.SelfContained ? "|sc|1|"u8 : "|sc|0|"u8);
+        if (!settings.Packing.SelfContained)
+            return;
+
+        var normalizedRoot = NormalizeRuntimeRoot(settings.Packing.RuntimeRoot);
+        hasher.AppendData(Encoding.UTF8.GetBytes(normalizedRoot ?? string.Empty));
+        hasher.AppendData("|"u8);
+
+        var (version, hostFxrPath) = NativePacker.TryProbeSelfContainedRuntimeForCache(
+            inputPath,
+            normalizedRoot,
+            settings.Packing.Rid);
+        hasher.AppendData(Encoding.UTF8.GetBytes(version ?? string.Empty));
+        hasher.AppendData("|"u8);
+
+        if (!string.IsNullOrEmpty(hostFxrPath) && File.Exists(hostFxrPath))
+        {
+            try
+            {
+                using var stream = new FileStream(
+                    hostFxrPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    StreamBufferSize);
+                var fxrHash = SHA256.HashData(stream);
+                hasher.AppendData("fxr|"u8);
+                hasher.AppendData(fxrHash);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                hasher.AppendData("unreadable"u8);
+            }
+        }
+        else
+        {
+            hasher.AppendData("none"u8);
+        }
+
+        hasher.AppendData("|"u8);
+    }
+
+    private static string? NormalizeRuntimeRoot(string? runtimeRoot)
+    {
+        if (string.IsNullOrWhiteSpace(runtimeRoot))
+            return null;
+
+        var trimmed = runtimeRoot.Trim();
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(Path.GetFullPath(trimmed));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return Path.TrimEndingDirectorySeparator(trimmed);
+        }
+    }
+
     private static void AppendEmbeddedDependencies(IncrementalHash hasher, string inputPath, ObfySettings settings)
     {
         if (!settings.DependencyEmbedding.Enabled ||
@@ -451,7 +517,9 @@ public static class IncrementalCache
                         return null;
                 }
                 else if (!File.Exists(NativePacker.RuntimeConfigPathFor(packedOutput)) ||
-                         !NativePacker.LooksLikePackedHost(packedOutput))
+                         !NativePacker.LooksLikePackedHost(packedOutput) ||
+                         (settings.Packing.SelfContained &&
+                          !NativePacker.HasLocalSelfContainedRuntime(packedOutput, settings.Packing.Rid)))
                     return null;
             }
 

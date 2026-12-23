@@ -259,6 +259,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
 
             tempDir = Path.Combine(Path.GetTempPath(), $"obfy-closed-{Guid.NewGuid():N}");
             Directory.CreateDirectory(tempDir);
+            var deferredRuntimes = new List<(NativePacker.SelfContainedRuntimeInfo Runtime, string DestDir)>();
 
             var depGraph = BuildDependencyGraph(jobs);
             var saveOrder = OrderJobsDependencyPostOrder(jobs.Count, depGraph.Edges, out var hasDependencyCycle);
@@ -337,7 +338,14 @@ public class ClosedSetProcessor : IClosedSetProcessor
                         job.Context.Warnings,
                         out _,
                         reportedAssemblyPath: finalDestPath,
-                        methodEncryption: job.Context.MethodEncryptionMetadata);
+                        methodEncryption: job.Context.MethodEncryptionMetadata,
+                        deferRuntimeStaging: true,
+                        out var deferredRuntime);
+                    if (deferredRuntime is { } rt)
+                    {
+                        var destDir = Path.GetDirectoryName(Path.GetFullPath(finalDestPath)) ?? Path.GetFullPath(outputDirectory);
+                        deferredRuntimes.Add((rt, destDir));
+                    }
                     _logger.LogInformation("Packed closed-set module {Index} of {Count}", jobIndex + 1, jobs.Count);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -358,6 +366,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 tempDir,
                 jobs,
                 unitySnapshots,
+                deferredRuntimes,
                 loadFailures,
                 moduleResults,
                 symbolMap,
@@ -705,6 +714,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
         string tempDir,
         List<ModuleJob> jobs,
         List<UnityLinkXmlGenerator.UnityLinkSnapshot> unitySnapshots,
+        List<(NativePacker.SelfContainedRuntimeInfo Runtime, string DestDir)> deferredRuntimes,
         List<ClosedSetLoadFailure> loadFailures,
         List<ObfuscationResult> moduleResults,
         Dictionary<string, string> symbolMap,
@@ -749,9 +759,36 @@ public class ClosedSetProcessor : IClosedSetProcessor
             }
         }
 
+        var runtimeTransactions = new List<NativePacker.SelfContainedRuntimeTransaction>();
         try
         {
             Directory.CreateDirectory(outputDirectory);
+            if (deferredRuntimes.Count > 0)
+            {
+                var pathComparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                var excludeStems = new HashSet<string>(pathComparer);
+                foreach (var job in jobs)
+                {
+                    AddExcludeStem(excludeStems, Path.GetFileNameWithoutExtension(job.Loaded.Input.AssemblyPath));
+                    AddExcludeStem(excludeStems, Path.GetFileNameWithoutExtension(job.RelativeOutput));
+                    if (job.Context.EmbeddedDependencies is { } deps)
+                    {
+                        foreach (var simpleName in deps.SimpleNameToResourceName.Keys)
+                            AddExcludeStem(excludeStems, simpleName);
+                    }
+                }
+
+                var stagedPairs = new HashSet<string>(pathComparer);
+                foreach (var (runtime, destDir) in deferredRuntimes)
+                {
+                    var key = runtime.SourceRoot + "|" + destDir;
+                    if (!stagedPairs.Add(key))
+                        continue;
+                    runtimeTransactions.Add(
+                        NativePacker.StageSelfContainedRuntime(runtime, destDir, inputStem: null, excludeStems));
+                }
+            }
+
             TransactionalFileCommit.Commit(
                 filesToCommit,
                 onRestoreError: ex => _logger.LogError(
@@ -759,6 +796,10 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 onBackupDeleteError: ex => _logger.LogWarning(
                     "Failed to delete a closed-set backup file ({ExceptionType})", ex.GetType().Name),
                 cancellationToken);
+
+            var warningsTarget = jobs.Count > 0 ? jobs[0].Context.Warnings : null;
+            foreach (var tx in runtimeTransactions)
+                tx.Complete(warningsTarget);
         }
         catch (TransactionalFileCommit.CommitException ex)
         {
@@ -772,6 +813,11 @@ public class ClosedSetProcessor : IClosedSetProcessor
             _logger.LogError("Failed to commit closed-set output ({ExceptionType})", ex.GetType().Name);
             return ClosedSetResult.Failed($"Failed to save output: {ex.Message}", loadFailures, moduleResults, symbolMap);
         }
+        finally
+        {
+            for (var i = runtimeTransactions.Count - 1; i >= 0; i--)
+                runtimeTransactions[i].Dispose();
+        }
 
         var finalResults = new List<ObfuscationResult>(jobs.Count);
         foreach (var job in jobs)
@@ -781,6 +827,12 @@ public class ClosedSetProcessor : IClosedSetProcessor
         }
 
         return ClosedSetResult.Succeeded(finalResults, loadFailures, symbolMap);
+    }
+
+    private static void AddExcludeStem(HashSet<string> excludeStems, string? stem)
+    {
+        if (!string.IsNullOrWhiteSpace(stem))
+            excludeStems.Add(stem.Trim());
     }
 
     private static string? PackedPathForCommit(ModuleJob job, string dest)

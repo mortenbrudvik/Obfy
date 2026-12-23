@@ -1654,5 +1654,40 @@ public class ProtectionSessionTests
         restored.ToObfySettings().SymbolRenaming.RewriteXaml.ShouldBeFalse();
     }
 
+    [Fact]
+    public void Packing_SelfContainedAndRuntimeRoot_CouplesWithPackingEnabled_MarksCustom_AndResetsOnPreset()
+    {
+        var session = new ProtectionSession();
+        session.ApplyLevel(ObfuscationLevel.Standard);
+        session.ToObfySettings().Packing.SelfContained.ShouldBeFalse();
+        session.ToObfySettings().Packing.RuntimeRoot.ShouldBeNull();
+
+        session.UpdateSetting("packing.selfContained", true);
+
+        session.Level.ShouldBe(ObfuscationLevel.Custom);
+        session.ToObfySettings().Packing.Enabled.ShouldBeTrue();
+        session.ToObfySettings().Packing.SelfContained.ShouldBeTrue();
+
+        session.UpdateSetting("packing.runtimeRoot", "  C:\\runtime  ");
+        session.ToObfySettings().Packing.RuntimeRoot.ShouldBe(@"C:\runtime");
+
+        var restored = new ProtectionSession();
+        restored.FromObfySettings(session.ToObfySettings());
+        restored.ToObfySettings().Packing.SelfContained.ShouldBeTrue();
+        restored.ToObfySettings().Packing.RuntimeRoot.ShouldBe(@"C:\runtime");
+
+        restored.UpdateSetting("packing.enabled", false);
+        restored.ToObfySettings().Packing.Enabled.ShouldBeFalse();
+        restored.ToObfySettings().Packing.SelfContained.ShouldBeFalse();
+
+        restored.UpdateSetting("packing.runtimeRoot", "   ");
+        restored.ToObfySettings().Packing.RuntimeRoot.ShouldBeNull();
+
+        session.ApplyLevel(ObfuscationLevel.Aggressive);
+        session.ToObfySettings().Packing.Enabled.ShouldBeFalse();
+        session.ToObfySettings().Packing.SelfContained.ShouldBeFalse();
+        session.ToObfySettings().Packing.RuntimeRoot.ShouldBeNull();
+    }
+
     #endregion
 }

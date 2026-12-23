@@ -134,6 +134,7 @@ public class ObfuscationService : IObfuscationService
             options,
             dependencySearchDirectories,
             runtimeConfigSourcePath,
+            extraExcludeStems: null,
             cancellationToken).ConfigureAwait(false);
         return outcome.Result;
     }
@@ -153,6 +154,7 @@ public class ObfuscationService : IObfuscationService
         ObfuscationRunOptions options,
         IReadOnlyList<string>? dependencySearchDirectories,
         string runtimeConfigSourcePath,
+        IReadOnlyCollection<string>? extraExcludeStems,
         CancellationToken cancellationToken)
     {
         // One cache key per run, from the settings the pipeline will actually use (after profile gating) and
@@ -224,6 +226,7 @@ public class ObfuscationService : IObfuscationService
                 effectiveOutput,
                 settings,
                 runtimeConfigSourcePath,
+                extraExcludeStems,
                 cancellationToken).ConfigureAwait(false);
             if (saveOutcome.Failure is not null)
                 return new PreparedRunOutcome(saveOutcome.Failure, PackingWarnings: 0);
@@ -271,6 +274,7 @@ public class ObfuscationService : IObfuscationService
         string effectiveOutput,
         ObfySettings settings,
         string runtimeConfigSourcePath,
+        IReadOnlyCollection<string>? extraExcludeStems,
         CancellationToken cancellationToken)
     {
         if (targetType == TargetType.Assembly && settings.Packing.Enabled)
@@ -280,6 +284,7 @@ public class ObfuscationService : IObfuscationService
                 effectiveOutput,
                 settings,
                 runtimeConfigSourcePath,
+                extraExcludeStems,
                 cancellationToken).ConfigureAwait(false);
         }
 
@@ -341,6 +346,7 @@ public class ObfuscationService : IObfuscationService
         string effectiveOutput,
         ObfySettings settings,
         string runtimeConfigSourcePath,
+        IReadOnlyCollection<string>? extraExcludeStems,
         CancellationToken cancellationToken)
     {
         var effectiveFull = Path.GetFullPath(effectiveOutput);
@@ -359,6 +365,7 @@ public class ObfuscationService : IObfuscationService
 
             string packedPath;
             int packingWarnings;
+            NativePacker.SelfContainedRuntimeInfo? deferredRuntime;
             try
             {
                 packedPath = PackingApplicator.Pack(
@@ -368,7 +375,9 @@ public class ObfuscationService : IObfuscationService
                     context.Warnings,
                     out packingWarnings,
                     reportedAssemblyPath: effectiveOutput,
-                    methodEncryption: context.MethodEncryptionMetadata);
+                    methodEncryption: context.MethodEncryptionMetadata,
+                    deferRuntimeStaging: true,
+                    out deferredRuntime);
                 _logger.LogInformation("Packed output written");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -379,6 +388,15 @@ public class ObfuscationService : IObfuscationService
 
             _cache.Invalidate(effectiveOutput, context.Warnings);
 
+            var destDir = Path.GetDirectoryName(effectiveFull) ?? string.Empty;
+            using var runtimeTx = deferredRuntime is { } rt
+                ? NativePacker.StageSelfContainedRuntime(
+                    rt,
+                    destDir,
+                    Path.GetFileNameWithoutExtension(runtimeConfigSourcePath),
+                    CollectRuntimeExcludeStems(context, effectiveFull, extraExcludeStems))
+                : null;
+
             var commitFiles = BuildPackedCommitList(stagedOutput, effectiveFull, settings.Packing);
             TransactionalFileCommit.Commit(
                 commitFiles,
@@ -387,6 +405,8 @@ public class ObfuscationService : IObfuscationService
                 onBackupDeleteError: ex => _logger.LogWarning(
                     "Failed to delete packed backup file ({ExceptionType})", ex.GetType().Name),
                 cancellationToken);
+
+            runtimeTx?.Complete(context.Warnings);
 
             return (null, packedPath, packingWarnings);
         }
@@ -410,6 +430,37 @@ public class ObfuscationService : IObfuscationService
                 _logger.LogWarning("Failed to clean up packing staging directory ({ExceptionType})", ex.GetType().Name);
             }
         }
+    }
+
+    private static HashSet<string> CollectRuntimeExcludeStems(
+        PipelineContext context,
+        string effectiveFull,
+        IReadOnlyCollection<string>? extraExcludeStems)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var stems = new HashSet<string>(comparer);
+
+        void AddStem(string? stem)
+        {
+            if (!string.IsNullOrWhiteSpace(stem))
+                stems.Add(stem.Trim());
+        }
+
+        AddStem(Path.GetFileNameWithoutExtension(effectiveFull));
+        AddStem(Path.GetFileNameWithoutExtension(context.InputPath));
+        if (extraExcludeStems is not null)
+        {
+            foreach (var stem in extraExcludeStems)
+                AddStem(stem);
+        }
+
+        if (context.EmbeddedDependencies is { } embedded)
+        {
+            foreach (var simpleName in embedded.SimpleNameToResourceName.Keys)
+                AddStem(simpleName);
+        }
+
+        return stems;
     }
 
     private static List<(string Source, string Destination)> BuildPackedCommitList(
@@ -747,6 +798,17 @@ public class ObfuscationService : IObfuscationService
             var dependencySearchDirs = IncrementalCache.BuildMergeDependencySearchDirectories(
                 inputList, prepared.AssemblyMerge);
             var mergedTarget = ObfuscationTarget.ForFile(tempMergedPath, outputPath, isDirectory: false);
+            var mergeExcludeStems = new HashSet<string>(
+                OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            foreach (var path in inputList)
+            {
+                var stem = Path.GetFileNameWithoutExtension(path);
+                if (!string.IsNullOrWhiteSpace(stem))
+                    mergeExcludeStems.Add(stem);
+            }
+            var mergedOutputStem = Path.GetFileNameWithoutExtension(outputPath);
+            if (!string.IsNullOrWhiteSpace(mergedOutputStem))
+                mergeExcludeStems.Add(mergedOutputStem);
 
             var outcome = await ObfuscatePreparedCoreAsync(
                 tempMergedPath,
@@ -758,6 +820,7 @@ public class ObfuscationService : IObfuscationService
                 ObfuscationRunOptions.Default,
                 dependencySearchDirs,
                 runtimeConfigSourcePath: inputList[0],
+                mergeExcludeStems,
                 cancellationToken).ConfigureAwait(false);
             var obfuscationResult = outcome.Result;
 

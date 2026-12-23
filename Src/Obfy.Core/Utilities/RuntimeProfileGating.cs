@@ -139,8 +139,16 @@ public static class RuntimeProfileGating
         if (!AllowsPeMutation(settings.RuntimeProfile) && settings.Packing.Enabled)
         {
             settings.Packing.Enabled = false;
+            settings.Packing.SelfContained = false;
             warnings.Add(
                 $"Native packing disabled for {label}: it emits a framework-dependent host that is not used on this runtime.");
+        }
+
+        if (settings.Packing.Enabled && settings.Packing.SelfContained && !settings.Packing.IsNative)
+        {
+            settings.Packing.SelfContained = false;
+            warnings.Add(
+                "Self-contained native packing requires a native RID (win-x64, win-arm64, linux-x64, osx-arm64), not 'portable'; disabling packing.selfContained.");
         }
 
         if (settings.SymbolRenaming.Enabled && settings.SymbolRenaming.RewriteXaml)

@@ -25,8 +25,30 @@ public static class PackingApplicator
         ICollection<string> warnings,
         out int emittedWarnings,
         string? reportedAssemblyPath = null,
-        MethodEncryptionMetadata? methodEncryption = null)
+        MethodEncryptionMetadata? methodEncryption = null) =>
+        Pack(
+            assemblyPath,
+            settings,
+            runtimeConfigSourcePath,
+            warnings,
+            out emittedWarnings,
+            reportedAssemblyPath,
+            methodEncryption,
+            deferRuntimeStaging: false,
+            out _);
+
+    internal static string Pack(
+        string assemblyPath,
+        ObfySettings settings,
+        string runtimeConfigSourcePath,
+        ICollection<string> warnings,
+        out int emittedWarnings,
+        string? reportedAssemblyPath,
+        MethodEncryptionMetadata? methodEncryption,
+        bool deferRuntimeStaging,
+        out NativePacker.SelfContainedRuntimeInfo? deferredRuntime)
     {
+        deferredRuntime = null;
         string packed;
         if (settings.Packing.IsPortable)
         {
@@ -35,7 +57,17 @@ public static class PackingApplicator
         }
         else
         {
-            packed = NativePacker.Pack(assemblyPath, settings, runtimeConfigSourcePath, methodEncryption);
+            var outputDir = reportedAssemblyPath is not null
+                ? Path.GetDirectoryName(Path.GetFullPath(reportedAssemblyPath))
+                : null;
+            packed = NativePacker.Pack(
+                assemblyPath,
+                settings,
+                runtimeConfigSourcePath,
+                methodEncryption,
+                outputDir,
+                deferRuntimeStaging,
+                out deferredRuntime);
         }
 
         var reportAssembly = reportedAssemblyPath ?? assemblyPath;

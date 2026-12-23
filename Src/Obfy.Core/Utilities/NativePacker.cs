@@ -52,8 +52,9 @@ public static class NativePacker
         public const uint FlagVerifyRuntimeConfig = 1u << 1;
         public const uint FlagAntiDebug = 1u << 2;
         public const uint FlagJitHook = 1u << 3;
+        public const uint FlagSelfContained = 1u << 4;
         public const uint FlagRequired = FlagAesGcm | FlagVerifyRuntimeConfig;
-        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug | FlagJitHook;
+        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug | FlagJitHook | FlagSelfContained;
         public const int NonceSize = 12;
         public const int KeySize = 32;
         public const int HashSize = 32;
@@ -247,6 +248,113 @@ public static class NativePacker
     /// The swap is transactional: if the runtimeconfig cannot be published the original PE is
     /// restored, and a payload the host cannot run is refused before any file is touched.
     /// </summary>
+    internal readonly record struct SelfContainedRuntimeInfo(
+        string SourceRoot,
+        string? BundledVersion,
+        bool IsFlat,
+        string HostfxrFileName,
+        string Rid,
+        IReadOnlyDictionary<string, string>? BundledFrameworkVersions = null,
+        bool CollapseToNetCoreAppOnly = false);
+
+    internal sealed class SelfContainedRuntimeTransaction : IDisposable
+    {
+        private readonly string? _targetRuntimeDir;
+        private readonly string? _tempStageDir;
+        private readonly string? _backupDir;
+        private readonly bool _stagedNew;
+        private readonly bool _hadOld;
+        private bool _completed;
+        private bool _disposed;
+
+        private SelfContainedRuntimeTransaction(
+            string? targetRuntimeDir,
+            string? tempStageDir,
+            string? backupDir,
+            bool stagedNew,
+            bool hadOld)
+        {
+            _targetRuntimeDir = targetRuntimeDir;
+            _tempStageDir = tempStageDir;
+            _backupDir = backupDir;
+            _stagedNew = stagedNew;
+            _hadOld = hadOld;
+        }
+
+        public static SelfContainedRuntimeTransaction NoOp { get; } =
+            new(targetRuntimeDir: null, tempStageDir: null, backupDir: null, stagedNew: false, hadOld: false);
+
+        public bool StagedNew => _stagedNew;
+
+        public static SelfContainedRuntimeTransaction Begin(
+            string targetRuntimeDir,
+            string tempStageDir,
+            string backupDir,
+            bool hadOld) =>
+            new(targetRuntimeDir, tempStageDir, backupDir, stagedNew: true, hadOld);
+
+        public void Complete(IList<string>? warnings = null)
+        {
+            if (!_stagedNew || _disposed)
+                return;
+            _completed = true;
+
+            if (_hadOld && !string.IsNullOrEmpty(_backupDir) && Directory.Exists(_backupDir))
+            {
+                try
+                {
+                    Directory.Delete(_backupDir, recursive: true);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    warnings?.Add(
+                        $"Could not delete previous self-contained runtime backup '{_backupDir}' ({ex.GetType().Name}); remove it once unlocked.");
+                    Trace.WriteLine($"NativePacker: failed to delete previous runtime backup ({ex.GetType().Name})");
+                }
+            }
+        }
+
+        public void Dispose()
+        {
+            if (!_stagedNew || _disposed)
+                return;
+            _disposed = true;
+
+            if (_completed)
+                return;
+
+            if (!string.IsNullOrEmpty(_targetRuntimeDir))
+                TryDeleteDirectory(_targetRuntimeDir);
+
+            if (_hadOld &&
+                !string.IsNullOrEmpty(_backupDir) &&
+                !string.IsNullOrEmpty(_targetRuntimeDir) &&
+                Directory.Exists(_backupDir) &&
+                !Directory.Exists(_targetRuntimeDir))
+            {
+                try
+                {
+                    Directory.Move(_backupDir, _targetRuntimeDir);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    Trace.WriteLine($"NativePacker: failed to restore previous runtime directory ({ex.GetType().Name})");
+                }
+            }
+
+            if (!string.IsNullOrEmpty(_tempStageDir))
+                TryDeleteDirectory(_tempStageDir);
+        }
+    }
+
+    internal static string HostfxrFileNameForRid(string? rid) => NormalizeRid(rid) switch
+    {
+        "win-x64" or "win-arm64" => "hostfxr.dll",
+        "linux-x64" => "libhostfxr.so",
+        "osx-arm64" => "libhostfxr.dylib",
+        var other => throw new InvalidOperationException($"Unsupported native packing RID '{other}'.")
+    };
+
     public static string Pack(string assemblyPath, ObfySettings settings, string runtimeConfigSourcePath) =>
         Pack(assemblyPath, settings, runtimeConfigSourcePath, methodEncryption: null);
 
@@ -254,10 +362,30 @@ public static class NativePacker
         string assemblyPath,
         ObfySettings settings,
         string runtimeConfigSourcePath,
-        MethodEncryptionMetadata? methodEncryption)
+        MethodEncryptionMetadata? methodEncryption) =>
+        Pack(
+            assemblyPath,
+            settings,
+            runtimeConfigSourcePath,
+            methodEncryption,
+            selfContainedOutputDirectory: null,
+            deferRuntimeStaging: false,
+            out _);
+
+    internal static string Pack(
+        string assemblyPath,
+        ObfySettings settings,
+        string runtimeConfigSourcePath,
+        MethodEncryptionMetadata? methodEncryption,
+        string? selfContainedOutputDirectory,
+        bool deferRuntimeStaging,
+        out SelfContainedRuntimeInfo? deferredRuntime)
     {
+        deferredRuntime = null;
         var rid = NormalizeRid(settings?.Packing?.Rid);
         var hostPath = settings?.Packing?.HostPath;
+        var selfContained = settings?.Packing?.SelfContained == true;
+        var runtimeRoot = settings?.Packing?.RuntimeRoot;
         var isJitHook = methodEncryption is { IsJitHook: true };
         try
         {
@@ -285,6 +413,10 @@ public static class NativePacker
             ValidatePayloadTarget(target);
             var tfmMajor = target.Major;
 
+            SelfContainedRuntimeInfo? resolvedRuntime = null;
+            if (selfContained)
+                resolvedRuntime = ResolveSelfContainedRuntimeRoot(runtimeRoot, runtimeConfigSourcePath, rid);
+
             var targetPath = OutputPathFor(assemblyPath, rid);
             var tempPath = targetPath + ".obfypack";
             var runtimeConfigPath = RuntimeConfigPathFor(targetPath);
@@ -303,11 +435,19 @@ public static class NativePacker
                 var stub = StripMachOCodeSignature(LoadStub(rid, hostPath));
                 StampStub(stub, subsystem);
 
-                var runtimeConfigBytes = Encoding.UTF8.GetBytes(BuildRuntimeConfig(tfmMajor, runtimeConfigSourcePath));
+                var runtimeConfigBytes = Encoding.UTF8.GetBytes(
+                    BuildRuntimeConfig(
+                        tfmMajor,
+                        runtimeConfigSourcePath,
+                        selfContained,
+                        resolvedRuntime?.BundledVersion,
+                        resolvedRuntime?.BundledFrameworkVersions,
+                        resolvedRuntime?.CollapseToNetCoreAppOnly == true));
                 var runtimeConfigSha256 = SHA256.HashData(runtimeConfigBytes);
                 var flags = OverlayHeader.FlagRequired |
                             (settings?.Protection?.AntiDebug == true ? OverlayHeader.FlagAntiDebug : 0u) |
-                            (isJitHook ? OverlayHeader.FlagJitHook : 0u);
+                            (isJitHook ? OverlayHeader.FlagJitHook : 0u) |
+                            (selfContained ? OverlayHeader.FlagSelfContained : 0u);
 
                 var overlayPlaintext = managed;
                 if (isJitHook)
@@ -341,7 +481,31 @@ public static class NativePacker
 
                 File.WriteAllBytes(runtimeConfigTemp, runtimeConfigBytes);
 
-                Publish(tempPath, assemblyPath, targetPath, runtimeConfigTemp, runtimeConfigPath);
+                SelfContainedRuntimeTransaction? runtimeTx = null;
+                try
+                {
+                    if (!deferRuntimeStaging && resolvedRuntime is { } rtPre)
+                    {
+                        var stageTargetDir = !string.IsNullOrWhiteSpace(selfContainedOutputDirectory)
+                            ? selfContainedOutputDirectory
+                            : Path.GetDirectoryName(Path.GetFullPath(targetPath)) ?? string.Empty;
+                        runtimeTx = StageSelfContainedRuntime(
+                            rtPre,
+                            stageTargetDir,
+                            Path.GetFileNameWithoutExtension(runtimeConfigSourcePath),
+                            [Path.GetFileNameWithoutExtension(targetPath)]);
+                    }
+
+                    Publish(tempPath, assemblyPath, targetPath, runtimeConfigTemp, runtimeConfigPath);
+                    runtimeTx?.Complete();
+
+                    if (deferRuntimeStaging && resolvedRuntime is { } rtDeferred)
+                        deferredRuntime = rtDeferred;
+                }
+                finally
+                {
+                    runtimeTx?.Dispose();
+                }
 
                 if (!OperatingSystem.IsWindows() && IsPosixRid(rid))
                     TryMakeExecutable(targetPath);
@@ -1121,32 +1285,1154 @@ public static class NativePacker
         return key;
     }
 
+    internal static SelfContainedRuntimeInfo ResolveSelfContainedRuntimeRoot(
+        string? explicitRuntimeRoot,
+        string inputAssemblyPath,
+        string rid)
+    {
+        var hostfxrName = HostfxrFileNameForRid(rid);
+        if (!string.IsNullOrWhiteSpace(explicitRuntimeRoot))
+        {
+            var fullExplicit = Path.TrimEndingDirectorySeparator(Path.GetFullPath(explicitRuntimeRoot.Trim()));
+            if (!Directory.Exists(fullExplicit))
+            {
+                throw new InvalidOperationException(
+                    $"The self-contained runtime root specified by packing.runtimeRoot was not found: {explicitRuntimeRoot}");
+            }
+
+            if (TryInspectSelfContainedRoot(fullExplicit, hostfxrName, inputAssemblyPath, rid, out var explicitInfo))
+                return explicitInfo;
+
+            throw new InvalidOperationException(
+                $"The directory specified by packing.runtimeRoot does not contain a valid self-contained runtime " +
+                $"(expected '{hostfxrName}' or 'host/fxr' + 'shared/Microsoft.NETCore.App'): {fullExplicit}");
+        }
+
+        var inputDir = Path.GetDirectoryName(Path.GetFullPath(inputAssemblyPath));
+        if (!string.IsNullOrEmpty(inputDir))
+        {
+            if (TryInspectSelfContainedRoot(inputDir, hostfxrName, inputAssemblyPath, rid, out var adjacentInfo))
+                return adjacentInfo;
+
+            var runtimeSubdir = Path.Combine(inputDir, "runtime");
+            if (TryInspectSelfContainedRoot(runtimeSubdir, hostfxrName, inputAssemblyPath, rid, out var subdirInfo))
+                return subdirInfo;
+        }
+
+        throw new InvalidOperationException(
+            $"Self-contained packing requires a bundled .NET runtime ('{hostfxrName}' or 'host/fxr' + 'shared/Microsoft.NETCore.App'), " +
+            $"but none was found adjacent to '{inputAssemblyPath}' or in its 'runtime' subdirectory. " +
+            "Publish the app with '--self-contained true' first or set packing.runtimeRoot.");
+    }
+
+    internal static bool HasLocalSelfContainedRuntime(string packedOutputPath, string? rid)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(packedOutputPath))
+                return false;
+
+            var outDir = Path.GetDirectoryName(Path.GetFullPath(packedOutputPath));
+            if (string.IsNullOrEmpty(outDir))
+                return false;
+
+            var normalizedRid = NormalizeRid(rid);
+            var hostfxrName = HostfxrFileNameForRid(normalizedRid);
+            return TryInspectSelfContainedRoot(Path.Combine(outDir, "runtime"), hostfxrName, packedOutputPath, normalizedRid, out _) ||
+                   TryInspectSelfContainedRoot(outDir, hostfxrName, packedOutputPath, normalizedRid, out _);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    internal static (string? Version, string? HostFxrPath) TryProbeSelfContainedRuntimeForCache(
+        string? inputAssemblyPath,
+        string? runtimeRoot,
+        string? rid)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(runtimeRoot) && string.IsNullOrWhiteSpace(inputAssemblyPath))
+                return (null, null);
+
+            var normalizedRid = NormalizeRid(rid);
+            var hostfxrName = HostfxrFileNameForRid(normalizedRid);
+            var probeInput = inputAssemblyPath ?? string.Empty;
+
+            if (!string.IsNullOrWhiteSpace(runtimeRoot))
+            {
+                var fullExplicit = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runtimeRoot.Trim()));
+                return TryInspectSelfContainedRoot(fullExplicit, hostfxrName, probeInput, normalizedRid, out var explicitInfo)
+                    ? (explicitInfo.BundledVersion, FindHostFxrPath(explicitInfo))
+                    : (null, null);
+            }
+
+            var inputDir = Path.GetDirectoryName(Path.GetFullPath(probeInput));
+            if (string.IsNullOrEmpty(inputDir))
+                return (null, null);
+
+            if (TryInspectSelfContainedRoot(inputDir, hostfxrName, probeInput, normalizedRid, out var adjacentInfo))
+                return (adjacentInfo.BundledVersion, FindHostFxrPath(adjacentInfo));
+
+            if (TryInspectSelfContainedRoot(Path.Combine(inputDir, "runtime"), hostfxrName, probeInput, normalizedRid, out var subdirInfo))
+                return (subdirInfo.BundledVersion, FindHostFxrPath(subdirInfo));
+
+            return (null, null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or PathTooLongException or InvalidOperationException)
+        {
+            return (null, null);
+        }
+    }
+
+    private static string? FindHostFxrPath(SelfContainedRuntimeInfo info)
+    {
+        if (info.IsFlat)
+        {
+            var flat = Path.Combine(info.SourceRoot, info.HostfxrFileName);
+            return File.Exists(flat) ? flat : null;
+        }
+
+        var fxrRoot = Path.Combine(info.SourceRoot, "host", "fxr");
+        var fxrVer = FindHighestVersionSubdir(fxrRoot, requiredFile: info.HostfxrFileName);
+        return fxrVer is not null ? Path.Combine(fxrRoot, fxrVer, info.HostfxrFileName) : null;
+    }
+
+    private static bool TryInspectSelfContainedRoot(
+        string directory,
+        string hostfxrName,
+        string inputAssemblyPath,
+        string rid,
+        out SelfContainedRuntimeInfo info)
+    {
+        info = default;
+        if (!Directory.Exists(directory))
+            return false;
+
+        var normalizedRid = NormalizeRid(rid);
+        var fullDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
+        if (File.Exists(Path.Combine(fullDir, hostfxrName)))
+        {
+            var inputStem = !string.IsNullOrWhiteSpace(inputAssemblyPath)
+                ? Path.GetFileNameWithoutExtension(inputAssemblyPath)
+                : null;
+            var packs = ReadFlatRuntimePacks(fullDir, inputStem, normalizedRid);
+            if (packs.Count > 0)
+            {
+                var fwVersions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pack in packs)
+                    fwVersions[pack.FrameworkName] = pack.Version;
+                var coreVer = fwVersions.TryGetValue("Microsoft.NETCore.App", out var cv) ? cv : packs[0].Version;
+                info = new SelfContainedRuntimeInfo(
+                    fullDir,
+                    coreVer,
+                    IsFlat: true,
+                    hostfxrName,
+                    normalizedRid,
+                    fwVersions,
+                    CollapseToNetCoreAppOnly: false);
+                return true;
+            }
+
+            var flatVer = DetectBundledNetCoreVersion(fullDir, isFlat: true, hostfxrName, inputAssemblyPath);
+            info = new SelfContainedRuntimeInfo(
+                fullDir,
+                flatVer,
+                IsFlat: true,
+                hostfxrName,
+                normalizedRid,
+                BundledFrameworkVersions: null,
+                CollapseToNetCoreAppOnly: true);
+            return true;
+        }
+
+        var fxrRoot = Path.Combine(fullDir, "host", "fxr");
+        var sharedRoot = Path.Combine(fullDir, "shared");
+        var coreSharedRoot = Path.Combine(sharedRoot, "Microsoft.NETCore.App");
+        if (Directory.Exists(fxrRoot) &&
+            Directory.Exists(coreSharedRoot) &&
+            FindHighestVersionSubdir(fxrRoot, requiredFile: hostfxrName) is not null &&
+            FindHighestVersionSubdir(coreSharedRoot, requiredFile: null) is not null)
+        {
+            var fwVersions = ReadStandardFrameworkVersions(sharedRoot);
+            var stdVer = fwVersions.TryGetValue("Microsoft.NETCore.App", out var sv)
+                ? sv
+                : DetectBundledNetCoreVersion(fullDir, isFlat: false, hostfxrName, inputAssemblyPath);
+            info = new SelfContainedRuntimeInfo(
+                fullDir,
+                stdVer,
+                IsFlat: false,
+                hostfxrName,
+                normalizedRid,
+                fwVersions.Count > 0 ? fwVersions : null,
+                CollapseToNetCoreAppOnly: false);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static Dictionary<string, string> ReadStandardFrameworkVersions(string sharedRoot)
+    {
+        var versions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            foreach (var dir in Directory.EnumerateDirectories(sharedRoot))
+            {
+                var name = Path.GetFileName(dir);
+                var ver = FindHighestVersionSubdir(dir, requiredFile: null);
+                if (!string.IsNullOrEmpty(name) && ver is not null)
+                    versions[name] = ver;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        return versions;
+    }
+
+    private static string? DetectBundledNetCoreVersion(
+        string rootDir,
+        bool isFlat,
+        string hostfxrName,
+        string inputAssemblyPath)
+    {
+        if (!isFlat)
+        {
+            var sharedVer = FindHighestVersionSubdir(Path.Combine(rootDir, "shared", "Microsoft.NETCore.App"), requiredFile: null);
+            return sharedVer ?? FindHighestVersionSubdir(Path.Combine(rootDir, "host", "fxr"), requiredFile: hostfxrName);
+        }
+
+        var inputStem = !string.IsNullOrWhiteSpace(inputAssemblyPath)
+            ? Path.GetFileNameWithoutExtension(inputAssemblyPath)
+            : null;
+        var rcCandidates = new List<string>();
+        if (!string.IsNullOrEmpty(inputStem))
+            rcCandidates.Add(Path.Combine(rootDir, inputStem + ".runtimeconfig.json"));
+        if (!string.IsNullOrWhiteSpace(inputAssemblyPath))
+        {
+            var sourceRc = Path.ChangeExtension(inputAssemblyPath, ".runtimeconfig.json");
+            if (!string.IsNullOrEmpty(sourceRc))
+                rcCandidates.Add(sourceRc);
+        }
+        try
+        {
+            rcCandidates.AddRange(Directory.GetFiles(rootDir, "*.runtimeconfig.json").OrderBy(static p => p, StringComparer.OrdinalIgnoreCase));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        foreach (var rcPath in rcCandidates)
+        {
+            if (TryReadIncludedNetCoreVersion(rcPath, out var ver))
+                return ver;
+        }
+
+        var depsCandidates = new List<string>();
+        if (!string.IsNullOrEmpty(inputStem))
+            depsCandidates.Add(Path.Combine(rootDir, inputStem + ".deps.json"));
+        try
+        {
+            depsCandidates.AddRange(Directory.GetFiles(rootDir, "*.deps.json").OrderBy(static p => p, StringComparer.OrdinalIgnoreCase));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        foreach (var depsPath in depsCandidates)
+        {
+            if (TryReadNetCoreVersionFromDeps(depsPath, out var ver))
+                return ver;
+        }
+
+        foreach (var binary in new[] { "System.Private.CoreLib.dll", hostfxrName })
+        {
+            var ver = TryReadFileProductVersion(Path.Combine(rootDir, binary));
+            if (ver is not null)
+                return ver;
+        }
+
+        return null;
+    }
+
+    private static string? FindHighestVersionSubdir(string parentDir, string? requiredFile)
+    {
+        if (!Directory.Exists(parentDir))
+            return null;
+
+        string? bestName = null;
+        ParsedSemVer bestVer = default;
+        foreach (var dir in Directory.EnumerateDirectories(parentDir))
+        {
+            var name = Path.GetFileName(dir);
+            if (!TryParseSemVer(name, out var ver))
+                continue;
+            if (requiredFile is not null && !File.Exists(Path.Combine(dir, requiredFile)))
+                continue;
+            if (bestName is null || CompareSemVer(ver, bestVer) > 0)
+            {
+                bestName = name;
+                bestVer = ver;
+            }
+        }
+
+        return bestName;
+    }
+
+    private static bool TryReadIncludedNetCoreVersion(string runtimeConfigPath, out string? version)
+    {
+        version = null;
+        if (!File.Exists(runtimeConfigPath))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(runtimeConfigPath));
+            if (!doc.RootElement.TryGetProperty("runtimeOptions", out var opts))
+                return false;
+            if (opts.TryGetProperty("includedFrameworks", out var included) && included.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in included.EnumerateArray())
+                {
+                    if (item.ValueKind == JsonValueKind.Object &&
+                        item.TryGetProperty("name", out var nameEl) &&
+                        string.Equals(nameEl.GetString(), "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase) &&
+                        item.TryGetProperty("version", out var verEl))
+                    {
+                        var v = verEl.GetString();
+                        if (!string.IsNullOrWhiteSpace(v))
+                        {
+                            version = v.Trim();
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+        }
+
+        return false;
+    }
+
+    private static bool TryReadNetCoreVersionFromDeps(string depsPath, out string? version)
+    {
+        version = null;
+        if (!File.Exists(depsPath))
+            return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(depsPath));
+            if (!doc.RootElement.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object)
+                return false;
+            foreach (var target in targets.EnumerateObject())
+            {
+                if (target.Value.ValueKind != JsonValueKind.Object)
+                    continue;
+                foreach (var lib in target.Value.EnumerateObject())
+                {
+                    const string prefix = "runtimepack.Microsoft.NETCore.App.Runtime.";
+                    if (!lib.Name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var slash = lib.Name.LastIndexOf('/');
+                    if (slash > 0 && slash + 1 < lib.Name.Length)
+                    {
+                        var v = lib.Name[(slash + 1)..].Trim();
+                        if (TryParseSemVer(v, out _))
+                        {
+                            version = v;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+        }
+
+        return false;
+    }
+
+    private static string? TryReadFileProductVersion(string path)
+    {
+        if (!File.Exists(path))
+            return null;
+        try
+        {
+            var product = FileVersionInfo.GetVersionInfo(path).ProductVersion;
+            if (string.IsNullOrWhiteSpace(product))
+                return null;
+            var plus = product.IndexOf('+');
+            var clean = (plus >= 0 ? product[..plus] : product).Trim();
+            return TryParseSemVer(clean, out _) ? clean : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
+        {
+            return null;
+        }
+    }
+
+    private readonly record struct ParsedSemVer(uint Major, uint Minor, uint Patch, bool IsStable, string Prerelease);
+
+    private static bool TryParseSemVer(string? text, out ParsedSemVer version)
+    {
+        version = default;
+        if (string.IsNullOrEmpty(text))
+            return false;
+
+        var dash = text.IndexOf('-');
+        var core = dash >= 0 ? text[..dash] : text;
+        var pre = dash >= 0 ? text[(dash + 1)..] : string.Empty;
+        if (dash >= 0 && pre.Length == 0)
+            return false;
+
+        var parts = core.Split('.');
+        if (parts.Length != 3 ||
+            !uint.TryParse(parts[0], out var major) ||
+            !uint.TryParse(parts[1], out var minor) ||
+            !uint.TryParse(parts[2], out var patch))
+        {
+            return false;
+        }
+
+        version = new ParsedSemVer(major, minor, patch, dash < 0, pre);
+        return true;
+    }
+
+    private static int CompareSemVer(ParsedSemVer a, ParsedSemVer b)
+    {
+        var cmp = a.Major.CompareTo(b.Major);
+        if (cmp != 0) return cmp;
+        cmp = a.Minor.CompareTo(b.Minor);
+        if (cmp != 0) return cmp;
+        cmp = a.Patch.CompareTo(b.Patch);
+        if (cmp != 0) return cmp;
+        cmp = a.IsStable.CompareTo(b.IsStable);
+        if (cmp != 0) return cmp;
+        return string.CompareOrdinal(a.Prerelease, b.Prerelease);
+    }
+
+    private sealed record FlatRuntimePackInfo(
+        string FrameworkName,
+        string Version,
+        string AssetRid,
+        string RuntimeTargetName,
+        string FrameworkKey,
+        Dictionary<string, string> RuntimeAssets,
+        Dictionary<string, string> NativeAssets);
+
+    /// <summary>
+    /// Stages a self-contained runtime into <c>&lt;targetDir&gt;/runtime/</c> using standard
+    /// <c>dotnet_root</c> layout (<c>host/fxr/&lt;ver&gt;/hostfxr</c> +
+    /// <c>shared/&lt;Framework&gt;/&lt;ver&gt;/</c>), which <c>hostfxr_initialize_for_runtime_config</c>
+    /// supports without dropping any managed payload to disk. Returns a two-phase
+    /// <see cref="SelfContainedRuntimeTransaction"/>: any pre-existing <c>runtime/</c> is moved aside
+    /// to <c>.obfy-rt-old-&lt;guid&gt;</c> and kept until <see cref="SelfContainedRuntimeTransaction.Complete"/>
+    /// is called; disposing an uncompleted transaction restores the previous <c>runtime/</c>.
+    /// No-ops when <paramref name="runtime"/> is already a standard <c>dotnet_root</c> at
+    /// <paramref name="targetDir"/> or <c>&lt;targetDir&gt;/runtime</c>.
+    /// </summary>
+    internal static SelfContainedRuntimeTransaction StageSelfContainedRuntime(
+        SelfContainedRuntimeInfo runtime,
+        string targetDir,
+        string? inputStem,
+        IReadOnlyCollection<string>? additionalExcludeStems = null)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var fullSource = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runtime.SourceRoot));
+        var fullTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(targetDir));
+        var fullTargetRuntime = Path.Combine(fullTarget, "runtime");
+
+        if (!runtime.IsFlat &&
+            (string.Equals(fullSource, fullTarget, comparison) ||
+             string.Equals(fullSource, fullTargetRuntime, comparison)))
+        {
+            return SelfContainedRuntimeTransaction.NoOp;
+        }
+
+        Directory.CreateDirectory(fullTarget);
+        var tempStageDir = Path.Combine(fullTarget, $".obfy-rt-{Guid.NewGuid():N}");
+        var backupDir = Path.Combine(fullTarget, $".obfy-rt-old-{Guid.NewGuid():N}");
+        var hadOld = Directory.Exists(fullTargetRuntime);
+
+        var excludedFiles = new HashSet<string>(comparer);
+        if (runtime.IsFlat)
+        {
+            excludedFiles.Add(runtime.HostfxrFileName);
+
+            void AddStem(string? stem)
+            {
+                if (string.IsNullOrWhiteSpace(stem))
+                    return;
+                var s = stem.Trim();
+                excludedFiles.Add(s + ".dll");
+                excludedFiles.Add(s + ".exe");
+                excludedFiles.Add(s);
+                excludedFiles.Add(s + ".pdb");
+                excludedFiles.Add(s + ".runtimeconfig.json");
+                excludedFiles.Add(s + ".deps.json");
+            }
+
+            AddStem(inputStem);
+            if (additionalExcludeStems is not null)
+            {
+                foreach (var stem in additionalExcludeStems)
+                    AddStem(stem);
+            }
+        }
+
+        var committedStage = false;
+        try
+        {
+            Directory.CreateDirectory(tempStageDir);
+            if (runtime.IsFlat)
+            {
+                var packs = ReadFlatRuntimePacks(fullSource, inputStem, runtime.Rid);
+                if (packs.Count > 0)
+                {
+                    StageFlatRuntimePacks(fullSource, tempStageDir, runtime, packs, excludedFiles, comparison);
+                }
+                else
+                {
+                    var version = !string.IsNullOrWhiteSpace(runtime.BundledVersion)
+                        ? runtime.BundledVersion
+                        : $"{MinPayloadMajor}.0.0";
+                    var major = TryParseSemVer(version, out var parsed) ? parsed.Major : MinPayloadMajor;
+
+                    var fxrDestDir = Path.Combine(tempStageDir, "host", "fxr", version);
+                    var sharedDestDir = Path.Combine(tempStageDir, "shared", "Microsoft.NETCore.App", version);
+                    Directory.CreateDirectory(fxrDestDir);
+                    Directory.CreateDirectory(sharedDestDir);
+
+                    File.Copy(
+                        Path.Combine(fullSource, runtime.HostfxrFileName),
+                        Path.Combine(fxrDestDir, runtime.HostfxrFileName),
+                        overwrite: true);
+
+                    CopyDirectoryFiltered(
+                        fullSource,
+                        sharedDestDir,
+                        fullTargetRuntime,
+                        tempStageDir,
+                        rootExcludedFiles: excludedFiles,
+                        excludeTempAndDebugExtensions: true,
+                        isRoot: true,
+                        comparison);
+
+                    WriteSharedFrameworkMetadata(
+                        "Microsoft.NETCore.App",
+                        major,
+                        coreVersion: null,
+                        runtimeTargetName: $".NETCoreApp,Version=v{major}.0/{runtime.Rid}",
+                        frameworkKey: $"Microsoft.NETCore.App.Runtime.{runtime.Rid}/{version}",
+                        sharedDestDir,
+                        runtimeAssets: null,
+                        nativeAssets: null);
+                }
+            }
+            else
+            {
+                foreach (var subdir in new[] { "host", "shared" })
+                {
+                    var srcSub = Path.Combine(fullSource, subdir);
+                    if (Directory.Exists(srcSub))
+                    {
+                        CopyDirectoryFiltered(
+                            srcSub,
+                            Path.Combine(tempStageDir, subdir),
+                            fullTarget,
+                            tempStageDir,
+                            rootExcludedFiles: null,
+                            excludeTempAndDebugExtensions: false,
+                            isRoot: false,
+                            comparison);
+                    }
+                }
+            }
+
+            if (hadOld)
+                Directory.Move(fullTargetRuntime, backupDir);
+
+            try
+            {
+                Directory.Move(tempStageDir, fullTargetRuntime);
+            }
+            catch
+            {
+                if (hadOld && Directory.Exists(backupDir) && !Directory.Exists(fullTargetRuntime))
+                    Directory.Move(backupDir, fullTargetRuntime);
+                throw;
+            }
+
+            committedStage = true;
+            return SelfContainedRuntimeTransaction.Begin(fullTargetRuntime, tempStageDir, backupDir, hadOld);
+        }
+        finally
+        {
+            if (!committedStage)
+                TryDeleteDirectory(tempStageDir);
+        }
+    }
+
+    private static void StageFlatRuntimePacks(
+        string fullSource,
+        string tempStageDir,
+        SelfContainedRuntimeInfo runtime,
+        List<FlatRuntimePackInfo> packs,
+        HashSet<string> excludedFiles,
+        StringComparison comparison)
+    {
+        var corePack = packs.FirstOrDefault(static p =>
+            string.Equals(p.FrameworkName, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase));
+        var coreVersion = corePack?.Version
+                          ?? runtime.BundledVersion
+                          ?? packs[0].Version;
+        var coreMajor = TryParseSemVer(coreVersion, out var parsedCore) ? parsedCore.Major : MinPayloadMajor;
+
+        var fxrDestDir = Path.Combine(tempStageDir, "host", "fxr", coreVersion);
+        Directory.CreateDirectory(fxrDestDir);
+        File.Copy(
+            Path.Combine(fullSource, runtime.HostfxrFileName),
+            Path.Combine(fxrDestDir, runtime.HostfxrFileName),
+            overwrite: true);
+
+        foreach (var pack in packs)
+        {
+            var sharedDestDir = Path.Combine(tempStageDir, "shared", pack.FrameworkName, pack.Version);
+            Directory.CreateDirectory(sharedDestDir);
+
+            var copiedRuntime = CopyRuntimePackAssets(
+                fullSource,
+                sharedDestDir,
+                pack.RuntimeAssets,
+                runtime.HostfxrFileName,
+                comparison);
+            var copiedNative = CopyRuntimePackAssets(
+                fullSource,
+                sharedDestDir,
+                pack.NativeAssets,
+                runtime.HostfxrFileName,
+                comparison);
+
+            var isCore = string.Equals(pack.FrameworkName, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase);
+            if (isCore)
+            {
+                foreach (var file in Directory.EnumerateFiles(fullSource))
+                {
+                    var fileName = Path.GetFileName(file);
+                    if (!IsExtraNetCoreRuntimeFile(fileName, runtime.HostfxrFileName, comparison) ||
+                        excludedFiles.Contains(fileName))
+                    {
+                        continue;
+                    }
+
+                    var destPath = Path.Combine(sharedDestDir, fileName);
+                    if (!File.Exists(destPath))
+                        File.Copy(file, destPath, overwrite: true);
+                }
+            }
+
+            var fwMajor = TryParseSemVer(pack.Version, out var parsedFw) ? parsedFw.Major : coreMajor;
+            WriteSharedFrameworkMetadata(
+                pack.FrameworkName,
+                fwMajor,
+                isCore ? null : coreVersion,
+                pack.RuntimeTargetName,
+                pack.FrameworkKey,
+                sharedDestDir,
+                copiedRuntime,
+                copiedNative);
+        }
+    }
+
+    private static JsonObject CopyRuntimePackAssets(
+        string fullSource,
+        string sharedDestDir,
+        Dictionary<string, string> assets,
+        string hostfxrFileName,
+        StringComparison comparison)
+    {
+        var copied = new JsonObject();
+        foreach (var (assetName, rawMeta) in assets)
+        {
+            var sourcePath = ResolveAssetPath(fullSource, assetName);
+            var destPath = ResolveAssetPath(sharedDestDir, assetName);
+            if (sourcePath is null || destPath is null)
+                continue;
+
+            var fileName = Path.GetFileName(sourcePath);
+            if (string.Equals(fileName, hostfxrFileName, comparison) || IsExcludedFallbackExtension(fileName))
+                continue;
+
+            if (!File.Exists(sourcePath))
+                continue;
+
+            var destParent = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(destParent))
+                Directory.CreateDirectory(destParent);
+            File.Copy(sourcePath, destPath, overwrite: true);
+            copied[assetName] = JsonNode.Parse(rawMeta);
+        }
+
+        return copied;
+    }
+
+    private static string? ResolveAssetPath(string rootDir, string assetRelativePath)
+    {
+        if (string.IsNullOrWhiteSpace(assetRelativePath) || Path.IsPathRooted(assetRelativePath))
+            return null;
+
+        var normalized = assetRelativePath.Replace('/', Path.DirectorySeparatorChar).Replace('\\', Path.DirectorySeparatorChar);
+        var segments = normalized.Split(Path.DirectorySeparatorChar);
+        foreach (var segment in segments)
+        {
+            if (segment.Length == 0 ||
+                segment == "." ||
+                segment == ".." ||
+                segment.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                return null;
+            }
+        }
+
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDir));
+        var fullPath = Path.GetFullPath(Path.Combine(fullRoot, normalized));
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        return fullPath.StartsWith(fullRoot + Path.DirectorySeparatorChar, comparison) ? fullPath : null;
+    }
+
+    private static List<FlatRuntimePackInfo> ReadFlatRuntimePacks(
+        string sourceRoot,
+        string? inputStem,
+        string rid)
+    {
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var seenPaths = new HashSet<string>(comparer);
+        var candidates = new List<string>();
+        if (!string.IsNullOrWhiteSpace(inputStem))
+        {
+            var primary = Path.Combine(sourceRoot, inputStem.Trim() + ".deps.json");
+            if (seenPaths.Add(primary))
+                candidates.Add(primary);
+        }
+
+        try
+        {
+            foreach (var path in Directory.GetFiles(sourceRoot, "*.deps.json").OrderBy(static p => p, StringComparer.OrdinalIgnoreCase))
+            {
+                if (seenPaths.Add(path))
+                    candidates.Add(path);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        var normalizedRid = NormalizeRid(rid);
+        foreach (var depsPath in candidates)
+        {
+            if (!File.Exists(depsPath))
+                continue;
+
+            var packs = ParseRuntimePacksFromDeps(depsPath, normalizedRid);
+            if (packs.Count > 0)
+                return packs;
+        }
+
+        return [];
+    }
+
+    private static List<FlatRuntimePackInfo> ParseRuntimePacksFromDeps(string depsPath, string rid)
+    {
+        var discovered = new List<FlatRuntimePackInfo>();
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(depsPath));
+            if (!doc.RootElement.TryGetProperty("targets", out var targets) || targets.ValueKind != JsonValueKind.Object)
+                return discovered;
+
+            string? runtimeTargetName = null;
+            if (doc.RootElement.TryGetProperty("runtimeTarget", out var rtEl) &&
+                rtEl.TryGetProperty("name", out var rtNameEl) &&
+                !string.IsNullOrWhiteSpace(rtNameEl.GetString()))
+            {
+                runtimeTargetName = rtNameEl.GetString()!;
+            }
+
+            IEnumerable<JsonProperty> targetEntries = runtimeTargetName is not null && targets.TryGetProperty(runtimeTargetName, out _)
+                ? targets.EnumerateObject().Where(t => string.Equals(t.Name, runtimeTargetName, StringComparison.Ordinal))
+                : targets.EnumerateObject();
+
+            foreach (var target in targetEntries)
+            {
+                if (target.Value.ValueKind != JsonValueKind.Object)
+                    continue;
+
+                var effectiveTargetName = runtimeTargetName ?? target.Name;
+                foreach (var lib in target.Value.EnumerateObject())
+                {
+                    if (!TryParseRuntimePackName(lib.Name, out var frameworkName, out var assetRid, out var version, out var frameworkKey))
+                        continue;
+
+                    var runtimeAssets = ReadAssetDictionary(lib.Value, "runtime");
+                    var nativeAssets = ReadAssetDictionary(lib.Value, "native");
+                    discovered.Add(new FlatRuntimePackInfo(
+                        frameworkName,
+                        version,
+                        assetRid,
+                        effectiveTargetName,
+                        frameworkKey,
+                        runtimeAssets,
+                        nativeAssets));
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+
+        if (discovered.Count <= 1)
+            return discovered;
+
+        // Deduplicate by framework name, preferring an exact RID match and then highest SemVer.
+        var byFramework = new Dictionary<string, FlatRuntimePackInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pack in discovered)
+        {
+            if (!byFramework.TryGetValue(pack.FrameworkName, out var existing))
+            {
+                byFramework[pack.FrameworkName] = pack;
+                continue;
+            }
+
+            var packRidMatch = string.Equals(pack.AssetRid, rid, StringComparison.OrdinalIgnoreCase);
+            var existingRidMatch = string.Equals(existing.AssetRid, rid, StringComparison.OrdinalIgnoreCase);
+            if (packRidMatch && !existingRidMatch)
+            {
+                byFramework[pack.FrameworkName] = pack;
+                continue;
+            }
+
+            if (packRidMatch == existingRidMatch &&
+                TryParseSemVer(pack.Version, out var packVer) &&
+                TryParseSemVer(existing.Version, out var existingVer) &&
+                CompareSemVer(packVer, existingVer) > 0)
+            {
+                byFramework[pack.FrameworkName] = pack;
+            }
+        }
+
+        return byFramework.Values
+            .OrderBy(static p => string.Equals(p.FrameworkName, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
+            .ThenBy(static p => p.FrameworkName, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static bool TryParseRuntimePackName(
+        string libraryName,
+        out string frameworkName,
+        out string assetRid,
+        out string version,
+        out string frameworkKey)
+    {
+        frameworkName = string.Empty;
+        assetRid = string.Empty;
+        version = string.Empty;
+        frameworkKey = string.Empty;
+
+        const string prefix = "runtimepack.";
+        const string marker = ".Runtime.";
+        if (!libraryName.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var slash = libraryName.LastIndexOf('/');
+        if (slash <= prefix.Length || slash + 1 >= libraryName.Length)
+            return false;
+
+        var ver = libraryName[(slash + 1)..].Trim();
+        if (!TryParseSemVer(ver, out _))
+            return false;
+
+        var withoutPrefix = libraryName[prefix.Length..];
+        var beforeSlash = libraryName[prefix.Length..slash];
+        var markerIdx = beforeSlash.LastIndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (markerIdx <= 0 || markerIdx + marker.Length >= beforeSlash.Length)
+            return false;
+
+        frameworkName = beforeSlash[..markerIdx].Trim();
+        assetRid = beforeSlash[(markerIdx + marker.Length)..].Trim();
+        if (string.IsNullOrEmpty(frameworkName) || string.IsNullOrEmpty(assetRid))
+            return false;
+
+        version = ver;
+        frameworkKey = withoutPrefix;
+        return true;
+    }
+
+    private static Dictionary<string, string> ReadAssetDictionary(JsonElement libValue, string propertyName)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (libValue.TryGetProperty(propertyName, out var obj) && obj.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var asset in obj.EnumerateObject())
+                result[asset.Name] = asset.Value.GetRawText();
+        }
+
+        return result;
+    }
+
+    private static void WriteSharedFrameworkMetadata(
+        string frameworkName,
+        uint major,
+        string? coreVersion,
+        string runtimeTargetName,
+        string frameworkKey,
+        string sharedDestDir,
+        JsonObject? runtimeAssets,
+        JsonObject? nativeAssets)
+    {
+        var frameworkRcPath = Path.Combine(sharedDestDir, $"{frameworkName}.runtimeconfig.json");
+        if (!File.Exists(frameworkRcPath))
+        {
+            var runtimeOptions = new JsonObject
+            {
+                ["tfm"] = $"net{major}.0"
+            };
+            if (!string.IsNullOrWhiteSpace(coreVersion))
+            {
+                runtimeOptions["framework"] = new JsonObject
+                {
+                    ["name"] = "Microsoft.NETCore.App",
+                    ["version"] = coreVersion
+                };
+            }
+
+            File.WriteAllText(
+                frameworkRcPath,
+                new JsonObject { ["runtimeOptions"] = runtimeOptions }
+                    .ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+        }
+
+        var frameworkDepsPath = Path.Combine(sharedDestDir, $"{frameworkName}.deps.json");
+        if (!File.Exists(frameworkDepsPath))
+        {
+            var rt = runtimeAssets ?? new JsonObject();
+            var nat = nativeAssets ?? new JsonObject();
+            if (runtimeAssets is null && nativeAssets is null)
+            {
+                foreach (var file in Directory.EnumerateFiles(sharedDestDir, "*.dll"))
+                    rt[Path.GetFileName(file)] = new JsonObject();
+            }
+
+            File.WriteAllText(
+                frameworkDepsPath,
+                FormatFrameworkDepsJson(runtimeTargetName, frameworkKey, rt, nat));
+        }
+    }
+
+    private static string FormatFrameworkDepsJson(
+        string runtimeTargetName,
+        string frameworkKey,
+        JsonObject runtimeAssets,
+        JsonObject nativeAssets)
+    {
+        var libEntry = new JsonObject();
+        if (runtimeAssets.Count > 0)
+            libEntry["runtime"] = runtimeAssets;
+        if (nativeAssets.Count > 0)
+            libEntry["native"] = nativeAssets;
+
+        var root = new JsonObject
+        {
+            ["runtimeTarget"] = new JsonObject
+            {
+                ["name"] = runtimeTargetName,
+                ["signature"] = ""
+            },
+            ["compilationOptions"] = new JsonObject(),
+            ["targets"] = new JsonObject
+            {
+                [runtimeTargetName] = new JsonObject
+                {
+                    [frameworkKey] = libEntry
+                }
+            },
+            ["libraries"] = new JsonObject
+            {
+                [frameworkKey] = new JsonObject
+                {
+                    ["type"] = "runtimepack",
+                    ["serviceable"] = false,
+                    ["sha512"] = ""
+                }
+            }
+        };
+
+        return root.ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    private static bool IsExtraNetCoreRuntimeFile(string fileName, string hostfxrName, StringComparison comparison)
+    {
+        if (string.Equals(fileName, hostfxrName, comparison) || IsExcludedFallbackExtension(fileName))
+            return false;
+
+        return fileName.StartsWith("hostpolicy.", comparison) ||
+               fileName.StartsWith("libhostpolicy.", comparison) ||
+               (fileName.StartsWith("icudt", comparison) && fileName.EndsWith(".dat", comparison)) ||
+               fileName.StartsWith("createdump", comparison);
+    }
+
+    private static bool IsExcludedFallbackExtension(string fileName) =>
+        fileName.EndsWith(".obfycache", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith(".obfytmp", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith(".obfybak", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith(".obfypack", StringComparison.OrdinalIgnoreCase) ||
+        fileName.EndsWith(".pdb", StringComparison.OrdinalIgnoreCase);
+
+    private static void CopyDirectoryFiltered(
+        string sourceDir,
+        string destDir,
+        string skipTargetDir,
+        string skipStageDir,
+        HashSet<string>? rootExcludedFiles,
+        bool excludeTempAndDebugExtensions,
+        bool isRoot,
+        StringComparison comparison)
+    {
+        Directory.CreateDirectory(destDir);
+        var fullSkipTarget = Path.TrimEndingDirectorySeparator(Path.GetFullPath(skipTargetDir));
+        var fullSkipStage = Path.TrimEndingDirectorySeparator(Path.GetFullPath(skipStageDir));
+
+        foreach (var file in Directory.EnumerateFiles(sourceDir))
+        {
+            var fileName = Path.GetFileName(file);
+            if (isRoot && rootExcludedFiles is not null && rootExcludedFiles.Contains(fileName))
+                continue;
+            if (excludeTempAndDebugExtensions && IsExcludedFallbackExtension(fileName))
+                continue;
+            File.Copy(file, Path.Combine(destDir, fileName), overwrite: true);
+        }
+
+        foreach (var dir in Directory.EnumerateDirectories(sourceDir))
+        {
+            var fullSub = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir));
+            var name = Path.GetFileName(fullSub);
+            if (string.Equals(fullSub, fullSkipTarget, comparison) ||
+                string.Equals(fullSub, fullSkipStage, comparison) ||
+                name.StartsWith(".obfy-pack-", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith(".obfy-rt-", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            CopyDirectoryFiltered(
+                fullSub,
+                Path.Combine(destDir, name),
+                skipTargetDir,
+                skipStageDir,
+                rootExcludedFiles: null,
+                excludeTempAndDebugExtensions,
+                isRoot: false,
+                comparison);
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Trace.WriteLine($"NativePacker: failed to delete temporary directory ({ex.GetType().Name})");
+        }
+    }
+
     /// <summary>
     /// Runtimeconfig for a packed payload. When the input has a sibling <c>.runtimeconfig.json</c>
     /// that names its frameworks, its <c>runtimeOptions</c> (frameworks such as
     /// <c>Microsoft.WindowsDesktop.App</c> / <c>Microsoft.AspNetCore.App</c>, <c>configProperties</c>,
     /// roll-forward policy) are kept, with any <c>Microsoft.*</c> framework raised to at least
-    /// <paramref name="major"/>. Otherwise a minimal <c>Microsoft.NETCore.App</c> config is generated.
+    /// <paramref name="major"/>. When <paramref name="selfContained"/> is true, converts
+    /// <c>includedFrameworks</c> to <c>framework</c>/<c>frameworks</c> (because
+    /// <c>hostfxr_initialize_for_runtime_config</c> rejects <c>includedFrameworks</c> with
+    /// <c>0x80008093</c>), pins staged framework versions from <paramref name="bundledFrameworkVersions"/>
+    /// (or <paramref name="bundledRuntimeVersion"/>) with <c>"rollForward": "Disable"</c>, and
+    /// collapses to <c>Microsoft.NETCore.App</c> only when <paramref name="collapseToNetCoreAppOnly"/> is true.
     /// </summary>
-    internal static string BuildRuntimeConfig(uint major, string runtimeConfigSourcePath)
+    internal static string BuildRuntimeConfig(
+        uint major,
+        string runtimeConfigSourcePath,
+        bool selfContained = false,
+        string? bundledRuntimeVersion = null,
+        IReadOnlyDictionary<string, string>? bundledFrameworkVersions = null,
+        bool collapseToNetCoreAppOnly = false)
     {
-        var original = TryReadRuntimeOptions(Path.ChangeExtension(runtimeConfigSourcePath, ".runtimeconfig.json"));
+        var original = TryReadRuntimeOptions(
+            Path.ChangeExtension(runtimeConfigSourcePath, ".runtimeconfig.json"),
+            selfContained);
         if (original is not null)
         {
             original["tfm"] = $"net{major}.0";
-            if (original["framework"] is JsonObject single)
-                RaiseFramework(single, major);
-            if (original["frameworks"] is JsonArray many)
+            if (selfContained)
             {
-                foreach (var node in many)
+                NormalizeSelfContainedFrameworks(
+                    original,
+                    major,
+                    bundledRuntimeVersion,
+                    bundledFrameworkVersions,
+                    collapseToNetCoreAppOnly);
+            }
+            else
+            {
+                if (original["framework"] is JsonObject single)
+                    RaiseFramework(single, major);
+                if (original["frameworks"] is JsonArray many)
                 {
-                    if (node is JsonObject framework)
-                        RaiseFramework(framework, major);
+                    foreach (var node in many)
+                    {
+                        if (node is JsonObject framework)
+                            RaiseFramework(framework, major);
+                    }
                 }
             }
 
             return new JsonObject { ["runtimeOptions"] = original }
                 .ToJsonString(new JsonSerializerOptions { WriteIndented = true });
+        }
+
+        if (selfContained)
+        {
+            var version = !string.IsNullOrWhiteSpace(bundledRuntimeVersion)
+                ? bundledRuntimeVersion
+                : (bundledFrameworkVersions is not null &&
+                   bundledFrameworkVersions.TryGetValue("Microsoft.NETCore.App", out var fwCore) &&
+                   !string.IsNullOrWhiteSpace(fwCore)
+                    ? fwCore
+                    : $"{major}.0.0");
+            var hasPinned = !string.IsNullOrWhiteSpace(bundledRuntimeVersion) ||
+                            (bundledFrameworkVersions is not null && bundledFrameworkVersions.ContainsKey("Microsoft.NETCore.App"));
+            var rollForward = hasPinned ? "Disable" : "LatestMinor";
+            return $$"""
+                {
+                  "runtimeOptions": {
+                    "tfm": "net{{major}}.0",
+                    "rollForward": "{{rollForward}}",
+                    "framework": {
+                      "name": "Microsoft.NETCore.App",
+                      "version": "{{version}}"
+                    }
+                  }
+                }
+                """;
         }
 
         return $$"""
@@ -1163,6 +2449,108 @@ public static class NativePacker
             """;
     }
 
+    private static void NormalizeSelfContainedFrameworks(
+        JsonObject options,
+        uint major,
+        string? bundledRuntimeVersion,
+        IReadOnlyDictionary<string, string>? bundledFrameworkVersions,
+        bool collapseToNetCoreAppOnly)
+    {
+        // hostfxr_initialize_for_runtime_config rejects "includedFrameworks" (0x80008093).
+        // Convert to "framework" / "frameworks" pinned to the bundled runtime version(s) so hostfxr
+        // binds strictly against the app-local dotnet_root (with DOTNET_ROOT* cleared and
+        // DOTNET_MULTILEVEL_LOOKUP=0 in the native host).
+        var items = new List<JsonObject>();
+        if (options["includedFrameworks"] is JsonArray existingIncluded)
+        {
+            foreach (var node in existingIncluded)
+            {
+                if (node is JsonObject fw)
+                    items.Add((JsonObject)fw.DeepClone());
+            }
+        }
+        else if (options["frameworks"] is JsonArray many)
+        {
+            foreach (var node in many)
+            {
+                if (node is JsonObject fw)
+                    items.Add((JsonObject)fw.DeepClone());
+            }
+        }
+        else if (options["framework"] is JsonObject single)
+        {
+            items.Add((JsonObject)single.DeepClone());
+        }
+
+        options.Remove("includedFrameworks");
+        options.Remove("framework");
+        options.Remove("frameworks");
+
+        if (collapseToNetCoreAppOnly)
+        {
+            items.RemoveAll(static fw =>
+                !string.Equals(fw["name"]?.GetValue<string>(), "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase));
+        }
+
+        var hasNetCoreApp = false;
+        var hasPinnedVersion = !string.IsNullOrWhiteSpace(bundledRuntimeVersion) ||
+                               bundledFrameworkVersions is { Count: > 0 };
+        foreach (var framework in items)
+        {
+            var name = framework["name"]?.GetValue<string>();
+            if (name is not null &&
+                bundledFrameworkVersions is not null &&
+                bundledFrameworkVersions.TryGetValue(name, out var fwVer) &&
+                !string.IsNullOrWhiteSpace(fwVer))
+            {
+                framework["version"] = fwVer;
+                if (string.Equals(name, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase))
+                    hasNetCoreApp = true;
+            }
+            else if (string.Equals(name, "Microsoft.NETCore.App", StringComparison.OrdinalIgnoreCase))
+            {
+                hasNetCoreApp = true;
+                if (!string.IsNullOrWhiteSpace(bundledRuntimeVersion))
+                    framework["version"] = bundledRuntimeVersion;
+                else
+                    RaiseFramework(framework, major);
+            }
+            else
+            {
+                RaiseFramework(framework, major);
+            }
+        }
+
+        if (!hasNetCoreApp)
+        {
+            var coreVer = !string.IsNullOrWhiteSpace(bundledRuntimeVersion)
+                ? bundledRuntimeVersion
+                : (bundledFrameworkVersions is not null &&
+                   bundledFrameworkVersions.TryGetValue("Microsoft.NETCore.App", out var mappedCore) &&
+                   !string.IsNullOrWhiteSpace(mappedCore)
+                    ? mappedCore
+                    : $"{major}.0.0");
+            items.Insert(0, new JsonObject
+            {
+                ["name"] = "Microsoft.NETCore.App",
+                ["version"] = coreVer
+            });
+        }
+
+        options["rollForward"] = hasPinnedVersion ? "Disable" : "LatestMinor";
+        if (items.Count == 1)
+        {
+            options["framework"] = items[0];
+        }
+        else
+        {
+            var frameworks = new JsonArray();
+            foreach (var item in items)
+                frameworks.Add(item);
+            options["frameworks"] = frameworks;
+        }
+    }
+
     private static void RaiseFramework(JsonObject framework, uint major)
     {
         var name = framework["name"]?.GetValue<string>();
@@ -1173,7 +2561,7 @@ public static class NativePacker
             framework["version"] = $"{major}.0.0";
     }
 
-    private static JsonObject? TryReadRuntimeOptions(string path)
+    private static JsonObject? TryReadRuntimeOptions(string path, bool selfContained = false)
     {
         if (!File.Exists(path))
             return null;
@@ -1182,9 +2570,20 @@ public static class NativePacker
             var root = JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
             if (root?["runtimeOptions"] is not JsonObject options)
                 return null;
-            // A self-contained config has neither; fall back to the generated shared-framework config.
-            if (options["framework"] is not JsonObject && options["frameworks"] is not JsonArray)
+
+            var hasSharedFramework = options["framework"] is JsonObject || options["frameworks"] is JsonArray;
+            var hasIncludedFrameworks = options["includedFrameworks"] is JsonArray;
+            if (selfContained)
+            {
+                if (!hasIncludedFrameworks && !hasSharedFramework)
+                    return null;
+            }
+            else if (!hasSharedFramework)
+            {
+                // A self-contained config has neither; fall back to the generated shared-framework config.
                 return null;
+            }
+
             return (JsonObject)options.DeepClone();
         }
         catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException or InvalidOperationException)

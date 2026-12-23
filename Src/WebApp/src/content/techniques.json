@@ -432,7 +432,7 @@
       "what": "Replaces the managed file with a small native launcher that loads your program into the .NET runtime. When several assemblies are protected together, each one with an entry point is packed.",
       "good": [
         "Needs an input with an entry point, so it suits applications, not libraries.",
-        "The result still needs the .NET runtime on the machine. It is not self-contained and not compiled ahead of time.",
+        "The result uses a machine-wide .NET runtime by default, or an app-local bundled runtime when Self-contained runtime is enabled. It is not compiled ahead of time.",
         "It is off at every level. Turning it on moves you to Custom."
       ],
       "securityNote": {
@@ -445,6 +445,14 @@
         {
           "key": "hostPath", "type": "text", "label": "Custom native host", "placeholder": "Optional path to pre-built Obfy.NativeHost binary",
           "help": "Optional path to a custom or pre-built native host binary. Overrides OBFY_NATIVE_HOST_PATH and embedded host resources."
+        },
+        {
+          "key": "selfContained", "type": "check", "label": "Self-contained runtime",
+          "help": "Loads a bundled .NET runtime strictly from the application folder or its runtime subfolder and fails closed if missing. Requires a native target."
+        },
+        {
+          "key": "runtimeRoot", "type": "text", "label": "Self-contained runtime root", "placeholder": "Optional path to self-contained publish or dotnet_root directory",
+          "help": "Optional directory containing a self-contained .NET runtime (flat publish output or host/fxr + shared layout) to stage beside the packed executable."
         }
       ]
     },

@@ -47,7 +47,7 @@ const options: Record<string, Record<string, unknown>> = {
   },
   assemblyMerge: { internalize: true },
   signing: { keyFile: "", passwordEnvironmentVariable: "" },
-  packing: { rid: "win-x64", hostPath: "" },
+  packing: { rid: "win-x64", hostPath: "", selfContained: false, runtimeRoot: "" },
 };
 
 export interface SnapshotOptions {

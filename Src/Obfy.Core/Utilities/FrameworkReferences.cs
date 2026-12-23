@@ -83,6 +83,7 @@ internal static class FrameworkReferences
         ["System.Resources.ResourceManager"] = new Home[] { new(4, "System.Resources.ResourceManager", NetCore3ResourceManager) },
         ["System.Runtime.InteropServices.RuntimeInformation"] = RuntimeInformationHomes,
         ["System.Runtime.InteropServices.Architecture"] = RuntimeInformationHomes,
+        ["System.Runtime.InteropServices.OSPlatform"] = RuntimeInformationHomes,
         ["System.DllNotFoundException"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
         ["System.Runtime.InteropServices.Marshal"] = new Home[] { new(int.MaxValue, "System.Runtime.InteropServices") },
         ["System.Threading.Interlocked"] = new Home[] { new(4, "System.Threading", NetCore3Threading), new(int.MaxValue, "System.Threading") },

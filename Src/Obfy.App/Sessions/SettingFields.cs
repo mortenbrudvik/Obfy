@@ -210,6 +210,7 @@ internal static class SettingFields
         Bool("methodEncryption", "jitHookMethodEncryption", false, s => s.Protection.JitHookMethodEncryption, (s, v) => s.Protection.JitHookMethodEncryption = v),
 
         Bool("virtualization", "enabled", false, s => s.Virtualization.Enabled, (s, v) => s.Virtualization.Enabled = v),
+        Bool("virtualization", "nativeOffload", false, s => s.Protection.NativeOffload, (s, v) => s.Protection.NativeOffload = v),
 
         Bool("metadataRemoval", "removeDebugInfo", false, s => s.Metadata.RemoveDebugInfo, (s, v) => s.Metadata.RemoveDebugInfo = v),
         Bool("metadataRemoval", "removeAttributes", false, s => s.Metadata.RemoveAttributes, (s, v) => s.Metadata.RemoveAttributes = v),

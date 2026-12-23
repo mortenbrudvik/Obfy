@@ -112,6 +112,7 @@ public class AntiDecompilerObfuscator : IObfuscator
         CancellationToken cancellationToken)
     {
         var vmSelected = VirtualizationObfuscator.SelectSet(context);
+        var nativeOffloadSelected = NativeOffloadObfuscator.SelectEligibleSet(context);
         var environmentRef = FrameworkReferences.Type(module, "System", "Environment");
         var getTickCount = new MemberRefUser(
             module,
@@ -137,7 +138,7 @@ public class AntiDecompilerObfuscator : IObfuscator
                 if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.AntiDecompiler, context.Warnings))
                     continue;
 
-                if (vmSelected.Contains(method))
+                if (vmSelected.Contains(method) || nativeOffloadSelected.Contains(method))
                     continue;
 
                 if (!IsLiveConfusionCandidate(method))

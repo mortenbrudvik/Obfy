@@ -266,6 +266,7 @@ public class ObfySettings
         Protection.LazyMethodEncryption = false;
         Protection.JitHookMethodEncryption = false;
         Protection.AntiMetadataAnalysis = false;
+        Protection.NativeOffload = false;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
@@ -751,6 +752,15 @@ public class ProtectionSettings
     /// </summary>
     public bool AntiMetadataAnalysis { get; set; } = false;
 
+    /// <summary>
+    /// Opt-in experimental pre-JIT native offloading for eligible pure static primitive leaf methods.
+    /// Compiles each eligible method ahead of time to position-independent Win64 and SysV AMD64 machine
+    /// code, stores both blobs encrypted in a <c>HasFieldRVA</c> buffer, maps the host-ABI blob into
+    /// strict <c>W^X</c> memory (<c>RW</c> then <c>RX</c>) at runtime, and replaces the IL body with
+    /// an unmanaged <c>calli</c> stub. Available on <see cref="RuntimeProfile.Default"/> (x64) only.
+    /// </summary>
+    public bool NativeOffload { get; set; } = false;
+
     public ProtectionSettings Clone() => new()
     {
         AntiDebug = AntiDebug,
@@ -763,7 +773,8 @@ public class ProtectionSettings
         MethodEncryption = MethodEncryption,
         LazyMethodEncryption = LazyMethodEncryption,
         JitHookMethodEncryption = JitHookMethodEncryption,
-        AntiMetadataAnalysis = AntiMetadataAnalysis
+        AntiMetadataAnalysis = AntiMetadataAnalysis,
+        NativeOffload = NativeOffload
     };
 }
 

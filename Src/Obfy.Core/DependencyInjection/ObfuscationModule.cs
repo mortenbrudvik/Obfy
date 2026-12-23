@@ -91,6 +91,10 @@ public class ObfuscationModule : Module
             .As<IObfuscator>()
             .InstancePerLifetimeScope();
 
+        builder.RegisterType<NativeOffloadObfuscator>()
+            .As<IObfuscator>()
+            .InstancePerLifetimeScope();
+
         builder.RegisterType<VirtualizationObfuscator>()
             .As<IObfuscator>()
             .InstancePerLifetimeScope();

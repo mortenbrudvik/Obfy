@@ -83,6 +83,8 @@ public class ControlFlowObfuscator : IObfuscator
                 {
                     cancellationToken.ThrowIfCancellationRequested();
 
+                    if (context.OffloadedNativeMethods.Contains(method))
+                        continue;
                     if (!CanObfuscateMethod(method))
                         continue;
                     if (!isHelper && !outlinedHelpers.Contains(method) &&
@@ -613,6 +615,8 @@ public class ControlFlowObfuscator : IObfuscator
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
+                if (context.OffloadedNativeMethods.Contains(method))
+                    continue;
                 if (!CanOutlineMethod(method))
                     continue;
                 if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.ControlFlow, context.Warnings))

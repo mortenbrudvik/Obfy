@@ -104,6 +104,7 @@ internal static class ProtectedInputGuard
         var longArrayCount = 0;
         var floatArrayCount = 0;
         var doubleArrayCount = 0;
+        var intPtrArrayCount = 0;
         var hasRvaBlob = false;
         var hasAntiTamperSizedBlob = false;
 
@@ -169,6 +170,9 @@ internal static class ProtectedInputGuard
                 case ElementType.R8:
                     doubleArrayCount++;
                     break;
+                case ElementType.I:
+                    intPtrArrayCount++;
+                    break;
                 case ElementType.SZArray when IsByteArraySig(elemSig):
                     byteArrayArrayCount++;
                     break;
@@ -189,10 +193,33 @@ internal static class ProtectedInputGuard
         var hasTwoIntToFloat = false;
         var hasTwoLongToDouble = false;
         var hasVmRun = false;
+        var hasVirtualAlloc = false;
+        var hasVirtualProtect = false;
+        var hasMmap = false;
+        var hasMprotect = false;
         var threeIntToStringCount = 0;
 
         foreach (var method in type.Methods)
         {
+            if (method.IsPinvokeImpl)
+            {
+                switch (method.ImplMap?.Name.String)
+                {
+                    case "VirtualAlloc":
+                        hasVirtualAlloc = true;
+                        break;
+                    case "VirtualProtect":
+                        hasVirtualProtect = true;
+                        break;
+                    case "mmap":
+                        hasMmap = true;
+                        break;
+                    case "mprotect":
+                        hasMprotect = true;
+                        break;
+                }
+            }
+
             if (!method.IsStatic || method.MethodSig is not { HasThis: false } sig)
                 continue;
 
@@ -327,7 +354,16 @@ internal static class ProtectedInputGuard
             int32Count >= 2 &&
             threeIntToStringCount >= 1;
 
-        return isStringDecryptor || isConstantDecryptor || isVirtualizationVm || isUnmanagedStringDecryptor;
+        var isNativeOffloadHelper =
+            byteArrayCount >= 1 &&
+            hasRvaBlob &&
+            intPtrArrayCount >= 1 &&
+            hasVirtualAlloc &&
+            hasVirtualProtect &&
+            hasMmap &&
+            hasMprotect;
+
+        return isStringDecryptor || isConstantDecryptor || isVirtualizationVm || isUnmanagedStringDecryptor || isNativeOffloadHelper;
     }
 
     private static bool IsByteArraySig(TypeSig? sig) => IsArrayOf(sig, ElementType.U1);

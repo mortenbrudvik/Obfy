@@ -285,7 +285,12 @@
         "A deterrent that raises the effort for a reader. It does not keep anything confidential."
       ],
       "guideTopic": "techniques",
-      "options": []
+      "options": [
+        {
+          "key": "nativeOffload", "type": "check", "label": "Pre-JIT native offloading (experimental)",
+          "help": "Compiles eligible pure static primitive leaf methods to position-independent Win64 and SysV AMD64 machine code loaded into strict W^X memory at runtime. Runs independently on the Default x64 runtime profile."
+        }
+      ]
     },
 
     "antiDebug": {

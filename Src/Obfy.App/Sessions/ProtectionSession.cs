@@ -36,6 +36,9 @@ public sealed class ProtectionSession
         new("antiDecompiler"),
         new("watermark"),
         new("antiTamper", GatedByProfile: true),
+        // virtualization hosts virtualization.nativeOffload in SettingFields (mapped to
+        // Protection.NativeOffload); virtualization itself stays available on all profiles
+        // while RuntimeProfileGating disables NativeOffload off Default.
         new("virtualization", GatedByProfile: false),
         new("methodEncryption", GatedByProfile: true),
         new("controlFlow"),
@@ -176,6 +179,9 @@ public sealed class ProtectionSession
             // antiDecompiler.antiMetadataAnalysis maps to Protection.AntiMetadataAnalysis, which runs
             // independently of Protection.AntiDecompiler.Enabled as a Default-profile PE post-processor,
             // so it is intentionally not coupled to antiDecompiler.enabled.
+
+            // virtualization.nativeOffload maps to Protection.NativeOffload, which runs independently
+            // of Virtualization.Enabled on Default x64 runtimes, so it is not coupled to virtualization.enabled.
 
             // Judge by the result, so a patch that nets out to nothing changes nothing.
             var differing = SettingFields.All.Where(f => !f.SameValue(_settings, working)).ToList();

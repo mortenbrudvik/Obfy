@@ -59,6 +59,8 @@ public class MethodEncryptionObfuscator : IObfuscator
                     cancellationToken.ThrowIfCancellationRequested();
                     if (!isHelper && !ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
                         continue;
+                    if (context.OffloadedNativeMethods.Contains(method))
+                        continue;
                     if (!IsEncryptCandidate(method))
                         continue;
 

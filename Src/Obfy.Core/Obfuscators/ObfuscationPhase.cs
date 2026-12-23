@@ -47,6 +47,9 @@ public enum ObfuscationPhase
     /// <summary>Inject anti-tamper verification (before renaming).</summary>
     AntiTamper = 22,
 
+    /// <summary>Compile eligible pure static primitive leaf methods to encrypted Win64/SysV AMD64 W^X stubs (before virtualization/IL encryption).</summary>
+    NativeOffload = 23,
+
     /// <summary>Replace selected static int methods (locals/branches included) with a bytecode interpreter stub (before PE IL encryption).</summary>
     Virtualization = 24,
 

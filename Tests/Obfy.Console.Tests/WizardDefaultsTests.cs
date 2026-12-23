@@ -240,6 +240,14 @@ public class WizardDefaultsTests
         jitHookContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
         jitHookContext.Settings.Protection.JitHookMethodEncryption.ShouldBeTrue();
 
+        var nativeOffloadContext = new WizardContext { IsQuickMode = false };
+        (await wizard.RunStepsAsync(nativeOffloadContext, [
+            new FakeProtectionLevelStep(ObfuscationLevel.Standard),
+            new FakeTechniqueEditStep(s => s.Protection.NativeOffload = true)
+        ])).ShouldBe(0);
+        nativeOffloadContext.Settings.Level.ShouldBe(ObfuscationLevel.Custom);
+        nativeOffloadContext.Settings.Protection.NativeOffload.ShouldBeTrue();
+
         var selfContainedContext = new WizardContext { IsQuickMode = false };
         (await wizard.RunStepsAsync(selfContainedContext, [
             new FakeProtectionLevelStep(ObfuscationLevel.Standard),

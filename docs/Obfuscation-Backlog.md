@@ -77,7 +77,7 @@ Comprehensive findings from a full security, correctness, and architecture revie
 | [OBF-038](#obf-038--polymorphic-approach-b-vm--expanded-isa-eh-switch-generics-byrefstructs) | Wave 3 | P1 | New Technique | VM | Done | Polymorphic Approach-B VM + expanded ISA (EH, `switch`, generics, `byref`/structs) |
 | [OBF-039](#obf-039--full-xaml--baml-resource-rewriting-wpf--winui--maui) | Wave 3 | P2 | New Technique | Metadata | Done | Full XAML / BAML resource rewriting (WPF / WinUI / MAUI) |
 | [OBF-040](#obf-040--on-demand-jit-hook-icorjitcompilercompilemethod-in-obfynativehost) | Wave 3 | P2 | New Technique | Native / JIT | Done | On-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` |
-| [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Open | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
+| [OBF-041](#obf-041--pre-jit-native-offloading--multi-rid-linux-x64-osx-arm64-win-arm64--self-contained-nativehost) | Wave 3 | P2 | New Technique | Native | Done | Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained host |
 | [OBF-042](#obf-042--unmanagedstring-sbyte-rva--opt-in-pecli-metadata-stream-hardening) | Wave 3 | P2 | New Technique | Metadata | Done | `UnmanagedString` (`sbyte*` RVA) & opt-in PE/CLI metadata stream hardening |
 | [OBF-043](#obf-043--steganographic--tamper-resistant-watermarking) | Wave 3 | P2 | New Technique | Metadata | Done | Steganographic / tamper-resistant watermarking |
 | [OBF-044](#obf-044--paramdef-name-stripping--reachability-based-dead-code-metadata-pruning) | Wave 3 | P2 | New Technique | IL / Metadata | Done | `ParamDef` name stripping & reachability-based dead-code metadata pruning |
@@ -1337,7 +1337,8 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 
 ### OBF-041 — Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `NativeHost`
 
-- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Native (`Obfy.NativeHost`, `NativePacker`) · **Status:** Open
+- **Wave:** Wave 3 · **Priority:** P2 · **Category:** New Technique · **Area:** Native (`Obfy.NativeHost`, `NativePacker`) · **Status:** Done
+- **Progress (Wave 12A / 12B / 12C):** Implemented multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`) in Wave 12A (`5f8c614`), self-contained `Obfy.NativeHost` via adjacent `dotnet_root` layout in Wave 12B (`3e6d9ed`), and opt-in experimental Pre-JIT IL-to-x86-64 `W^X` native offloading in Wave 12C (`IlToX64Compiler`, `X64Assembler`, `NativeOffloadObfuscator`: encrypted dual-ABI Win64/SysV AMD64 `HasFieldRVA` blobs mapped `RW -> RX`, unmanaged `calli` stubs with catchable `DivideByZeroException`/`OverflowException` fault propagation for `div`/`rem`/`div.un`/`rem.un`, `frameSize <= 4096` guard-page cap, pre-selected skip sets across P11/P18/P20/P22/P24, `RuntimeProfileGating`, and tightened `ProtectedInputGuard` structural detection).
 - **Threat Addressed:** As noted in [Roadmap.md](Roadmap.md) (`PF-09 remaining`), `NativePacker` currently ships only a win-x64 framework-dependent (`FDD`) CLR host stub (`Obfy.NativeHost.exe`) — `linux-x64`, `osx-arm64`, `win-arm64`, and self-contained outputs fall back to the unobfuscated managed launcher (`portable`) or fail; furthermore, sensitive algorithms remain IL/VM bytecode rather than native machine code.
 - **Architecture Fit:**
   1. **Multi-RID native host binaries:** Cross-compile `host.c` (extracting platform abstraction for PE/ELF/Mach-O overlay reading, `OpenSSL`/`CommonCrypto`/mbedTLS or platform crypto for AES-256-GCM, `dlopen` `libhostfxr.so`/`libhostfxr.dylib`, and native anti-debug) for `win-x64`, `win-arm64`, `linux-x64`, and `osx-arm64` (`PackingSettings.Rid`).
@@ -1486,7 +1487,7 @@ Replace or supplement dead junk types with **valid ECMA-335 decompiler-hostile I
 - [x] **OBF-038** Expanded ISA & Polymorphic Approach-B VM (seeded switch handler permutation + 32 decoy traps, `catch`/`finally`/`fault`/`using`/`rethrow` EH, `OpCodes.Switch`, encrypted VM pools, 8 superoperators, closed generics, and `byref`/`out`/custom struct semantics across `Default` and reflection-free AOT/Unity/Blazor profiles)
 - [x] **OBF-039** Implement full XAML / BAML resource rewriting (WPF / WinUI / MAUI opt-in)
 - [x] **OBF-040** Implement on-demand JIT hook (`ICorJitCompiler::compileMethod`) in `Obfy.NativeHost` (Windows x64)
-- [ ] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`
+- [x] **OBF-041** Add Pre-JIT native offloading + multi-RID (`linux-x64`, `osx-arm64`, `win-arm64`) & self-contained `Obfy.NativeHost`
 - [x] **OBF-042** Implemented opt-in `UnmanagedStrings` (`HasFieldRVA` + `[NoInlining]` `localloc` `sbyte*`/`char*` decoding) and opt-in `AntiMetadataAnalysis` (decoy CLI metadata heap + PE/BSJB hardening on `Default` profile)
 - [x] **OBF-043** Implement steganographic / tamper-resistant watermarking with keyed HMAC & redundant extraction
 - [x] **OBF-044** Implement `ParamDef` name stripping & opt-in reachability-based dead-code metadata pruning

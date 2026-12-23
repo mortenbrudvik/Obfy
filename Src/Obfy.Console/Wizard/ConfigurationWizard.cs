@@ -331,6 +331,7 @@ public class ConfigurationWizard
         || a.Protection.LazyMethodEncryption != b.Protection.LazyMethodEncryption
         || a.Protection.JitHookMethodEncryption != b.Protection.JitHookMethodEncryption
         || a.Protection.AntiMetadataAnalysis != b.Protection.AntiMetadataAnalysis
+        || a.Protection.NativeOffload != b.Protection.NativeOffload
         || a.Metadata.RemoveDebugInfo != b.Metadata.RemoveDebugInfo
         || a.Metadata.RemoveAttributes != b.Metadata.RemoveAttributes
         || a.Metadata.StripDocumentation != b.Metadata.StripDocumentation

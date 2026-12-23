@@ -1439,6 +1439,27 @@ public class ProtectionSessionTests
     }
 
     [Fact]
+    public void Wave12COption_NativeOffload_RoundTripsFlipsLevelAndStaysIndependentOfVirtualization()
+    {
+        var session = new ProtectionSession();
+        session.GetSnapshot().Techniques.Single(t => t.Id == "virtualization").Options["nativeOffload"].ShouldBe(false);
+
+        session.UpdateSetting("virtualization.nativeOffload", true);
+        session.Level.ShouldBe(ObfuscationLevel.Custom);
+        var vm = session.GetSnapshot().Techniques.Single(t => t.Id == "virtualization");
+        vm.DiffersFromLevel.ShouldBeTrue();
+        vm.Options["nativeOffload"].ShouldBe(true);
+        vm.Enabled.ShouldBe(false);
+        session.ToObfySettings().Protection.NativeOffload.ShouldBeTrue();
+        session.ToObfySettings().Virtualization.Enabled.ShouldBeFalse();
+
+        session.UpdateSetting("runtimeProfile", "NativeAot");
+        var nativeVm = session.GetSnapshot().Techniques.Single(t => t.Id == "virtualization");
+        nativeVm.Available.ShouldBeTrue();
+        nativeVm.UnavailableReason.ShouldBeNull();
+    }
+
+    [Fact]
     public void Snapshot_DiffersFromLevel_MarksTechniquesChangedFromThePreset()
     {
         var session = new ProtectionSession();

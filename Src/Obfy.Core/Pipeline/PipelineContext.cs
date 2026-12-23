@@ -137,6 +137,18 @@ public class PipelineContext
     internal bool MetadataPruned { get; set; }
 
     /// <summary>
+    /// Methods replaced with pre-JIT native <c>calli</c> stubs by <see cref="NativeOffloadObfuscator"/>.
+    /// Downstream IL passes (virtualization, method encryption, control flow, in-memory IL hashing) skip these stubs.
+    /// </summary>
+    internal HashSet<MethodDef> OffloadedNativeMethods { get; } = new();
+
+    /// <summary>
+    /// Cached set of methods eligible for pre-JIT native offloading, shared across earlier passes
+    /// (P11/P18/P20/P22/P24) so they leave eligible leaf kernels untouched for <see cref="NativeOffloadObfuscator"/>.
+    /// </summary>
+    internal HashSet<MethodDef>? NativeOffloadEligibleMethods { get; set; }
+
+    /// <summary>
     /// Cached VM candidate selection plan shared across <see cref="StringEncryptionObfuscator"/>,
     /// <see cref="ConstantEncryptionObfuscator"/>, and <see cref="VirtualizationObfuscator"/>.
     /// </summary>

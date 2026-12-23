@@ -120,6 +120,13 @@ public static class RuntimeProfileGating
                 warnings.Add(
                     $"Anti-metadata analysis disabled for {label}: PE and CLI metadata mutations are not supported on this runtime.");
             }
+
+            if (settings.Protection.NativeOffload)
+            {
+                settings.Protection.NativeOffload = false;
+                warnings.Add(
+                    $"Native offloading disabled for {label}: pre-JIT x64 W^X machine-code execution requires the Default runtime profile.");
+            }
         }
 
         if (!AllowsAntiTamper(settings.RuntimeProfile) && settings.Protection.AntiTamper.Enabled)

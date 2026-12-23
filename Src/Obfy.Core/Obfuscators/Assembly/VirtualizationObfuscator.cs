@@ -51,9 +51,12 @@ public class VirtualizationObfuscator : IObfuscator
             var plan = GetOrCreateSelectionPlan(context);
             var eligible = 0;
             var overflowNames = new List<string>();
+            var offloaded = context.OffloadedNativeMethods;
             foreach (var method in plan.Candidates)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (offloaded.Contains(method))
+                    continue;
                 if (plan.InitialSelectedSet.Contains(method))
                 {
                     eligible++;
@@ -101,7 +104,10 @@ public class VirtualizationObfuscator : IObfuscator
                 _logger.LogDebug("Virtualization dropped a selected method at selection encode: {Reason}", reason);
             }
 
-            if (plan.FinalSelected.Count == 0)
+            var selectedForFinal = offloaded.Count == 0
+                ? plan.FinalSelected
+                : plan.FinalSelected.Where(m => !offloaded.Contains(m)).ToList();
+            if (selectedForFinal.Count == 0)
             {
                 const string unused = "Virtualization was enabled but no eligible methods were encoded.";
                 context.Warnings.Add(unused);
@@ -110,7 +116,7 @@ public class VirtualizationObfuscator : IObfuscator
             }
 
             var droppedAtFinal = new List<MethodDef>();
-            var (encoded, tables) = EncodeFinal(plan.FinalSelected, (method, reason) =>
+            var (encoded, tables) = EncodeFinal(selectedForFinal, (method, reason) =>
             {
                 droppedAtFinal.Add(method);
                 context.SkippedItems.Add(SkippedItem.UnsupportedMethod(
@@ -216,6 +222,7 @@ public class VirtualizationObfuscator : IObfuscator
     internal static List<MethodDef> CollectCandidates(ModuleDef module, PipelineContext context)
     {
         var candidates = new List<MethodDef>();
+        var nativeOffloadSelected = NativeOffloadObfuscator.SelectEligibleSet(context);
         foreach (var type in module.GetTypes())
         {
             if (RuntimeInjection.IsInjectedHelper(context, type) || type.IsGlobalModuleType)
@@ -224,6 +231,8 @@ public class VirtualizationObfuscator : IObfuscator
                 continue;
             foreach (var method in type.Methods)
             {
+                if (context.OffloadedNativeMethods.Contains(method) || nativeOffloadSelected.Contains(method))
+                    continue;
                 if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.Virtualization, context.Warnings))
                     continue;
                 candidates.Add(method);

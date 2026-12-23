@@ -156,6 +156,11 @@
           "default": false,
           "description": "Apply PE and CLI metadata anti-analysis hardening (scrub DOS stub and COFF/linker build fingerprints, randomize PE section names, and inject a decoy non-standard CLI metadata stream). Default runtime profile only."
         },
+        "nativeOffload": {
+          "type": "boolean",
+          "default": false,
+          "description": "Experimental opt-in pre-JIT native offloading for eligible pure static primitive leaf methods using encrypted Win64/SysV AMD64 blobs mapped into strict W^X memory. Default x64 runtime profile only."
+        },
         "antiTamper": {
           "type": "object",
           "description": "Verify assembly integrity at runtime against a SHA-256 hash of the PE on disk. Gated off NativeAot / UnityIl2Cpp / BlazorWasm.",

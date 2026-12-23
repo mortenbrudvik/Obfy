@@ -79,6 +79,7 @@ public class AntiDebugObfuscator : IObfuscator
                 var entryPoint = module.EntryPoint;
                 var entryPointAllowed = false;
                 var eligibleMethods = new List<MethodDef>();
+                var skipNativeOffload = NativeOffloadObfuscator.SelectEligibleSet(context);
 
                 foreach (var type in module.GetTypes())
                 {
@@ -93,6 +94,8 @@ public class AntiDebugObfuscator : IObfuscator
                         if (!IsEligibleMethodBody(method))
                             continue;
                         if (method.IsStaticConstructor && type.IsGlobalModuleType)
+                            continue;
+                        if (skipNativeOffload.Contains(method))
                             continue;
                         if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
                             continue;

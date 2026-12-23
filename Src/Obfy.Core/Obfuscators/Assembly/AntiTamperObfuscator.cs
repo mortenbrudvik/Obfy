@@ -50,7 +50,10 @@ public class AntiTamperObfuscator : IObfuscator
                 RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile) &&
                 !context.Settings.Packing.Enabled;
             var wantsVirtualizationBridge = VirtualizationObfuscator.IsActive(context.Settings);
-            var bridgeSecret = (context.IntegrityBoundKeyFields.Count > 0 || wantsMethodEncryptionBridge || wantsVirtualizationBridge)
+            var wantsNativeOffloadBridge =
+                context.Settings.Protection.NativeOffload &&
+                RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile);
+            var bridgeSecret = (context.IntegrityBoundKeyFields.Count > 0 || wantsMethodEncryptionBridge || wantsVirtualizationBridge || wantsNativeOffloadBridge)
                 ? context.IntegrityBridgeSecret
                 : null;
             var hasBridge = bridgeSecret is { Length: 32 };
@@ -2074,11 +2077,14 @@ public class AntiTamperObfuscator : IObfuscator
         var methodEncryptionActive =
             context.Settings.Protection.MethodEncryption &&
             RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile);
+        var nativeOffloadSelected = NativeOffloadObfuscator.SelectEligibleSet(context);
 
         bool TryAddUserMethod(MethodDef method, bool allowType)
         {
             if (selected.Count >= maxMethods)
                 return false;
+            if (context.OffloadedNativeMethods.Contains(method) || nativeOffloadSelected.Contains(method))
+                return true;
             if (!IsInMemoryIlEligible(method, verifyInMemoryIlMethod, pendingAlwaysEligibleMethod))
                 return true;
             if (methodEncryptionActive && allowType &&

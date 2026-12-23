@@ -86,6 +86,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             var skipVirtualized = VirtualizationObfuscator.IsActive(context.Settings)
                 ? VirtualizationObfuscator.SelectSet(context)
                 : null;
+            var skipNativeOffload = NativeOffloadObfuscator.SelectEligibleSet(context);
             var skippedForVm = skipVirtualized is { Count: > 0 } ? new HashSet<MethodDef>() : null;
 
             foreach (var type in module.GetTypes())
@@ -101,6 +102,9 @@ public class ConstantEncryptionObfuscator : IObfuscator
                         continue;
 
                     if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.Constants, context.Warnings))
+                        continue;
+
+                    if (skipNativeOffload.Contains(method))
                         continue;
 
                     if (skipVirtualized is not null && skipVirtualized.Contains(method))

@@ -37,6 +37,9 @@
       "source": "packingRids",
       "values": {
         "win-x64": { "label": "Native (win-x64)", "help": "A native launcher for Windows x64 replaces the managed file. The .NET runtime must be installed on the target machine." },
+        "win-arm64": { "label": "Native (win-arm64)", "help": "A native launcher for Windows ARM64 replaces the managed file. The .NET runtime must be installed on the target machine." },
+        "linux-x64": { "label": "Native (linux-x64)", "help": "A native launcher for Linux x64 replaces the managed file (extensionless). Build the Linux host on Linux or supply a custom host path." },
+        "osx-arm64": { "label": "Native (osx-arm64)", "help": "A native launcher for macOS ARM64 replaces the managed file (extensionless). Build the macOS host on macOS or supply a custom host path." },
         "portable": { "label": "Portable", "help": "Uses a managed launcher instead of the native one." }
       }
     }
@@ -438,7 +441,11 @@
       },
       "guideTopic": "techniques",
       "options": [
-        { "key": "rid", "type": "select", "label": "Target", "choiceSet": "packingRid" }
+        { "key": "rid", "type": "select", "label": "Target", "choiceSet": "packingRid" },
+        {
+          "key": "hostPath", "type": "text", "label": "Custom native host", "placeholder": "Optional path to pre-built Obfy.NativeHost binary",
+          "help": "Optional path to a custom or pre-built native host binary. Overrides OBFY_NATIVE_HOST_PATH and embedded host resources."
+        }
       ]
     },
 

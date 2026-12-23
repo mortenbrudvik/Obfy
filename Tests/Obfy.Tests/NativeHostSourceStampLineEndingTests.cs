@@ -13,7 +13,12 @@ public class NativeHostSourceStampLineEndingTests
     private static readonly string[] Inputs =
     [
         "Src/Obfy.NativeHost/host.c",
+        "Src/Obfy.NativeHost/host_core.h",
+        "Src/Obfy.NativeHost/host_core.c",
+        "Src/Obfy.NativeHost/host_posix.c",
         "Src/Obfy.NativeHost/build.ps1",
+        "Src/Obfy.NativeHost/build.sh",
+        "Src/Obfy.NativeHost/Generate-BootstrapHeader.ps1",
         "Src/Obfy.PackedBootstrap/PackedBootstrap.cs",
         "Src/Obfy.PackedBootstrap/MethodImageDecryptor.cs",
         "Src/Obfy.PackedBootstrap/Obfy.PackedBootstrap.csproj"

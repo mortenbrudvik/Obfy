@@ -116,6 +116,8 @@ public static class ObfyConfigLoader
         FillNullObjectSections(settings);
         if (string.IsNullOrWhiteSpace(settings.Packing.Rid))
             settings.Packing.Rid = "win-x64";
+        if (string.IsNullOrWhiteSpace(settings.Packing.HostPath))
+            settings.Packing.HostPath = null;
     }
 
     /// <summary>
@@ -172,6 +174,7 @@ public static class ObfyConfigLoader
             || normalized.ConstantEncryption.EnableMbaExpressions != preset.ConstantEncryption.EnableMbaExpressions
             || normalized.Virtualization.Enabled != preset.Virtualization.Enabled
             || normalized.Packing.Enabled != preset.Packing.Enabled
+            || !string.Equals(normalized.Packing.HostPath, preset.Packing.HostPath, StringComparison.Ordinal)
             || normalized.Incremental.Enabled != preset.Incremental.Enabled;
     }
 

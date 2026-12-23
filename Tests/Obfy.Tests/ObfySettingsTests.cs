@@ -381,7 +381,7 @@ public class ObfySettingsTests
     [Fact]
     public void Validate_PackingEnabledUnknownRid_Throws()
     {
-        var settings = new ObfySettings { Packing = { Enabled = true, Rid = "linux-x64" } };
+        var settings = new ObfySettings { Packing = { Enabled = true, Rid = "freebsd-x64" } };
         Should.Throw<ValidationException>(() => settings.Validate())
             .Message.ShouldContain("rid");
     }
@@ -450,7 +450,7 @@ public class ObfySettingsTests
     [Fact]
     public void Validate_PackingDisabledUnknownRid_Throws()
     {
-        var settings = new ObfySettings { Packing = { Enabled = false, Rid = "linux-x64" } };
+        var settings = new ObfySettings { Packing = { Enabled = false, Rid = "freebsd-x64" } };
         Should.Throw<ValidationException>(() => settings.Validate())
             .Message.ShouldContain("rid");
     }

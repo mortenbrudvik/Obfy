@@ -53,12 +53,12 @@ jobs:
     - name: Setup MSVC
       uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
 
-    # Obfy.Core embeds dist/Obfy.NativeHost.exe at build time. Rebuild before
-    # dotnet build so the packed tool does not ship a stale checked-in stub.
-    - name: Rebuild native packer host
+    # Obfy.Core embeds dist/Obfy.NativeHost.exe and dist/Obfy.NativeHost.win-arm64.exe at build time.
+    # Rebuild both before dotnet build so the packed tool does not ship stale checked-in stubs.
+    - name: Rebuild native packer hosts
       shell: pwsh
       run: |
-        pwsh -File Src/Obfy.NativeHost/build.ps1
+        pwsh -File Src/Obfy.NativeHost/build.ps1 -Rid all
         if ($LASTEXITCODE -ne 0) { throw "Native host build failed ($LASTEXITCODE)" }
 
     # Node must be on PATH before the build: Obfy.UI.csproj runs npm (ci + run build) as part of building Obfy.sln.

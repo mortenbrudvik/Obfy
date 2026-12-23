@@ -9,21 +9,43 @@ namespace Obfy.Runtime;
 /// <summary>
 /// In-memory payload loader invoked from the native host via <c>UnmanagedCallersOnly</c>.
 /// Uses <see cref="AssemblyLoadContext.Default"/> (hostfxr component hosting; matches the
-/// anti-tamper <c>LoadFromStream</c> skip). Command-line args come from
-/// <see cref="Environment.GetCommandLineArgs"/>; the C <c>wmain</c> ignores argc/argv.
+/// anti-tamper <c>LoadFromStream</c> skip). Windows command-line args come from
+/// <see cref="Environment.GetCommandLineArgs"/>; POSIX hosts forward <c>argc</c>/<c>argv</c> via
+/// <see cref="ObfyPackedSetArgs"/> before invoking <see cref="ObfyPackedRun"/>.
 /// </summary>
 public static class PackedBootstrap
 {
     private const string HostDigestAppContextKey = "Obfy.PackedHostDigest";
     private const int HostDigestLength = 32;
     private static int _resolvingHooked;
+    private static string[]? s_posixArgs;
 
     [UnmanagedCallersOnly(EntryPoint = "ObfyPackedWarmup")]
     public static int ObfyPackedWarmup() => 0;
 
+    [UnmanagedCallersOnly(EntryPoint = "ObfyPackedSetArgs")]
+    public static void ObfyPackedSetArgs(int argc, IntPtr argv)
+    {
+        if (argc <= 1 || argv == IntPtr.Zero)
+        {
+            s_posixArgs = Array.Empty<string>();
+            return;
+        }
+
+        var args = new string[argc - 1];
+        for (var i = 1; i < argc; i++)
+        {
+            var ptr = Marshal.ReadIntPtr(argv, i * IntPtr.Size);
+            args[i - 1] = ptr == IntPtr.Zero ? string.Empty : (Marshal.PtrToStringUTF8(ptr) ?? string.Empty);
+        }
+
+        s_posixArgs = args;
+    }
+
     [UnmanagedCallersOnly(EntryPoint = "ObfyPackedRun")]
     public static int ObfyPackedRun(IntPtr payload, int length, IntPtr hostDigest, int hostDigestLen)
     {
+        var posixArgs = Interlocked.Exchange(ref s_posixArgs, null);
         try
         {
             if (payload == IntPtr.Zero || length <= 0)
@@ -96,8 +118,7 @@ public static class PackedBootstrap
             // Do NOT set the entry assembly here. Assembly.GetEntryAssembly() stays null for a packed payload on
             // purpose: the anti-tamper check uses that together with AppContext["Obfy.PackedHostDigest"] to verify
             // the native host forwarded its authenticated binding hash without hashing the native stub as a PE.
-            var all = Environment.GetCommandLineArgs();
-            var args = all.Length <= 1 ? Array.Empty<string>() : all[1..];
+            var args = posixArgs ?? GetCommandLineArgsFallback();
             return InvokeEntryPoint(entry, args);
         }
         // Keep catching Main exceptions here and returning 1 rather than letting them escape
@@ -114,6 +135,12 @@ public static class PackedBootstrap
             Console.Error.WriteLine("Packed host failed: " + ex);
             return 1;
         }
+    }
+
+    private static string[] GetCommandLineArgsFallback()
+    {
+        var all = Environment.GetCommandLineArgs();
+        return all.Length <= 1 ? Array.Empty<string>() : all[1..];
     }
 
     internal static bool RegisterDefaultResolvers(AssemblyLoadContext alc)
@@ -193,6 +220,94 @@ public static class PackedBootstrap
     private static IntPtr ResolveUnmanagedSibling(Assembly requestingAssembly, string unmanagedDllName) =>
         ResolveUnmanagedFromBaseDirectory(AppContext.BaseDirectory, unmanagedDllName);
 
+    internal static string CurrentNativeRid()
+    {
+        var arch = RuntimeInformation.OSArchitecture switch
+        {
+            Architecture.Arm64 => "arm64",
+            Architecture.X64 => "x64",
+            Architecture.X86 => "x86",
+            Architecture.Arm => "arm",
+            _ => RuntimeInformation.OSArchitecture.ToString().ToLowerInvariant()
+        };
+        if (OperatingSystem.IsWindows())
+            return "win-" + arch;
+        if (OperatingSystem.IsMacOS())
+            return "osx-" + arch;
+        if (OperatingSystem.IsLinux())
+            return "linux-" + arch;
+        return arch;
+    }
+
+    internal static IReadOnlyList<string> GetUnmanagedCandidateNames(string unmanagedDllName) =>
+        GetUnmanagedCandidateNamesForPlatform(
+            unmanagedDllName,
+            OperatingSystem.IsWindows(),
+            OperatingSystem.IsLinux(),
+            OperatingSystem.IsMacOS());
+
+    internal static IReadOnlyList<string> GetUnmanagedCandidateNamesForPlatform(
+        string unmanagedDllName,
+        bool isWindows,
+        bool isLinux,
+        bool isMacOs)
+    {
+        var candidates = new List<string> { unmanagedDllName };
+
+        void AddUnique(string candidate)
+        {
+            var comparison = isWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            if (!candidates.Any(existing => string.Equals(existing, candidate, comparison)))
+                candidates.Add(candidate);
+        }
+
+        if (isWindows)
+        {
+            if (!unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                AddUnique(unmanagedDllName + ".dll");
+            return candidates;
+        }
+
+        if (isLinux)
+        {
+            var hasSo = unmanagedDllName.EndsWith(".so", StringComparison.Ordinal)
+                || unmanagedDllName.Contains(".so.", StringComparison.Ordinal);
+            if (!hasSo)
+                AddUnique(unmanagedDllName + ".so");
+
+            var fileName = Path.GetFileName(unmanagedDllName);
+            if (!string.IsNullOrEmpty(fileName) && !fileName.StartsWith("lib", StringComparison.Ordinal))
+            {
+                var dir = Path.GetDirectoryName(unmanagedDllName);
+                var prefixed = string.IsNullOrEmpty(dir) ? "lib" + fileName : Path.Combine(dir, "lib" + fileName);
+                AddUnique(prefixed);
+                if (!hasSo)
+                    AddUnique(prefixed + ".so");
+            }
+
+            return candidates;
+        }
+
+        if (isMacOs)
+        {
+            var hasDylib = unmanagedDllName.EndsWith(".dylib", StringComparison.Ordinal);
+            if (!hasDylib)
+                AddUnique(unmanagedDllName + ".dylib");
+
+            var fileName = Path.GetFileName(unmanagedDllName);
+            if (!string.IsNullOrEmpty(fileName) && !fileName.StartsWith("lib", StringComparison.Ordinal))
+            {
+                var dir = Path.GetDirectoryName(unmanagedDllName);
+                var prefixed = string.IsNullOrEmpty(dir) ? "lib" + fileName : Path.Combine(dir, "lib" + fileName);
+                AddUnique(prefixed);
+                if (!hasDylib)
+                    AddUnique(prefixed + ".dylib");
+            }
+        }
+
+        return candidates;
+    }
+
     internal static IntPtr ResolveUnmanagedFromBaseDirectory(string baseDirectory, string unmanagedDllName)
     {
         if (string.IsNullOrWhiteSpace(baseDirectory)
@@ -207,21 +322,18 @@ public static class PackedBootstrap
             return handle;
 
         return TryLoadUnmanagedFromDirectory(
-            Path.Combine(baseDirectory, "runtimes", "win-x64", "native"),
+            Path.Combine(baseDirectory, "runtimes", CurrentNativeRid(), "native"),
             unmanagedDllName);
     }
 
     private static IntPtr TryLoadUnmanagedFromDirectory(string directory, string unmanagedDllName)
     {
         string fullDir;
-        string fullCandidate;
         try
         {
             fullDir = Path.GetFullPath(directory);
             if (!fullDir.EndsWith(Path.DirectorySeparatorChar))
                 fullDir += Path.DirectorySeparatorChar;
-
-            fullCandidate = Path.GetFullPath(Path.Combine(fullDir, unmanagedDllName));
         }
         catch (Exception ex) when (ex is ArgumentException
             or NotSupportedException
@@ -234,16 +346,27 @@ public static class PackedBootstrap
         var comparison = OperatingSystem.IsWindows()
             ? StringComparison.OrdinalIgnoreCase
             : StringComparison.Ordinal;
-        if (!fullCandidate.StartsWith(fullDir, comparison) || Path.EndsInDirectorySeparator(fullCandidate))
-            return IntPtr.Zero;
 
-        if (NativeLibrary.TryLoad(fullCandidate, out var handle))
-            return handle;
-
-        if (!unmanagedDllName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)
-            && NativeLibrary.TryLoad(fullCandidate + ".dll", out handle))
+        foreach (var candidateName in GetUnmanagedCandidateNames(unmanagedDllName))
         {
-            return handle;
+            string fullCandidate;
+            try
+            {
+                fullCandidate = Path.GetFullPath(Path.Combine(fullDir, candidateName));
+            }
+            catch (Exception ex) when (ex is ArgumentException
+                or NotSupportedException
+                or PathTooLongException
+                or System.Security.SecurityException)
+            {
+                continue;
+            }
+
+            if (!fullCandidate.StartsWith(fullDir, comparison) || Path.EndsInDirectorySeparator(fullCandidate))
+                continue;
+
+            if (NativeLibrary.TryLoad(fullCandidate, out var handle))
+                return handle;
         }
 
         return IntPtr.Zero;

@@ -235,6 +235,14 @@ public class RunPathGuardTests : IDisposable
         RunPathGuard.WithCompanions(output, native, cacheFile: false).ShouldBe([output, P("out", "app.runtimeconfig.json")]);
         RunPathGuard.WithCompanions(output, portable, cacheFile: false)
             .ShouldBe([output, P("out", "app.launcher.exe"), P("out", "app.launcher.runtimeconfig.json")]);
+
+        var linux = new ObfySettings { Packing = { Enabled = true, Rid = "linux-x64" } };
+        var dottedDll = P("out", "MyCompany.App.dll");
+        RunPathGuard.WithCompanions(dottedDll, linux, cacheFile: true)
+            .ShouldBe([dottedDll, P("out", "MyCompany.App"), P("out", "MyCompany.App.runtimeconfig.json"), dottedDll + ".obfycache"]);
+        var extensionless = P("out", "MyCompany.App");
+        RunPathGuard.WithCompanions(extensionless, linux, cacheFile: false)
+            .ShouldBe([extensionless, P("out", "MyCompany.App.runtimeconfig.json")]);
     }
 
     // ---- After the run: the paths the run really wrote ----------------------------------------------------------

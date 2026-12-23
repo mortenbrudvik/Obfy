@@ -1011,7 +1011,7 @@ public class EndToEndObfuscationTests
                 Level = ObfuscationLevel.Custom,
                 StringEncryption = { Enabled = false },
                 SymbolRenaming = { Enabled = false, PreservePublicApi = true },
-                Packing = { Enabled = true, Rid = "linux-x64" }
+                Packing = { Enabled = true, Rid = "freebsd-x64" }
             };
 
             var result = await CreateService().ObfuscateAsync(input, output, settings);

@@ -353,5 +353,6 @@ public class ConfigurationWizard
         || a.ConstantEncryption.EnableMbaExpressions != b.ConstantEncryption.EnableMbaExpressions
         || a.Virtualization.Enabled != b.Virtualization.Enabled
         || a.Packing.Enabled != b.Packing.Enabled
+        || !string.Equals(a.Packing.HostPath, b.Packing.HostPath, StringComparison.Ordinal)
         || a.Incremental.Enabled != b.Incremental.Enabled;
 }

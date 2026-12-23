@@ -114,10 +114,10 @@ public class AntiTamperObfuscator : IObfuscator
             // Emitted unconditionally: at obfuscation time we cannot know whether the consumer will
             // publish as single-file. The runtime still skips disk hashing when Assembly.Location is
             // empty (single-file) or for packed ALC/LoadFromStream loads (hashing the launcher would
-            // false-fail). Native win-x64 packed payloads verify the forwarded host digest instead.
+            // false-fail). Native packed payloads verify the forwarded host digest instead.
             var isNativePacked =
                 context.Settings.Packing.Enabled &&
-                context.Settings.Packing.IsNativeWin64 &&
+                context.Settings.Packing.IsNative &&
                 FrameworkReferences.SupportsProcessPath(module);
             if (metadata.InMemoryIlMethods.Count > 0)
             {
@@ -248,7 +248,7 @@ public class AntiTamperObfuscator : IObfuscator
         MethodDef? verifyPackedHostDigestMethod = null;
         if (FrameworkReferences.SupportsProcessPath(module) &&
             context.Settings.Packing.Enabled &&
-            context.Settings.Packing.IsNativeWin64)
+            context.Settings.Packing.IsNative)
         {
             var decodeHostDigestKey = stringEmitter.Emit("Obfy.PackedHostDigest");
             verifyPackedHostDigestMethod = CreateVerifyPackedHostDigestMethod(module, decodeHostDigestKey);

@@ -119,14 +119,15 @@ public class ReviewFixesWave3NativeHostTests
     [Fact]
     public void BuildScript_PinsExpectedPackHashes_VerifiesWithGetFileHash_AndUsesUtf8RcEncoding()
     {
-        var buildScriptPath = Path.Combine(RepoRoot(), "Src", "Obfy.NativeHost", "build.ps1");
-        var script = File.ReadAllText(buildScriptPath);
+        var nativeHostDir = Path.Combine(RepoRoot(), "Src", "Obfy.NativeHost");
+        var script = File.ReadAllText(Path.Combine(nativeHostDir, "build.ps1"));
+        var genScript = File.ReadAllText(Path.Combine(nativeHostDir, "Generate-BootstrapHeader.ps1"));
 
-        script.ShouldContain("$expectedPackHashes");
+        script.ShouldContain("$packSpecs");
         script.ShouldContain("Get-FileHash");
         script.ShouldContain("-Algorithm SHA256");
 
-        var expectedEntries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        var expectedWinX64Entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
             ["libnethost.lib"] = "812C7B0CA2B9B5783565A2632AE63F7ACFAA3ECD6ACF0307C2BB82A836EF47FE",
             ["nethost.h"] = "D5254A53C8C95CF1878D39D88A5274F94B31717543AA5FB6A8EF005BC1007DEE",
@@ -134,7 +135,15 @@ public class ReviewFixesWave3NativeHostTests
             ["coreclr_delegates.h"] = "344E5467128AFFF9074B4FE65285E810FD65C9C9823366C53EA0A1793060F2A8"
         };
 
-        foreach (var (fileName, hash) in expectedEntries)
+        var expectedWinArm64Entries = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["libnethost.lib"] = "87FA8B878DF212727A737F7B578E828A0045DE2376687531300BFE859BB1895A",
+            ["nethost.h"] = "D5254A53C8C95CF1878D39D88A5274F94B31717543AA5FB6A8EF005BC1007DEE",
+            ["hostfxr.h"] = "D510F774012576AB31B6964223F41491C5326998CA8AEBBD90F0422C239140C9",
+            ["coreclr_delegates.h"] = "344E5467128AFFF9074B4FE65285E810FD65C9C9823366C53EA0A1793060F2A8"
+        };
+
+        foreach (var (fileName, hash) in expectedWinX64Entries.Concat(expectedWinArm64Entries))
         {
             Regex.IsMatch(
                     script,
@@ -144,32 +153,38 @@ public class ReviewFixesWave3NativeHostTests
         }
 
         var hashCheckIdx = script.IndexOf("Get-FileHash", StringComparison.Ordinal);
-        var restoreIdx = script.IndexOf("Restore-NetHostPack $packVersion", StringComparison.Ordinal);
+        var restoreCallIdx = script.IndexOf("Restore-NetHostPack $TargetRid $packageName $packVersion", StringComparison.Ordinal);
         var rcIdx = script.IndexOf("rc.exe", StringComparison.Ordinal);
         var clIdx = script.IndexOf("cl.exe /nologo", StringComparison.Ordinal);
 
-        restoreIdx.ShouldBeGreaterThan(0);
-        hashCheckIdx.ShouldBeGreaterThan(restoreIdx, "hash check must run after both local and restored pack lookup");
+        restoreCallIdx.ShouldBeGreaterThan(0);
+        hashCheckIdx.ShouldBeGreaterThan(restoreCallIdx, "hash check must run after both local and restored pack lookup");
         rcIdx.ShouldBeGreaterThan(hashCheckIdx, "hash check must run before rc.exe");
         clIdx.ShouldBeGreaterThan(hashCheckIdx, "hash check must run before cl.exe");
 
         script.ShouldNotContain("-Encoding ascii");
         script.ShouldNotContain("-Encoding utf8");
+        genScript.ShouldNotContain("-Encoding ascii");
+        genScript.ShouldNotContain("-Encoding utf8");
         Regex.IsMatch(
-                script,
-                @"WriteAllText\(\s*\$rc\b[^\r\n]*UTF8Encoding[^\r\n]*\$false")
-            .ShouldBeTrue("build.ps1 must write host.generated.rc as BOM-free UTF-8");
+                genScript,
+                @"WriteAllText\(\s*\$RcOut\b[^\r\n]*\$utf8NoBom")
+            .ShouldBeTrue("Generate-BootstrapHeader.ps1 must write host.generated.rc as BOM-free UTF-8");
+        genScript.ShouldContain("[System.Text.UTF8Encoding]::new($false)");
         script.ShouldContain("rc.exe /nologo /c 65001");
 
-        var localPackNative = @"C:\Program Files\dotnet\packs\Microsoft.NETCore.App.Host.win-x64\8.0.6\runtimes\win-x64\native";
-        if (OperatingSystem.IsWindows() && Directory.Exists(localPackNative))
+        foreach (var (rid, entries) in new[] { ("win-x64", expectedWinX64Entries), ("win-arm64", expectedWinArm64Entries) })
         {
-            foreach (var (fileName, expectedHash) in expectedEntries)
+            var localPackNative = $@"C:\Program Files\dotnet\packs\Microsoft.NETCore.App.Host.{rid}\8.0.6\runtimes\{rid}\native";
+            if (OperatingSystem.IsWindows() && Directory.Exists(localPackNative))
             {
-                var filePath = Path.Combine(localPackNative, fileName);
-                File.Exists(filePath).ShouldBeTrue();
-                var actualHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(filePath)));
-                actualHash.ShouldBe(expectedHash);
+                foreach (var (fileName, expectedHash) in entries)
+                {
+                    var filePath = Path.Combine(localPackNative, fileName);
+                    File.Exists(filePath).ShouldBeTrue();
+                    var actualHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(filePath)));
+                    actualHash.ShouldBe(expectedHash);
+                }
             }
         }
     }

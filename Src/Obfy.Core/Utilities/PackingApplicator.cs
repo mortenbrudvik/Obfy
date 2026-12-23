@@ -41,7 +41,9 @@ public static class PackingApplicator
         var reportAssembly = reportedAssemblyPath ?? assemblyPath;
         var reportPacked = reportedAssemblyPath is null
             ? packed
-            : (settings.Packing.IsPortable ? ManagedLauncherPacker.LauncherPathFor(reportAssembly) : reportAssembly);
+            : (settings.Packing.IsPortable
+                ? ManagedLauncherPacker.LauncherPathFor(reportAssembly)
+                : NativePacker.OutputPathFor(reportAssembly, settings.Packing.Rid));
 
         emittedWarnings = AddPackedWarnings(reportAssembly, settings.Packing, reportPacked, warnings);
         return reportPacked;
@@ -53,7 +55,9 @@ public static class PackingApplicator
     /// </summary>
     internal static string DescribePacked(string assemblyPath, PackingSettings packing, ICollection<string> warnings)
     {
-        var packed = packing.IsPortable ? ManagedLauncherPacker.LauncherPathFor(assemblyPath) : assemblyPath;
+        var packed = packing.IsPortable
+            ? ManagedLauncherPacker.LauncherPathFor(assemblyPath)
+            : NativePacker.OutputPathFor(assemblyPath, packing.Rid);
         AddPackedWarnings(assemblyPath, packing, packed, warnings);
         return packed;
     }
@@ -67,14 +71,28 @@ public static class PackingApplicator
             return 1;
         }
 
+        var count = 1;
         warnings.Add("Packed native host: " + packed);
-        if (string.Equals(Path.GetExtension(assemblyPath), ".dll", StringComparison.OrdinalIgnoreCase))
+        if (packing.IsWindowsNative &&
+            string.Equals(Path.GetExtension(assemblyPath), ".dll", StringComparison.OrdinalIgnoreCase))
         {
             warnings.Add(DllExtensionWarning);
-            return 2;
+            count++;
         }
 
-        return 1;
+        if (packing.IsPosixNative && OperatingSystem.IsWindows())
+        {
+            var fileName = Path.GetFileName(packed);
+            var macHint = packing.IsNativeMacOsArm64
+                ? $" and 'codesign --force --sign - \"{fileName}\"'"
+                : "";
+            warnings.Add(
+                $"Cross-packed POSIX native host ({NativePacker.NormalizeRid(packing.Rid)}) from Windows: " +
+                $"run 'chmod +x \"{fileName}\"'{macHint} on the target OS.");
+            count++;
+        }
+
+        return count;
     }
 
     /// <summary>
@@ -93,7 +111,7 @@ public static class PackingApplicator
         }
         else
         {
-            yield return NativePacker.RuntimeConfigPathFor(assemblyPath);
+            yield return NativePacker.RuntimeConfigPathFor(NativePacker.OutputPathFor(assemblyPath, packing.Rid));
         }
     }
 }

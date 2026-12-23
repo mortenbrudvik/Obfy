@@ -12,18 +12,27 @@ using Obfy.Core.Models;
 namespace Obfy.Core.Utilities;
 
 /// <summary>
-/// Replaces a managed entry-point assembly with the embedded win-x64 native host plus an
-/// AES-256-GCM authenticated overlay of the obfuscated managed PE (148-byte v3 header + ciphertext;
-/// host-bound key shares, nonce, runtimeconfig SHA-256, flags, and GCM tag live in the header with
-/// the header prefix authenticated as AAD). Writes a sibling <c>.runtimeconfig.json</c>. Not a
-/// sibling launcher: the managed PE is gone on success. Runtimeconfig TFM prefers
-/// <c>TargetFrameworkAttribute</c> / the input sibling JSON, then the framework references of the
-/// payload. The payload must target .NET 8 or newer; anything else is refused before any file
-/// changes (use <c>packing.rid: portable</c>).
+/// Replaces a managed entry-point assembly with a native host (<c>win-x64</c>, <c>win-arm64</c>,
+/// <c>linux-x64</c>, or <c>osx-arm64</c>) plus an AES-256-GCM authenticated overlay of the obfuscated
+/// managed PE (148-byte v3 header + ciphertext; host-bound key shares, nonce, runtimeconfig SHA-256,
+/// flags, and GCM tag live in the header with the header prefix authenticated as AAD). Writes a
+/// sibling <c>.runtimeconfig.json</c>. Supports PE32+, ELF64, and Mach-O 64-bit host binaries.
+/// Runtimeconfig TFM prefers <c>TargetFrameworkAttribute</c> / the input sibling JSON, then the
+/// framework references of the payload. The payload must target .NET 8 or newer; anything else is
+/// refused before any file changes (use <c>packing.rid: portable</c>).
 /// </summary>
 public static class NativePacker
 {
     public const string EmbeddedName = "Obfy.NativeHost.exe";
+    public const string EmbeddedWinArm64Name = "Obfy.NativeHost.win-arm64.exe";
+    public const string EmbeddedLinuxX64Name = "Obfy.NativeHost.linux-x64";
+    public const string EmbeddedOsxArm64Name = "Obfy.NativeHost.osx-arm64";
+    public const string HostPathEnvironmentVariable = "OBFY_NATIVE_HOST_PATH";
+
+    private const uint MachOMagic64Le = 0xFEEDFACFu;
+    private const uint MachOLcSegment64 = 0x19u;
+    private const uint MachOLcCodeSignature = 0x1Du;
+    private const ulong MachOLinkEditAlign = 0x4000UL;
 
     /// <summary>
     /// Lowest .NET (Microsoft.NETCore.App) major the packed host can run: the bootstrap it loads
@@ -77,11 +86,45 @@ public static class NativePacker
     }
 
     public static string RuntimeConfigPathFor(string assemblyPath) =>
-        Path.ChangeExtension(assemblyPath, ".runtimeconfig.json");
+        StripAssemblyExtension(assemblyPath) + ".runtimeconfig.json";
+
+    private static string StripAssemblyExtension(string assemblyPath)
+    {
+        var ext = Path.GetExtension(assemblyPath);
+        if (string.Equals(ext, ".dll", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ext, ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return assemblyPath[..^ext.Length];
+        }
+
+        return assemblyPath;
+    }
+
+    internal static string NormalizeRid(string? rid) =>
+        string.IsNullOrWhiteSpace(rid) ? "win-x64" : rid.Trim().ToLowerInvariant();
+
+    internal static bool IsPosixRid(string? rid) =>
+        NormalizeRid(rid) is "linux-x64" or "osx-arm64";
+
+    internal static string EmbeddedNameForRid(string? rid) => NormalizeRid(rid) switch
+    {
+        "win-x64" => EmbeddedName,
+        "win-arm64" => EmbeddedWinArm64Name,
+        "linux-x64" => EmbeddedLinuxX64Name,
+        "osx-arm64" => EmbeddedOsxArm64Name,
+        var other => throw new InvalidOperationException($"Unsupported native packing RID '{other}'.")
+    };
 
     /// <summary>
-    /// True when <paramref name="path"/> looks like a stamped native host (MZ + valid overlay header).
-    /// Used by incremental cache hits so a leftover managed PE plus dummy JSON is not a hit.
+    /// Computes the output binary path for <paramref name="assemblyPath"/> under <paramref name="rid"/>.
+    /// Windows RIDs keep the input path; POSIX RIDs strip a trailing <c>.dll</c> or <c>.exe</c> extension.
+    /// </summary>
+    public static string OutputPathFor(string assemblyPath, string? rid) =>
+        IsPosixRid(rid) ? StripAssemblyExtension(assemblyPath) : assemblyPath;
+
+    /// <summary>
+    /// True when <paramref name="path"/> looks like a stamped native host (PE32+, ELF64, or Mach-O 64-bit
+    /// + valid overlay header). Used by incremental cache hits so a leftover managed PE plus dummy JSON is not a hit.
     /// </summary>
     public static bool LooksLikePackedHost(string path)
     {
@@ -93,10 +136,19 @@ public static class NativePacker
             if (fs.Length < 2 + OverlayHeader.Size + 1)
                 return false;
 
-            Span<byte> mz = stackalloc byte[2];
-            fs.ReadExactly(mz);
-            if (mz[0] != (byte)'M' || mz[1] != (byte)'Z')
-                return false;
+            Span<byte> head = stackalloc byte[4];
+            fs.ReadExactly(head[..2]);
+            var isPe = head[0] == (byte)'M' && head[1] == (byte)'Z';
+            if (!isPe)
+            {
+                if (fs.Length < 4 + OverlayHeader.Size + 1)
+                    return false;
+                fs.ReadExactly(head[2..]);
+                var isElf = head[0] == 0x7Fu && head[1] == (byte)'E' && head[2] == (byte)'L' && head[3] == (byte)'F';
+                var isMachO64 = BinaryPrimitives.ReadUInt32LittleEndian(head) == MachOMagic64Le;
+                if (!isElf && !isMachO64)
+                    return false;
+            }
 
             const int chunkSize = 64 * 1024;
             var buffer = new byte[chunkSize + OverlayHeader.Size];
@@ -204,11 +256,22 @@ public static class NativePacker
         string runtimeConfigSourcePath,
         MethodEncryptionMetadata? methodEncryption)
     {
+        var rid = NormalizeRid(settings?.Packing?.Rid);
+        var hostPath = settings?.Packing?.HostPath;
         var isJitHook = methodEncryption is { IsJitHook: true };
         try
         {
             if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
                 throw new InvalidOperationException("Packing requires an existing assembly file.");
+
+            // Validates RID up front before touching files.
+            _ = EmbeddedNameForRid(rid);
+
+            if (isJitHook && !string.Equals(rid, "win-x64", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException(
+                    $"JIT-hook method encryption is only supported for win-x64 native packing (requested '{rid}').");
+            }
 
             var managed = File.ReadAllBytes(assemblyPath);
             using (var module = ModuleDefMD.Load(managed))
@@ -222,8 +285,9 @@ public static class NativePacker
             ValidatePayloadTarget(target);
             var tfmMajor = target.Major;
 
-            var tempPath = assemblyPath + ".obfypack";
-            var runtimeConfigPath = RuntimeConfigPathFor(assemblyPath);
+            var targetPath = OutputPathFor(assemblyPath, rid);
+            var tempPath = targetPath + ".obfypack";
+            var runtimeConfigPath = RuntimeConfigPathFor(targetPath);
             var runtimeConfigTemp = runtimeConfigPath + ".obfytmp";
             byte[]? combinedPlaintext = null;
             try
@@ -236,7 +300,7 @@ public static class NativePacker
                     subsystem = (ushort)peHeader.Subsystem;
                 }
 
-                var stub = LoadEmbeddedStub();
+                var stub = StripMachOCodeSignature(LoadStub(rid, hostPath));
                 StampStub(stub, subsystem);
 
                 var runtimeConfigBytes = Encoding.UTF8.GetBytes(BuildRuntimeConfig(tfmMajor, runtimeConfigSourcePath));
@@ -264,6 +328,10 @@ public static class NativePacker
                     CryptographicOperations.ZeroMemory(bindingHash);
                 }
 
+                ExtendMachOLinkEdit(
+                    stub,
+                    checked((ulong)stub.Length + (ulong)header.Length + (ulong)ciphertext.Length));
+
                 using (var output = File.Create(tempPath))
                 {
                     output.Write(stub);
@@ -273,8 +341,15 @@ public static class NativePacker
 
                 File.WriteAllBytes(runtimeConfigTemp, runtimeConfigBytes);
 
-                Publish(tempPath, assemblyPath, runtimeConfigTemp, runtimeConfigPath);
-                return assemblyPath;
+                Publish(tempPath, assemblyPath, targetPath, runtimeConfigTemp, runtimeConfigPath);
+
+                if (!OperatingSystem.IsWindows() && IsPosixRid(rid))
+                    TryMakeExecutable(targetPath);
+
+                if (OperatingSystem.IsMacOS() && string.Equals(rid, "osx-arm64", StringComparison.Ordinal))
+                    RunMacOsAdHocCodesign(targetPath);
+
+                return targetPath;
             }
             catch (Exception ex)
             {
@@ -361,35 +436,85 @@ public static class NativePacker
     /// original PE is put back from its backup: the output is never an unrunnable native stub with no
     /// (or a stale) configuration.
     /// </summary>
-    private static void Publish(string packedTemp, string assemblyPath, string runtimeConfigTemp, string runtimeConfigPath)
+    private static void Publish(
+        string packedTemp,
+        string assemblyPath,
+        string targetPath,
+        string runtimeConfigTemp,
+        string runtimeConfigPath)
     {
-        var peBackup = assemblyPath + ".obfybak";
-        try
+        if (string.Equals(targetPath, assemblyPath, StringComparison.Ordinal))
         {
-            if (OperatingSystem.IsWindows())
+            var peBackup = assemblyPath + ".obfybak";
+            try
             {
-                File.Replace(packedTemp, assemblyPath, peBackup);
+                if (OperatingSystem.IsWindows())
+                {
+                    File.Replace(packedTemp, assemblyPath, peBackup);
+                }
+                else
+                {
+                    File.Copy(assemblyPath, peBackup, overwrite: true);
+                    File.Move(packedTemp, assemblyPath, overwrite: true);
+                }
+
+                File.Move(runtimeConfigTemp, runtimeConfigPath, overwrite: true);
             }
-            else
+            catch (Exception ex)
             {
-                File.Copy(assemblyPath, peBackup, overwrite: true);
-                File.Move(packedTemp, assemblyPath, overwrite: true);
+                var restored = TryRestore(peBackup, assemblyPath);
+                TryDelete(peBackup);
+                throw new InvalidOperationException(
+                    restored
+                        ? $"{ex.GetType().Name}: {ex.Message} The original assembly was restored."
+                        : $"{ex.GetType().Name}: {ex.Message} Restoring the original assembly failed; the output may be an unusable packed host.",
+                    ex);
             }
 
+            TryDelete(peBackup);
+            return;
+        }
+
+        var targetBackup = targetPath + ".obfybak";
+        var hadTarget = File.Exists(targetPath);
+        try
+        {
+            if (hadTarget)
+                File.Copy(targetPath, targetBackup, overwrite: true);
+            File.Move(packedTemp, targetPath, overwrite: true);
             File.Move(runtimeConfigTemp, runtimeConfigPath, overwrite: true);
+            TryDelete(assemblyPath);
         }
         catch (Exception ex)
         {
-            var restored = TryRestore(peBackup, assemblyPath);
-            TryDelete(peBackup);
+            if (hadTarget)
+            {
+                TryRestore(targetBackup, targetPath);
+            }
+            else
+            {
+                TryDelete(targetPath);
+            }
+
+            TryDelete(targetBackup);
             throw new InvalidOperationException(
-                restored
-                    ? $"{ex.GetType().Name}: {ex.Message} The original assembly was restored."
-                    : $"{ex.GetType().Name}: {ex.Message} Restoring the original assembly failed; the output may be an unusable packed host.",
+                $"{ex.GetType().Name}: {ex.Message} The original assembly was restored.",
                 ex);
         }
 
-        TryDelete(peBackup);
+        TryDelete(targetBackup);
+    }
+
+    private static void TryMakeExecutable(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        File.SetUnixFileMode(
+            path,
+            UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute |
+            UnixFileMode.GroupRead | UnixFileMode.GroupExecute |
+            UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
     }
 
     private static bool TryRestore(string backupPath, string destination)
@@ -408,18 +533,236 @@ public static class NativePacker
         }
     }
 
-    private static byte[] LoadEmbeddedStub()
+    internal static byte[] LoadStub(string rid, string? hostPath = null)
     {
-        using var stream = typeof(NativePacker).Assembly.GetManifestResourceStream(EmbeddedName);
+        var normalizedRid = NormalizeRid(rid);
+        var resourceName = EmbeddedNameForRid(normalizedRid);
+
+        var explicitPath = !string.IsNullOrWhiteSpace(hostPath) ? hostPath : null;
+        var envPath = explicitPath is null ? Environment.GetEnvironmentVariable(HostPathEnvironmentVariable) : null;
+        var overridePath = explicitPath ?? (!string.IsNullOrWhiteSpace(envPath) ? envPath : null);
+        if (overridePath is not null)
+        {
+            if (!File.Exists(overridePath))
+            {
+                var source = explicitPath is not null ? "packing.hostPath" : HostPathEnvironmentVariable;
+                throw new InvalidOperationException(
+                    $"The native host specified by {source} was not found: {overridePath}");
+            }
+
+            return File.ReadAllBytes(overridePath);
+        }
+
+        using var stream = typeof(NativePacker).Assembly.GetManifestResourceStream(resourceName);
         if (stream is null)
-            throw new InvalidOperationException("The native host is missing.");
+        {
+            var buildHint = IsPosixRid(normalizedRid)
+                ? $"Src/Obfy.NativeHost/build.sh --rid {normalizedRid}"
+                : $"Src/Obfy.NativeHost/build.ps1 -Rid {normalizedRid}";
+            throw new InvalidOperationException(
+                $"The native host for '{normalizedRid}' is not embedded in this build. " +
+                $"Build it with '{buildHint}' or supply packing.hostPath / {HostPathEnvironmentVariable}.");
+        }
 
         using var copy = new MemoryStream();
         stream.CopyTo(copy);
         return copy.ToArray();
     }
 
-    private static void StampStub(byte[] stub, ushort subsystem)
+    private static void RunMacOsAdHocCodesign(string targetPath)
+    {
+        var psi = new ProcessStartInfo("codesign")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        psi.ArgumentList.Add("--force");
+        psi.ArgumentList.Add("--sign");
+        psi.ArgumentList.Add("-");
+        psi.ArgumentList.Add(targetPath);
+
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("codesign failed: could not start process.");
+        var stdoutTask = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        _ = stdoutTask.GetAwaiter().GetResult();
+
+        if (process.ExitCode != 0)
+        {
+            throw new InvalidOperationException(
+                $"codesign failed (exit {process.ExitCode}): {stderr.Trim()}");
+        }
+    }
+
+    internal static byte[] StripMachOCodeSignature(byte[] stub)
+    {
+        if (stub.Length < 4 || BinaryPrimitives.ReadUInt32LittleEndian(stub) != MachOMagic64Le)
+            return stub;
+
+        if (stub.Length < 32)
+            throw new InvalidOperationException("The native host is not a valid little-endian Mach-O 64-bit binary.");
+
+        var ncmds = BinaryPrimitives.ReadUInt32LittleEndian(stub.AsSpan(16));
+        var sizeofcmds = BinaryPrimitives.ReadUInt32LittleEndian(stub.AsSpan(20));
+        if (ncmds == 0 || ncmds > 4096 || sizeofcmds > (ulong)(stub.Length - 32))
+            throw new InvalidOperationException("The native host Mach-O load commands are out of bounds.");
+
+        var cmdsStart = 32;
+        var origSizeOfCmds = (int)sizeofcmds;
+        var cmdsEnd = cmdsStart + origSizeOfCmds;
+        var consumed = 0u;
+        var writePos = cmdsStart;
+        var newNcmds = 0u;
+        var removedCount = 0;
+        var hasTailSig = false;
+        uint tailSigDataOff = 0u;
+        uint tailSigDataSize = 0u;
+
+        for (uint i = 0; i < ncmds; i++)
+        {
+            if (sizeofcmds - consumed < 8u)
+                throw new InvalidOperationException("The native host Mach-O load command is truncated.");
+
+            var cmdOff = cmdsStart + (int)consumed;
+            var cmd = BinaryPrimitives.ReadUInt32LittleEndian(stub.AsSpan(cmdOff));
+            var cmdSize = BinaryPrimitives.ReadUInt32LittleEndian(stub.AsSpan(cmdOff + 4));
+            if (cmdSize < 8u || cmdSize > sizeofcmds - consumed)
+                throw new InvalidOperationException("The native host Mach-O load command size is invalid.");
+
+            if (cmd == MachOLcCodeSignature)
+            {
+                if (cmdSize < 16u)
+                    throw new InvalidOperationException("The native host Mach-O LC_CODE_SIGNATURE command is truncated.");
+
+                var dataOff = BinaryPrimitives.ReadUInt32LittleEndian(stub.AsSpan(cmdOff + 8));
+                var dataSize = BinaryPrimitives.ReadUInt32LittleEndian(stub.AsSpan(cmdOff + 12));
+                if (!hasTailSig || dataOff >= tailSigDataOff)
+                {
+                    hasTailSig = true;
+                    tailSigDataOff = dataOff;
+                    tailSigDataSize = dataSize;
+                }
+                removedCount++;
+            }
+            else
+            {
+                if (writePos != cmdOff)
+                    Buffer.BlockCopy(stub, cmdOff, stub, writePos, (int)cmdSize);
+                writePos += (int)cmdSize;
+                newNcmds++;
+            }
+
+            consumed += cmdSize;
+        }
+
+        if (removedCount == 0)
+            return stub;
+
+        if (writePos < cmdsEnd)
+            stub.AsSpan(writePos, cmdsEnd - writePos).Clear();
+
+        var newSizeOfCmds = (uint)(writePos - cmdsStart);
+        BinaryPrimitives.WriteUInt32LittleEndian(stub.AsSpan(16), newNcmds);
+        BinaryPrimitives.WriteUInt32LittleEndian(stub.AsSpan(20), newSizeOfCmds);
+
+        var hasLinkEdit = TryFindMachOLinkEdit(stub, out var linkEditCmdOff, out var linkEditFileOff, out _);
+        var newLength = stub.Length;
+        if (hasTailSig &&
+            tailSigDataOff >= (ulong)cmdsEnd &&
+            (!hasLinkEdit || tailSigDataOff >= linkEditFileOff) &&
+            (ulong)tailSigDataOff + tailSigDataSize == (ulong)stub.Length)
+        {
+            newLength = (int)tailSigDataOff;
+        }
+
+        if (newLength != stub.Length)
+        {
+            var trimmed = new byte[newLength];
+            Buffer.BlockCopy(stub, 0, trimmed, 0, newLength);
+            stub = trimmed;
+
+            if (hasLinkEdit)
+            {
+                if (linkEditFileOff > (ulong)stub.Length)
+                    throw new InvalidOperationException("The native host Mach-O __LINKEDIT segment is out of bounds.");
+                BinaryPrimitives.WriteUInt64LittleEndian(stub.AsSpan(linkEditCmdOff + 48), (ulong)stub.Length - linkEditFileOff);
+            }
+        }
+
+        return stub;
+    }
+
+    internal static void ExtendMachOLinkEdit(byte[] stub, ulong finalFileLength)
+    {
+        if (stub.Length < 4 || BinaryPrimitives.ReadUInt32LittleEndian(stub) != MachOMagic64Le)
+            return;
+
+        if (!TryFindMachOLinkEdit(stub, out var linkEditCmdOff, out var linkEditFileOff, out _))
+            return;
+
+        if (finalFileLength < linkEditFileOff)
+            throw new InvalidOperationException("The native host Mach-O __LINKEDIT offset exceeds final file length.");
+
+        var newFileSize = finalFileLength - linkEditFileOff;
+        var newVmSize = checked(newFileSize + (MachOLinkEditAlign - 1UL)) & ~(MachOLinkEditAlign - 1UL);
+        BinaryPrimitives.WriteUInt64LittleEndian(stub.AsSpan(linkEditCmdOff + 32), newVmSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(stub.AsSpan(linkEditCmdOff + 48), newFileSize);
+    }
+
+    private static bool TryFindMachOLinkEdit(
+        ReadOnlySpan<byte> macho,
+        out int cmdOff,
+        out ulong fileOff,
+        out ulong fileSize)
+    {
+        cmdOff = -1;
+        fileOff = 0UL;
+        fileSize = 0UL;
+
+        if (macho.Length < 32 || BinaryPrimitives.ReadUInt32LittleEndian(macho) != MachOMagic64Le)
+            return false;
+
+        var ncmds = BinaryPrimitives.ReadUInt32LittleEndian(macho[16..]);
+        var sizeofcmds = BinaryPrimitives.ReadUInt32LittleEndian(macho[20..]);
+        if (ncmds == 0 || ncmds > 4096 || sizeofcmds > (ulong)(macho.Length - 32))
+            throw new InvalidOperationException("The native host Mach-O load commands are out of bounds.");
+
+        var consumed = 0u;
+        for (uint i = 0; i < ncmds; i++)
+        {
+            if (sizeofcmds - consumed < 8u)
+                throw new InvalidOperationException("The native host Mach-O load command is truncated.");
+
+            var off = 32 + (int)consumed;
+            var cmd = BinaryPrimitives.ReadUInt32LittleEndian(macho[off..]);
+            var cmdSize = BinaryPrimitives.ReadUInt32LittleEndian(macho[(off + 4)..]);
+            if (cmdSize < 8u || cmdSize > sizeofcmds - consumed)
+                throw new InvalidOperationException("The native host Mach-O load command size is invalid.");
+
+            if (cmd == MachOLcSegment64)
+            {
+                if (cmdSize < 72u)
+                    throw new InvalidOperationException("The native host Mach-O LC_SEGMENT_64 command is truncated.");
+
+                if (MachONameEquals(macho.Slice(off + 8, 16), "__LINKEDIT"u8))
+                {
+                    cmdOff = off;
+                    fileOff = BinaryPrimitives.ReadUInt64LittleEndian(macho[(off + 40)..]);
+                    fileSize = BinaryPrimitives.ReadUInt64LittleEndian(macho[(off + 48)..]);
+                    return true;
+                }
+            }
+
+            consumed += cmdSize;
+        }
+
+        return false;
+    }
+
+    internal static void StampStub(byte[] stub, ushort subsystem)
     {
         var sentinelAt = -1;
         var count = 0;
@@ -437,17 +780,35 @@ public static class NativePacker
 
         BinaryPrimitives.WriteUInt64LittleEndian(stub.AsSpan(sentinelAt), (ulong)stub.Length);
 
-        int subsystemOffset;
-        using (var pe = new PEReader(new MemoryStream(stub)))
+        if (stub.Length >= 2 && stub[0] == (byte)'M' && stub[1] == (byte)'Z')
         {
-            // IMAGE_OPTIONAL_HEADER.Subsystem is at offset 68 for both PE32 and PE32+.
-            subsystemOffset = pe.PEHeaders.PEHeaderStartOffset + 68;
-        }
+            int subsystemOffset;
+            using (var pe = new PEReader(new MemoryStream(stub)))
+            {
+                // IMAGE_OPTIONAL_HEADER.Subsystem is at offset 68 for both PE32 and PE32+.
+                subsystemOffset = pe.PEHeaders.PEHeaderStartOffset + 68;
+            }
 
-        BinaryPrimitives.WriteUInt16LittleEndian(stub.AsSpan(subsystemOffset), subsystem);
+            BinaryPrimitives.WriteUInt16LittleEndian(stub.AsSpan(subsystemOffset), subsystem);
+        }
     }
 
-    internal static byte[] ComputeHostBindingHash(ReadOnlySpan<byte> pe)
+    internal static byte[] ComputeHostBindingHash(ReadOnlySpan<byte> image)
+    {
+        if (image.Length >= 2 && image[0] == (byte)'M' && image[1] == (byte)'Z')
+            return ComputePeBindingHash(image);
+
+        if (image.Length >= 4 && image[0] == 0x7Fu && image[1] == (byte)'E' && image[2] == (byte)'L' && image[3] == (byte)'F')
+            return ComputeElf64BindingHash(image);
+
+        if (image.Length >= 4 && BinaryPrimitives.ReadUInt32LittleEndian(image) == MachOMagic64Le)
+            return ComputeMachO64BindingHash(image);
+
+        throw new InvalidOperationException(
+            "The native host has an unrecognized binary format (expected PE32+, ELF64, or Mach-O 64-bit).");
+    }
+
+    private static byte[] ComputePeBindingHash(ReadOnlySpan<byte> pe)
     {
         if (pe.Length < 0x40 || pe[0] != (byte)'M' || pe[1] != (byte)'Z')
             throw new InvalidOperationException("The native host has an invalid DOS header.");
@@ -508,6 +869,171 @@ public static class NativePacker
         sha.AppendData(pe.Slice(rsrcOffset, rsrcSize));
         return sha.GetHashAndReset();
     }
+
+    private static byte[] ComputeElf64BindingHash(ReadOnlySpan<byte> elf)
+    {
+        if (elf.Length < 64 ||
+            elf[0] != 0x7Fu || elf[1] != (byte)'E' || elf[2] != (byte)'L' || elf[3] != (byte)'F' ||
+            elf[4] != 2 || elf[5] != 1)
+        {
+            throw new InvalidOperationException("The native host is not a valid little-endian ELF64 binary.");
+        }
+
+        var shOff = BinaryPrimitives.ReadUInt64LittleEndian(elf[40..]);
+        var shEntSize = BinaryPrimitives.ReadUInt16LittleEndian(elf[58..]);
+        var shNum = BinaryPrimitives.ReadUInt16LittleEndian(elf[60..]);
+        var shStrNdx = BinaryPrimitives.ReadUInt16LittleEndian(elf[62..]);
+
+        if (shEntSize < 64 || shNum == 0 || shNum > 4096 || shStrNdx >= shNum ||
+            shOff > (ulong)elf.Length || (ulong)shNum * shEntSize > (ulong)elf.Length - shOff)
+        {
+            throw new InvalidOperationException("The native host ELF64 section table is out of bounds.");
+        }
+
+        var strShOff = (int)(shOff + (ulong)shStrNdx * shEntSize);
+        var strTabOff = BinaryPrimitives.ReadUInt64LittleEndian(elf[(strShOff + 24)..]);
+        var strTabSize = BinaryPrimitives.ReadUInt64LittleEndian(elf[(strShOff + 32)..]);
+        if (strTabSize == 0 || strTabSize > 16UL * 1024UL * 1024UL ||
+            strTabOff > (ulong)elf.Length || strTabSize > (ulong)elf.Length - strTabOff)
+        {
+            throw new InvalidOperationException("The native host ELF64 section string table is out of bounds.");
+        }
+
+        var strTab = elf.Slice((int)strTabOff, (int)strTabSize);
+        int textOffset = -1, textSize = 0;
+        int rodataOffset = -1, rodataSize = 0;
+
+        for (var i = 0; i < shNum; i++)
+        {
+            var s = (int)(shOff + (ulong)i * shEntSize);
+            var shName = BinaryPrimitives.ReadUInt32LittleEndian(elf[s..]);
+            var shType = BinaryPrimitives.ReadUInt32LittleEndian(elf[(s + 4)..]);
+            var secOff = BinaryPrimitives.ReadUInt64LittleEndian(elf[(s + 24)..]);
+            var secSize = BinaryPrimitives.ReadUInt64LittleEndian(elf[(s + 32)..]);
+
+            if (shType == 8u || shName >= (uint)strTab.Length) // SHT_NOBITS
+                continue;
+
+            var tail = strTab[(int)shName..];
+            var nul = tail.IndexOf((byte)0);
+            if (nul < 0)
+                continue;
+
+            var name = tail[..nul];
+            if (textOffset < 0 && name.SequenceEqual(".text"u8))
+            {
+                if (secSize == 0 || secOff > (ulong)elf.Length || secSize > (ulong)elf.Length - secOff ||
+                    secOff > int.MaxValue || secSize > int.MaxValue)
+                {
+                    throw new InvalidOperationException("The native host ELF64 .text section is invalid.");
+                }
+                textOffset = (int)secOff;
+                textSize = (int)secSize;
+            }
+            else if (rodataOffset < 0 && name.SequenceEqual(".rodata"u8))
+            {
+                if (secSize == 0 || secOff > (ulong)elf.Length || secSize > (ulong)elf.Length - secOff ||
+                    secOff > int.MaxValue || secSize > int.MaxValue)
+                {
+                    throw new InvalidOperationException("The native host ELF64 .rodata section is invalid.");
+                }
+                rodataOffset = (int)secOff;
+                rodataSize = (int)secSize;
+            }
+        }
+
+        if (textOffset < 0 || rodataOffset < 0)
+            throw new InvalidOperationException("The native host ELF64 binary is missing required .text or .rodata sections.");
+
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        sha.AppendData(elf.Slice(textOffset, textSize));
+        sha.AppendData(elf.Slice(rodataOffset, rodataSize));
+        return sha.GetHashAndReset();
+    }
+
+    private static byte[] ComputeMachO64BindingHash(ReadOnlySpan<byte> macho)
+    {
+        if (macho.Length < 32 || BinaryPrimitives.ReadUInt32LittleEndian(macho) != MachOMagic64Le)
+            throw new InvalidOperationException("The native host is not a valid little-endian Mach-O 64-bit binary.");
+
+        var ncmds = BinaryPrimitives.ReadUInt32LittleEndian(macho[16..]);
+        var sizeofcmds = BinaryPrimitives.ReadUInt32LittleEndian(macho[20..]);
+        if (ncmds == 0 || ncmds > 4096 || sizeofcmds > (ulong)(macho.Length - 32))
+            throw new InvalidOperationException("The native host Mach-O load commands are out of bounds.");
+
+        var consumed = 0u;
+        int textOffset = -1, textSize = 0;
+        int constOffset = -1, constSize = 0;
+
+        for (uint i = 0; i < ncmds; i++)
+        {
+            if (sizeofcmds - consumed < 8u)
+                throw new InvalidOperationException("The native host Mach-O load command is truncated.");
+
+            var cmdOff = 32 + (int)consumed;
+            var cmd = BinaryPrimitives.ReadUInt32LittleEndian(macho[cmdOff..]);
+            var cmdSize = BinaryPrimitives.ReadUInt32LittleEndian(macho[(cmdOff + 4)..]);
+            if (cmdSize < 8u || cmdSize > sizeofcmds - consumed)
+                throw new InvalidOperationException("The native host Mach-O load command size is invalid.");
+
+            if (cmd == MachOLcSegment64)
+            {
+                if (cmdSize < 72u)
+                    throw new InvalidOperationException("The native host Mach-O LC_SEGMENT_64 command is truncated.");
+
+                var nsects = BinaryPrimitives.ReadUInt32LittleEndian(macho[(cmdOff + 64)..]);
+                if ((ulong)nsects > ((ulong)cmdSize - 72UL) / 80UL)
+                    throw new InvalidOperationException("The native host Mach-O section count is out of bounds.");
+
+                if (MachONameEquals(macho.Slice(cmdOff + 8, 16), "__TEXT"u8))
+                {
+                    for (uint s = 0; s < nsects; s++)
+                    {
+                        var secOff = cmdOff + 72 + (int)(s * 80u);
+                        var secSize = BinaryPrimitives.ReadUInt64LittleEndian(macho[(secOff + 40)..]);
+                        var secFileOff = BinaryPrimitives.ReadUInt32LittleEndian(macho[(secOff + 48)..]);
+
+                        if (textOffset < 0 && MachONameEquals(macho.Slice(secOff, 16), "__text"u8))
+                        {
+                            if (secSize == 0 || secFileOff > (ulong)macho.Length || secSize > (ulong)macho.Length - secFileOff ||
+                                secFileOff > int.MaxValue || secSize > int.MaxValue)
+                            {
+                                throw new InvalidOperationException("The native host Mach-O __TEXT,__text section is invalid.");
+                            }
+                            textOffset = (int)secFileOff;
+                            textSize = (int)secSize;
+                        }
+                        else if (constOffset < 0 && MachONameEquals(macho.Slice(secOff, 16), "__const"u8))
+                        {
+                            if (secSize == 0 || secFileOff > (ulong)macho.Length || secSize > (ulong)macho.Length - secFileOff ||
+                                secFileOff > int.MaxValue || secSize > int.MaxValue)
+                            {
+                                throw new InvalidOperationException("The native host Mach-O __TEXT,__const section is invalid.");
+                            }
+                            constOffset = (int)secFileOff;
+                            constSize = (int)secSize;
+                        }
+                    }
+                }
+            }
+
+            consumed += cmdSize;
+        }
+
+        if (textOffset < 0)
+            throw new InvalidOperationException("The native host Mach-O binary is missing the required __TEXT,__text section.");
+
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        sha.AppendData(macho.Slice(textOffset, textSize));
+        if (constOffset >= 0)
+            sha.AppendData(macho.Slice(constOffset, constSize));
+        return sha.GetHashAndReset();
+    }
+
+    private static bool MachONameEquals(ReadOnlySpan<byte> field, ReadOnlySpan<byte> expected) =>
+        expected.Length < field.Length &&
+        field[..expected.Length].SequenceEqual(expected) &&
+        field[expected.Length] == 0;
 
     private static void EncryptOverlay(
         byte[] plaintext,

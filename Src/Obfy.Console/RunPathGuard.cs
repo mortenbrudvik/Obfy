@@ -145,6 +145,12 @@ internal static class RunPathGuard
     public static IEnumerable<string> WithCompanions(string assemblyOutput, ObfySettings settings, bool cacheFile)
     {
         yield return assemblyOutput;
+        if (settings.Packing.Enabled && settings.Packing.IsPosixNative)
+        {
+            var packedOutput = NativePacker.OutputPathFor(assemblyOutput, settings.Packing.Rid);
+            if (!string.Equals(packedOutput, assemblyOutput, StringComparison.Ordinal))
+                yield return packedOutput;
+        }
         foreach (var sidecar in PackingApplicator.SidecarPaths(assemblyOutput, settings.Packing))
             yield return sidecar;
         if (cacheFile)

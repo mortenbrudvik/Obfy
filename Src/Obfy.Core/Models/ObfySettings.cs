@@ -278,6 +278,7 @@ public class ObfySettings
         ConstantEncryption.EnableMbaExpressions = false;
         Virtualization.Enabled = false;
         Packing.Enabled = false;
+        Packing.HostPath = null;
         Incremental.Enabled = false;
     }
 
@@ -292,8 +293,8 @@ public class ObfySettings
         ValidateNonNullSections();
         foreach (var (instance, _) in GetSections())
             Validator.ValidateObject(instance!, new ValidationContext(instance!), validateAllProperties: true);
-        if (!Packing.IsNativeWin64 && !Packing.IsPortable)
-            throw new ValidationException("packing.rid must be win-x64 or portable.");
+        if (!Packing.IsNative && !Packing.IsPortable)
+            throw new ValidationException("packing.rid must be win-x64, win-arm64, linux-x64, osx-arm64, or portable.");
 
         NormalizeNullLists();
 
@@ -1109,13 +1110,16 @@ public class VirtualizationSettings
 }
 
 /// <summary>
-/// After save, emit a native win-x64 framework-dependent CLR-host stub that replaces the managed
-/// PE (default), or a portable sibling managed launcher. Not Pre-JIT, not self-contained, not ARM64.
+/// After save, emit a native framework-dependent CLR-host stub (<c>win-x64</c>, <c>win-arm64</c>,
+/// <c>linux-x64</c>, or <c>osx-arm64</c>) that replaces the managed PE, or a portable sibling
+/// managed launcher. Not Pre-JIT, not self-contained.
 /// Requires an entry point; a missing entry point fails the run after the obfuscated file has
 /// already been written.
 /// </summary>
 public class PackingSettings
 {
+    public static readonly string[] SupportedRids = ["win-x64", "win-arm64", "linux-x64", "osx-arm64", "portable"];
+
     /// <summary>
     /// When true, pack after save. Default <see cref="Rid"/> is <c>win-x64</c> (native host
     /// replacing the PE). Off in every preset.
@@ -1123,16 +1127,43 @@ public class PackingSettings
     public bool Enabled { get; set; }
 
     /// <summary>
-    /// Target RID: <c>win-x64</c> (default native host) or <c>portable</c> (managed
-    /// <c>{name}.launcher.exe</c>). Empty/null is win-x64; anything else that is not
-    /// <c>portable</c> fails validation.
+    /// Target RID: <c>win-x64</c> (default native host), <c>win-arm64</c>, <c>linux-x64</c>,
+    /// <c>osx-arm64</c>, or <c>portable</c> (managed <c>{name}.launcher.exe</c>). Empty/null is
+    /// <c>win-x64</c>; any other value fails validation.
     /// </summary>
     public string Rid { get; set; } = "win-x64";
+
+    /// <summary>
+    /// Optional path to a custom or pre-built native host binary. When omitted, Obfy falls back to
+    /// <c>OBFY_NATIVE_HOST_PATH</c> and then the embedded host resource for <see cref="Rid"/>.
+    /// </summary>
+    public string? HostPath { get; set; }
 
     [JsonIgnore]
     public bool IsNativeWin64 =>
         string.IsNullOrWhiteSpace(Rid) ||
         Rid.Equals("win-x64", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsNativeWinArm64 =>
+        Rid != null && Rid.Equals("win-arm64", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsNativeLinux64 =>
+        Rid != null && Rid.Equals("linux-x64", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsNativeMacOsArm64 =>
+        Rid != null && Rid.Equals("osx-arm64", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsWindowsNative => IsNativeWin64 || IsNativeWinArm64;
+
+    [JsonIgnore]
+    public bool IsPosixNative => IsNativeLinux64 || IsNativeMacOsArm64;
+
+    [JsonIgnore]
+    public bool IsNative => IsWindowsNative || IsPosixNative;
 
     [JsonIgnore]
     public bool IsPortable =>
@@ -1141,7 +1172,8 @@ public class PackingSettings
     public PackingSettings Clone() => new()
     {
         Enabled = Enabled,
-        Rid = Rid
+        Rid = Rid,
+        HostPath = HostPath
     };
 }
 

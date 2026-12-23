@@ -8,7 +8,12 @@ public class NativeHostSourceStampTests
     private static readonly string[] Inputs =
     [
         "Src/Obfy.NativeHost/host.c",
+        "Src/Obfy.NativeHost/host_core.h",
+        "Src/Obfy.NativeHost/host_core.c",
+        "Src/Obfy.NativeHost/host_posix.c",
         "Src/Obfy.NativeHost/build.ps1",
+        "Src/Obfy.NativeHost/build.sh",
+        "Src/Obfy.NativeHost/Generate-BootstrapHeader.ps1",
         "Src/Obfy.PackedBootstrap/PackedBootstrap.cs",
         "Src/Obfy.PackedBootstrap/MethodImageDecryptor.cs",
         "Src/Obfy.PackedBootstrap/Obfy.PackedBootstrap.csproj"
@@ -26,7 +31,12 @@ public class NativeHostSourceStampTests
 
     [Theory]
     [InlineData("Src/Obfy.NativeHost/host.c")]
+    [InlineData("Src/Obfy.NativeHost/host_core.h")]
+    [InlineData("Src/Obfy.NativeHost/host_core.c")]
+    [InlineData("Src/Obfy.NativeHost/host_posix.c")]
     [InlineData("Src/Obfy.NativeHost/build.ps1")]
+    [InlineData("Src/Obfy.NativeHost/build.sh")]
+    [InlineData("Src/Obfy.NativeHost/Generate-BootstrapHeader.ps1")]
     [InlineData("Src/Obfy.PackedBootstrap/PackedBootstrap.cs")]
     [InlineData("Src/Obfy.PackedBootstrap/MethodImageDecryptor.cs")]
     [InlineData("Src/Obfy.PackedBootstrap/Obfy.PackedBootstrap.csproj")]

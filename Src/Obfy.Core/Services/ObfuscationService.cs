@@ -417,9 +417,15 @@ public class ObfuscationService : IObfuscationService
         string effectiveFull,
         PackingSettings packing)
     {
+        var stagedPacked = packing.IsPosixNative
+            ? NativePacker.OutputPathFor(stagedOutput, packing.Rid)
+            : stagedOutput;
+        var destPacked = packing.IsPosixNative
+            ? NativePacker.OutputPathFor(effectiveFull, packing.Rid)
+            : effectiveFull;
         var files = new List<(string Source, string Destination)>(3)
         {
-            (stagedOutput, effectiveFull)
+            (stagedPacked, destPacked)
         };
 
         var stagedSidecars = PackingApplicator.SidecarPaths(stagedOutput, packing).ToList();

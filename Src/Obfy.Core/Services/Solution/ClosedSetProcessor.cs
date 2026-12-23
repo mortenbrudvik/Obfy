@@ -713,10 +713,16 @@ public class ClosedSetProcessor : IClosedSetProcessor
         var filesToCommit = new List<(string Source, string Destination)>(jobs.Count * 2 + 1);
         foreach (var job in jobs)
         {
-            var source = Path.Combine(tempDir, job.RelativeOutput);
+            var rawSource = Path.Combine(tempDir, job.RelativeOutput);
+            var source = rawSource;
             var dest = Path.Combine(outputDirectory, job.RelativeOutput);
+            if (job.PackedPath is not null && job.Settings.Packing.IsPosixNative)
+            {
+                source = NativePacker.OutputPathFor(source, job.Settings.Packing.Rid);
+                dest = NativePacker.OutputPathFor(dest, job.Settings.Packing.Rid);
+            }
             filesToCommit.Add((source, dest));
-            foreach (var sidecar in PackingApplicator.SidecarPaths(source, job.Settings.Packing))
+            foreach (var sidecar in PackingApplicator.SidecarPaths(rawSource, job.Settings.Packing))
             {
                 if (!File.Exists(sidecar))
                     continue;

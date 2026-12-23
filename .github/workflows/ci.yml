@@ -33,18 +33,20 @@ jobs:
 
     - name: Build native packer host
       shell: pwsh
-      run: pwsh -File Src/Obfy.NativeHost/build.ps1
+      run: pwsh -File Src/Obfy.NativeHost/build.ps1 -Rid all
 
     - name: Upload rebuilt native host
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: native-host
-        path: Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe
+        path: |
+          Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe
+          Src/Obfy.NativeHost/dist/Obfy.NativeHost.win-arm64.exe
 
-    # Fail when host.c, build.ps1, or PackedBootstrap disagree with the committed
-    # stamp. build.ps1 rewrites the working-tree stamp, so the check reads HEAD.
-    # Binary drift in the rebuilt Obfy.NativeHost.exe (for example across MSVC
-    # toolchain versions) emits a warning and continues with the freshly rebuilt host.
+    # Fail when host.c, host_core.*, host_posix.c, build.ps1, build.sh, or PackedBootstrap disagree
+    # with the committed stamp. build.ps1 rewrites the working-tree stamp, so the check reads HEAD.
+    # Binary drift in the rebuilt native host EXEs (for example across MSVC toolchain versions)
+    # emits a warning and continues with the freshly rebuilt hosts.
     - name: Native host sources match the committed stamp
       shell: pwsh
       run: |
@@ -53,6 +55,11 @@ jobs:
         git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe
         if ($LASTEXITCODE -ne 0) {
           Write-Host "::warning::Rebuilt Obfy.NativeHost.exe differs from the checked-in binary (expected across MSVC toolchain versions). Continuing with the freshly rebuilt host; download the native-host artifact if you want to refresh the checked-in stub."
+          $global:LASTEXITCODE = 0
+        }
+        git diff --exit-code -- Src/Obfy.NativeHost/dist/Obfy.NativeHost.win-arm64.exe
+        if ($LASTEXITCODE -ne 0) {
+          Write-Host "::warning::Rebuilt Obfy.NativeHost.win-arm64.exe differs from the checked-in binary (expected across MSVC toolchain versions). Continuing with the freshly rebuilt host; download the native-host artifact if you want to refresh the checked-in stub."
           $global:LASTEXITCODE = 0
         }
 
@@ -202,7 +209,13 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
-        dotnet-version: '10.0.x'
+        # 8.0.106 ships host pack 8.0.6 (used by NativeHost/build.sh).
+        dotnet-version: |
+          10.0.x
+          8.0.106
+
+    - name: Build Linux native packer host
+      run: bash Src/Obfy.NativeHost/build.sh --rid linux-x64
 
     - name: Test CLI on Linux
       run: dotnet test Tests/Obfy.Console.Tests/Obfy.Console.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true
@@ -224,7 +237,13 @@ jobs:
     - name: Setup .NET
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
-        dotnet-version: '10.0.x'
+        # 8.0.106 ships host pack 8.0.6 (used by NativeHost/build.sh).
+        dotnet-version: |
+          10.0.x
+          8.0.106
+
+    - name: Build macOS native packer host
+      run: bash Src/Obfy.NativeHost/build.sh --rid osx-arm64
 
     - name: Test CLI on macOS
       run: dotnet test Tests/Obfy.Console.Tests/Obfy.Console.Tests.csproj -c Release --nologo -p:RestoreLockedMode=true

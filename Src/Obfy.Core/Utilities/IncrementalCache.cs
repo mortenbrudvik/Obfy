@@ -82,6 +82,7 @@ public static class IncrementalCache
         AppendFile(hasher, inputPath);
         hasher.AppendData(jsonBytes);
         AppendSigningKey(hasher, preparedSettings);
+        AppendPackingHost(hasher, preparedSettings);
         AppendEmbeddedDependencies(hasher, inputPath, preparedSettings);
         return Convert.ToHexString(hasher.GetHashAndReset());
     }
@@ -116,6 +117,7 @@ public static class IncrementalCache
 
         hasher.AppendData(jsonBytes);
         AppendSigningKey(hasher, prepared);
+        AppendPackingHost(hasher, prepared);
         AppendMergeEmbeddedDependencies(hasher, inputPaths, prepared);
         return Convert.ToHexString(hasher.GetHashAndReset());
     }
@@ -267,6 +269,45 @@ public static class IncrementalCache
         AppendFile(hasher, settings.Signing.KeyFile, clearBuffer: true);
     }
 
+    private static void AppendPackingHost(IncrementalHash hasher, ObfySettings settings)
+    {
+        if (!settings.Packing.Enabled || !settings.Packing.IsNative)
+            return;
+
+        var explicitPath = !string.IsNullOrWhiteSpace(settings.Packing.HostPath)
+            ? settings.Packing.HostPath
+            : null;
+        var envPath = Environment.GetEnvironmentVariable(NativePacker.HostPathEnvironmentVariable);
+        hasher.AppendData("|host|"u8);
+        hasher.AppendData(Encoding.UTF8.GetBytes(envPath ?? string.Empty));
+        hasher.AppendData("|"u8);
+
+        if (explicitPath is not null)
+        {
+            hasher.AppendData("explicit|"u8);
+            if (!File.Exists(explicitPath))
+            {
+                hasher.AppendData("missing"u8);
+                return;
+            }
+
+            AppendFile(hasher, explicitPath);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(envPath))
+        {
+            hasher.AppendData("env|"u8);
+            if (!File.Exists(envPath))
+            {
+                hasher.AppendData("missing"u8);
+                return;
+            }
+
+            AppendFile(hasher, envPath);
+        }
+    }
+
     private static void AppendEmbeddedDependencies(IncrementalHash hasher, string inputPath, ObfySettings settings)
     {
         if (!settings.DependencyEmbedding.Enabled ||
@@ -396,7 +437,10 @@ public static class IncrementalCache
     {
         try
         {
-            if (!File.Exists(outputPath) || !File.Exists(CachePath(outputPath)))
+            var packedOutput = settings.Packing.Enabled && settings.Packing.IsPosixNative
+                ? NativePacker.OutputPathFor(outputPath, settings.Packing.Rid)
+                : outputPath;
+            if (!File.Exists(packedOutput) || !File.Exists(CachePath(outputPath)))
                 return null;
             if (settings.Packing.Enabled)
             {
@@ -406,8 +450,8 @@ public static class IncrementalCache
                         !File.Exists(ManagedLauncherPacker.RuntimeConfigPathFor(outputPath)))
                         return null;
                 }
-                else if (!File.Exists(NativePacker.RuntimeConfigPathFor(outputPath)) ||
-                         !NativePacker.LooksLikePackedHost(outputPath))
+                else if (!File.Exists(NativePacker.RuntimeConfigPathFor(packedOutput)) ||
+                         !NativePacker.LooksLikePackedHost(packedOutput))
                     return null;
             }
 
@@ -417,7 +461,7 @@ public static class IncrementalCache
 
             // The key says the input is the one the cached run read. These say the files are the ones it wrote.
             var sidecars = PackingApplicator.SidecarPaths(outputPath, settings.Packing).ToList();
-            if (sidecars.Count != entry.Companions.Count || !entry.Output.Matches(outputPath))
+            if (sidecars.Count != entry.Companions.Count || !entry.Output.Matches(packedOutput))
                 return null;
             for (var i = 0; i < sidecars.Count; i++)
             {
@@ -524,6 +568,9 @@ public static class IncrementalCache
     {
         try
         {
+            var packedOutput = packing.Enabled && packing.IsPosixNative
+                ? NativePacker.OutputPathFor(outputPath, packing.Rid)
+                : outputPath;
             var file = new EntryFile
             {
                 Format = EntryFormat,
@@ -532,7 +579,7 @@ public static class IncrementalCache
                 SymbolMapEntries = run.SymbolMapEntries,
                 SkippedItems = run.SkippedItems,
                 Warnings = run.Warnings,
-                Output = FileFingerprint.Of(outputPath),
+                Output = FileFingerprint.Of(packedOutput),
                 Companions = PackingApplicator.SidecarPaths(outputPath, packing).Select(FileFingerprint.Of).ToList()
             };
             WriteBesideThenReplace(

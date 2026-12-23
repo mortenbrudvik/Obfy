@@ -345,20 +345,25 @@
     },
     "packing": {
       "type": "object",
-      "description": "Default win-x64 replaces the obfuscated PE with a native CLR-host stub and sibling .runtimeconfig.json. Set rid to portable for the managed {name}.launcher.exe escape hatch. Requires an entry point.",
+      "description": "Default win-x64 replaces the obfuscated PE with a native CLR-host stub and sibling .runtimeconfig.json. Supports win-x64, win-arm64, linux-x64, osx-arm64, or portable (managed {name}.launcher.exe escape hatch). Requires an entry point.",
       "additionalProperties": false,
       "properties": {
         "$comment": { "type": "string" },
         "enabled": {
           "type": "boolean",
           "default": false,
-          "description": "When true, pack after the obfuscated PE is written. Missing entry point fails the run after that write. win-x64 replaces the managed PE with a native host and {name}.runtimeconfig.json; portable writes {name}.launcher.exe and {name}.launcher.runtimeconfig.json beside the obfuscated output."
+          "description": "When true, pack after the obfuscated PE is written. Missing entry point fails the run after that write. Native RIDs replace the managed PE with a native host and {name}.runtimeconfig.json; portable writes {name}.launcher.exe and {name}.launcher.runtimeconfig.json beside the obfuscated output."
         },
         "rid": {
           "type": "string",
-          "enum": ["win-x64", "portable"],
+          "enum": ["win-x64", "win-arm64", "linux-x64", "osx-arm64", "portable"],
           "default": "win-x64",
-          "description": "win-x64 emits a native CLR-host stub that replaces the managed PE. portable keeps the managed {name}.launcher.exe beside the obfuscated assembly."
+          "description": "Target runtime identifier: win-x64, win-arm64, linux-x64, or osx-arm64 emit a native CLR-host stub; portable keeps the managed {name}.launcher.exe beside the obfuscated assembly."
+        },
+        "hostPath": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Optional path to a custom or pre-built native host binary. Overrides OBFY_NATIVE_HOST_PATH and embedded native host resources."
         }
       }
     },

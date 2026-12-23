@@ -41,10 +41,13 @@ x86/
 !Src/Obfy.NativeHost/dist/
 Src/Obfy.NativeHost/dist/*
 !Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe
+!Src/Obfy.NativeHost/dist/Obfy.NativeHost.win-arm64.exe
 !Src/Obfy.NativeHost/dist/sources.sha256
 
-# Native packer host intermediates (dist EXE is checked in)
+# Native packer host intermediates (dist EXEs are checked in)
+Src/Obfy.NativeHost/host.generated.h
 Src/Obfy.NativeHost/host.generated.rc
+Src/Obfy.NativeHost/host.bootstrap.bin
 Src/Obfy.NativeHost/host.res
 Src/Obfy.NativeHost/*.obj
 Src/Obfy.NativeHost/*.exp

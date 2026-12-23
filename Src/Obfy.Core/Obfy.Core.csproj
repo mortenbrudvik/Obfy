@@ -32,6 +32,17 @@
     <EmbeddedResource Include="..\Obfy.NativeHost\dist\Obfy.NativeHost.exe">
       <LogicalName>Obfy.NativeHost.exe</LogicalName>
     </EmbeddedResource>
+    <EmbeddedResource Include="..\Obfy.NativeHost\dist\Obfy.NativeHost.win-arm64.exe">
+      <LogicalName>Obfy.NativeHost.win-arm64.exe</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\Obfy.NativeHost\dist\Obfy.NativeHost.linux-x64"
+                      Condition="Exists('..\Obfy.NativeHost\dist\Obfy.NativeHost.linux-x64')">
+      <LogicalName>Obfy.NativeHost.linux-x64</LogicalName>
+    </EmbeddedResource>
+    <EmbeddedResource Include="..\Obfy.NativeHost\dist\Obfy.NativeHost.osx-arm64"
+                      Condition="Exists('..\Obfy.NativeHost\dist\Obfy.NativeHost.osx-arm64')">
+      <LogicalName>Obfy.NativeHost.osx-arm64</LogicalName>
+    </EmbeddedResource>
     <EmbeddedResource Include="..\Obfy.PackedBootstrap\MethodImageDecryptor.cs">
       <LogicalName>Obfy.MethodImageDecryptor.cs</LogicalName>
     </EmbeddedResource>

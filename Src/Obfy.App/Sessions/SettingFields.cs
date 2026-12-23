@@ -240,6 +240,8 @@ internal static class SettingFields
         Bool("packing", "enabled", false, s => s.Packing.Enabled, (s, v) => s.Packing.Enabled = v),
         Text("packing", "rid", true, s => string.IsNullOrWhiteSpace(s.Packing.Rid) ? "win-x64" : s.Packing.Rid,
             (s, v) => s.Packing.Rid = string.IsNullOrWhiteSpace(v) ? "win-x64" : v.Trim()),
+        Text("packing", "hostPath", false, s => s.Packing.HostPath ?? "",
+            (s, v) => s.Packing.HostPath = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
 
         Bool("incremental", "enabled", false, s => s.Incremental.Enabled, (s, v) => s.Incremental.Enabled = v),
 

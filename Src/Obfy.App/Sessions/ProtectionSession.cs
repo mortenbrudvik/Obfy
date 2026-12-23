@@ -461,7 +461,7 @@ public sealed class ProtectionSession
             _pendingConfigDrop is not null);
     }
 
-    private static readonly string[] PackingRids = ["win-x64", "portable"];
+    private static readonly string[] PackingRids = ["win-x64", "win-arm64", "linux-x64", "osx-arm64", "portable"];
 
     /// <summary>A preset-governed option changed: the level is now Custom, and the choices are remembered.</summary>
     private void MarkCustom()
@@ -560,7 +560,7 @@ public sealed class ProtectionSession
             settings.Signing.KeyFile,
             settings.Signing.PasswordEnvironmentVariable,
             settings.Packing.Enabled,
-            settings.Packing.IsNativeWin64 || settings.Packing.IsPortable);
+            settings.Packing.IsNative || settings.Packing.IsPortable);
     }
 
     private static IReadOnlyList<ValidationError> Validate(ValidationInput settings, Func<string, bool> fileExists)
@@ -590,7 +590,7 @@ public sealed class ProtectionSession
         }
 
         if (settings.PackingEnabled && !settings.PackingRidValid)
-            errors.Add(new ValidationError("packing.rid", "The packing target must be win-x64 or portable."));
+            errors.Add(new ValidationError("packing.rid", "The packing target must be win-x64, win-arm64, linux-x64, osx-arm64, or portable."));
 
         return errors;
     }

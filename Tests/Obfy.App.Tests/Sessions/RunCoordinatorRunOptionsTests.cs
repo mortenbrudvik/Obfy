@@ -27,7 +27,7 @@ public sealed class RunCoordinatorRunOptionsTests : IDisposable
     public RunCoordinatorRunOptionsTests()
     {
         Directory.CreateDirectory(_root);
-        _input = new InputSession(new FakeSettings(), null, new FakeShell(), null, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+        _input = new InputSession(new FakeSettings(), null, new FakeShell(), null, NullLogger<InputSession>.Instance, TimeSpan.Zero, DirectPathProbe.Instance);
         _run = new RunCoordinator(_engine, null!, _protection, _input, new LogBuffer(), new ResultsStore());
     }
 

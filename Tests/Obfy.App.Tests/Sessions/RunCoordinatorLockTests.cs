@@ -276,7 +276,7 @@ public sealed class RunCoordinatorLockTests
     {
         var settings = new FakeSettings { GenerateSymbolMap = true };
         var session = new InputSession(
-            settings, null, new FakeShell(), null, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+            settings, null, new FakeShell(), null, NullLogger<InputSession>.Instance, TimeSpan.Zero, DirectPathProbe.Instance);
 
         // Reading the preferences wrote the symbol-map switch, so the session is past its starting revision.
         session.Revision.ShouldBeGreaterThan(0);
@@ -300,7 +300,7 @@ public sealed class RunCoordinatorLockTests
         // half a million times. Against the two-hold version this fails on every run; against the fixed one it never does.
         var settings = new FakeSettings();
         var session = new InputSession(
-            settings, null, new FakeShell(), null, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+            settings, null, new FakeShell(), null, NullLogger<InputSession>.Instance, TimeSpan.Zero, DirectPathProbe.Instance);
         var stateAt = new System.Collections.Concurrent.ConcurrentDictionary<long, bool>();
         var twoStates = 0;
         var running = true;

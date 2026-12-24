@@ -1,7 +1,9 @@
+using System.Security;
 using Obfy.App.Services;
 using Obfy.Core.Models;
 using Obfy.Core.Models.Solution;
 using Obfy.Core.Services.Solution;
+using Obfy.Core.Utilities;
 using CoreSession = Obfy.Core.Models.Solution.ProtectionSession;
 
 namespace Obfy.App.Tests.Common;
@@ -136,6 +138,40 @@ internal sealed class FakeAnalyzer : ISolutionAnalyzer
     public Func<string, IReadOnlyList<ProjectProtectionEntry>> Entries { get; set; } = _ => [];
 
     public CoreSession Analyze(string path) => new() { SourcePath = path, Entries = Entries(path) };
+}
+
+/// <summary>Synchronous <see cref="IPathProbe"/> without thread-pool offloading, keeping <see cref="BoundedPathProbe"/>'s fallbacks.</summary>
+internal sealed class DirectPathProbe : IPathProbe
+{
+    public static readonly DirectPathProbe Instance = new();
+
+    private DirectPathProbe()
+    {
+    }
+
+    public bool FileExists(string path) =>
+        Run(path, File.Exists, fallback: false);
+
+    public bool DirectoryExists(string path) =>
+        Run(path, Directory.Exists, fallback: false);
+
+    public FileSystemInfo? ResolveLinkTarget(string path) =>
+        Run(path, PathIdentity.ResolveLinkTarget, fallback: null);
+
+    private static T Run<T>(string path, Func<string, T> probe, T fallback)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return fallback;
+
+        try
+        {
+            return probe(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or SecurityException)
+        {
+            return fallback;
+        }
+    }
 }
 
 /// <summary>A coordinator that never runs anything: for handlers that only ask whether a run is going.</summary>

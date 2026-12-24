@@ -149,7 +149,7 @@ internal sealed class ReviewHarness : IDisposable
     {
         System.IO.Directory.CreateDirectory(Directory);
         Protection = new Obfy.App.Sessions.ProtectionSession(Events, keyFileExists);
-        Input = new InputSession(new FakeSettings(), new FakeAnalyzer(), new FakeShell(), Events, NullLogger<InputSession>.Instance, TimeSpan.Zero, pathProbe);
+        Input = new InputSession(new FakeSettings(), new FakeAnalyzer(), new FakeShell(), Events, NullLogger<InputSession>.Instance, TimeSpan.Zero, pathProbe ?? DirectPathProbe.Instance);
         Log = new LogBuffer(Events, TimeSpan.FromHours(1));
         Results = new ResultsStore(Events);
         Run = new RunCoordinator(Engine, new StubReports(), Protection, Input, Log, Results, Events, Logger);

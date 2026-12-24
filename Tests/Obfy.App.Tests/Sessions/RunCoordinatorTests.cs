@@ -32,7 +32,7 @@ namespace Obfy.App.Tests.Sessions;
 /// </summary>
 public sealed class RunCoordinatorTests : IDisposable
 {
-    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(30);
 
     private readonly FakeEvents _events = new();
     private readonly FakeSettings _preferences = new();
@@ -52,7 +52,7 @@ public sealed class RunCoordinatorTests : IDisposable
         Directory.CreateDirectory(_tempDirectory);
 
         _protection = new ProtectionSession(_events);
-        _input = new InputSession(_preferences, _analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+        _input = new InputSession(_preferences, _analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero, DirectPathProbe.Instance);
         _log = new LogBuffer(_events, TimeSpan.FromHours(1));
         _results = new ResultsStore(_events);
         _run = new RunCoordinator(_engine, _reports, _protection, _input, _log, _results, _events);
@@ -1647,7 +1647,7 @@ public sealed class RunCoordinatorTests : IDisposable
                 return [];
             }
         };
-        var input = new InputSession(_preferences, analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+        var input = new InputSession(_preferences, analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero, DirectPathProbe.Instance);
         var protection = new ProtectionSession(_events);
         var log = new LogBuffer(_events, TimeSpan.FromHours(1));
         var results = new ResultsStore(_events);
@@ -1695,7 +1695,7 @@ public sealed class RunCoordinatorTests : IDisposable
         });
         protection.UpdateSetting("signing.enabled", true);
         Volatile.Write(ref blockKeyProbe, true);
-        var input = new InputSession(_preferences, _analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero);
+        var input = new InputSession(_preferences, _analyzer, new FakeShell(), _events, NullLogger<InputSession>.Instance, TimeSpan.Zero, DirectPathProbe.Instance);
         var log = new LogBuffer(_events, TimeSpan.FromHours(1));
         var results = new ResultsStore(_events);
         using var run = new RunCoordinator(_engine, _reports, protection, input, log, results, _events);

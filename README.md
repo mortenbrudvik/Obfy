@@ -11,7 +11,7 @@
 
 **Professional .NET obfuscation tool for protecting C# assemblies and source code.**
 
-Obfy helps protect your .NET applications from reverse engineering by applying multiple obfuscation techniques including string encryption, control flow obfuscation, symbol renaming, anti-debugging, anti-tamper, and metadata removal.
+Obfy helps protect your .NET applications from reverse engineering by applying multiple obfuscation techniques including string encryption, constant and resource encryption, control flow obfuscation, method outlining, symbol renaming (with optional XAML/BAML rewriting), anti-debugging, anti-dump, anti-tamper, anti-decompiler, pre-JIT native offloading, IL virtualization, method IL encryption (including on-demand JIT hook), reference proxying, metadata removal, watermarking, and multi-RID packing—plus 6 Roslyn source-mode passes.
 
 These techniques raise the cost of casual reverse engineering. They are **not** confidentiality: decryption keys live in the output assembly. Do not ship real secrets (API keys, tokens, credentials) inside an assembly and rely on obfuscation.
 
@@ -168,42 +168,57 @@ String/constant “encryption” is obfuscation. The key is in the assembly and 
 |-------|-------------|----------|
 | `minimal` | Symbol renaming and debug information removal | Quick protection, debugging easier |
 | `standard` | String encryption + renaming + metadata | Balanced protection (default) |
-| `aggressive` | Most protections on (control-flow intensity 80; method IL encryption on Windows) | Stronger protection; test thoroughly |
+| `aggressive` | Most core protections on (control-flow intensity 80; method IL encryption on Windows) | Stronger protection; test thoroughly |
 | `custom` | Configure via flags or config file | Fine-tuned control |
 
-Aggressive does **not** enable watermark, packing, incremental cache, virtualization, dependency embedding, or external call proxies. Those are opt-in in `obfy.json`.
+Aggressive does **not** enable any opt-in flags or delivery options. The following are off in every preset and opted into in `obfy.json` (or dedicated CLI flags where available): `inlineStrings`, `unmanagedStrings`, `enableMbaExpressions`, `outlineMethods`, `overloadInduction`, `renameEntryPoint`, `renameInternalVirtuals`, `rewriteXaml`, `antiDebugStealth`, `verifyInMemoryIl`, `lazyMethodEncryption`, `jitHookMethodEncryption`, `antiMetadataAnalysis`, `nativeOffload`, `stripAssemblyMetadata`, `stripParameterNames`, `pruneUnusedMetadata`, `stripNullabilityAttributes`, `steganographic` (watermark), and `selfContained` (packing), as well as `watermark`, `packing`, `incremental`, `virtualization`, `dependencyEmbedding`, `proxyExternalCalls`, and `signing`.
 
 ## Features
 
 ### String Encryption
-Encrypts string literals with AES-256 or XOR so they are not stored as plaintext. The key is embedded; this is not secret storage.
+Encrypts string literals with a per-entry salted ARX stream cipher (`Xor` mode) or AES-256 (`Aes256` mode), using caller-derived salts and round-robin decryptor entry points so they are not stored as plaintext. Set `cacheStrings: false` to avoid keeping a global plaintext cache array in memory. Opt in to `inlineStrings` for distributed per-string inline `char[]` helpers with no central table or `Aes` (compatible with all runtime profiles), or `unmanagedStrings` (`Default` profile only) to pack XOR-encrypted strings into a `HasFieldRVA` static buffer and decode them on the stack via `localloc` and `[NoInlining]` helpers using unmanaged `sbyte*`/`char*` string constructors. Resource strings use a per-build key-derived 6-char `ResourceCipherTag`. Keys remain embedded; this is not secret storage.
 
 ### Constant Encryption
-Encrypts numeric literals (int, long, float, double) with XOR or AES-256.
+Encrypts numeric literals (`int`, `long`, `float`, `double`) using a stateless, zero-allocation 4-round ARX cipher (`Xor`, default) or `.cctor`-cached primitive arrays (`Aes256`) with masked call-site indices. Opt in to `enableMbaExpressions` to rewrite eligible expressions with verifiable **Int32 binary arithmetic MBA and Int32/Int64 constant-splitting MBA** identities.
 
 ### Resource Encryption
-Encrypts embedded resources and rewrites `GetManifestResourceStream` call sites so they decrypt at runtime.
+Encrypts embedded resources using salted 64-bit hashed resource names and per-resource derived keys, binds key unmasking to `AntiTamper` when active, and rewrites `GetManifestResourceStream` call sites so they decrypt at runtime. Packed dependency resources (`Obfy.Embedded.*`) are hard-skipped.
 
 ### Control Flow Obfuscation
-Transforms code structure using switch dispatchers and opaque predicates, making the logic harder to follow.
+Transforms method bodies using a shuffled `OpCodes.Switch` state-machine dispatcher with masked slot indices, XOR-delta state transitions, and bogus trap arms; flattens disjoint leaf `try`/`catch`/`finally` interiors (EH-internal flattening) without altering handler boundaries; and inserts runtime-derived opaque predicates. Opt in to `outlineMethods` to extract eligible self-contained basic-block slices into `[NoInlining]` helper methods with XOR-encoded `Int32` call trampolines.
 
 ### Symbol Renaming
-Renames types, methods, fields, properties, events, namespaces, and parameters to meaningless identifiers while preserving functionality.
+Renames types, methods, fields, properties, events, namespaces, parameters, and generic parameters while keeping member references, custom attributes, and `typeof` arguments consistent. Opt in to `overloadInduction` (reuse obfuscated names across distinct signatures in a type), `renameEntryPoint` (rename the entry point method and declaring type; the CLR binds by token), `renameInternalVirtuals` (cohesively rename self-contained internal virtual/override/interface families), and `rewriteXaml` (rewrite compiled WPF BAML `*.g.resources`, embedded `.xaml`, `[XmlnsDefinition]`, and matching DP/`EventManager`/INPC/`[CallerMemberName]` IL string literals). Supports Blazor Webcil (`.wasm`) containers natively and emits Unity `link.xml` preservation files (`UnityLinkXmlGenerator`) for `UnityIl2Cpp`.
 
 ### Anti-Debug / Anti-Dump / Anti-Tamper
-Injects debugger detection, wipes in-memory PE headers (Windows), and verifies a whole-file SHA-256 at load.
+- **Anti-Debug:** Targeted threshold-based injection (sparing property/event accessors and global `.cctor`, with a minimum-2-call-site fallback) plus 500ms throttling for deep probes. Runs managed `Debugger`/TickCount checks everywhere; `PlatformID.Win32NT`-gated `kernel32` and `ntdll!NtQueryInformationProcess` checks on Windows; `/proc/self/status` `TracerPid` on Linux; `libc!sysctl` `P_TRACED` on macOS; and `DOTNET_STARTUP_HOOKS` / profiler env-var checks. Opt in to `antiDebugStealth` to replace immediate `Exit`/`FailFast` calls with delayed `_tainted` `InvalidOperationException` faults and silent `AntiTamper` key-bridge corruption (`CorruptBridge`).
+- **Anti-Dump:** Expanded in-memory PE header wipe plus atomic return-0 patching of `dbghelp!MiniDumpWriteDump` and already-loaded `dbgcore!MiniDumpWriteDump` on Windows x86, x64, and ARM64 (`mov w0,#0; ret`). External dumpers are unaffected. Gated off non-`Default` runtime profiles.
+- **Anti-Tamper:** Uses a per-build 16-byte CSPRNG marker with deterministic metadata/RVA blob patching and Authenticode-safe hashing (excluding PE checksum, certificate table, and strong-name signature). Binds decryptor/VM/offload keys to the integrity bridge (`OBF-016`), verifies forwarded host digests on native-packed payloads, and supports opt-in `verifyInMemoryIl` to check in-memory IL hashes against runtime patching/hooking. Gated off non-`Default` runtime profiles.
 
 ### Anti-Decompiler Protection
-Injects junk types and methods to clutter decompiler output, plus optional decoy ConfusedBy/Dotfuscator attributes.
+Wraps eligible live methods with valid ECMA-335 `Filter`/`endfilter` opaque traps and irreducible dead `Switch` loops, injects junk types and methods to clutter decompiler output, adds the legacy `[SuppressIldasm]` attribute, and optionally injects pinned `ConfusedBy`/`Dotfuscator` decoy attributes.
+
+### Pre-JIT Native Offloading
+Opt-in (`protection.nativeOffload`, `RuntimeProfile.Default` x64 only; off in every preset). A pure-C# IL-to-x64 leaf compiler compiles eligible pure static primitive integer/`bool`/`char`/`nint` leaf methods ahead of time to position-independent Win64 and SysV AMD64 machine code. Blobs are stored encrypted in a `HasFieldRVA` buffer (key-bound to `AntiTamper` when active), mapped at runtime into strict `W^X` (`RW → RX`) memory, and invoked through blittable unmanaged `calli` stubs with safe `div`/`rem` managed fault propagation. Experimental deterrent, not confidentiality.
 
 ### Virtualization
-Replaces eligible instance and static methods with a bytecode interpreter (`--virtualize`). Skips EH, generic methods/types/calls, byref, custom structs/`Nullable<T>`, switch, constructors, `typeof` (`ldtoken`), interpolators that allocate `DefaultInterpolatedStringHandler`, and `using` / enumerator-struct foreach (array foreach can be encoded). Per-build opcode permutation and XOR. Gated off NativeAOT / Unity IL2CPP / Blazor WASM; off in every preset. Deterrent, not confidentiality.
+Replaces eligible instance and static methods with a bytecode interpreter (`--virtualize`; off in every preset). Uses **reflection-free static IL dispatch across all four runtime profiles** (`Default`, `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`, restricting targets to statically dispatchable members on AOT/Unity/Blazor). Includes Tier-2 managed EH (`catch`/`finally`/`fault`), encrypted constant/string/member pools, and fused superoperators, plus Tier-3 polymorphic Approach-B `Switch` handler permutation with 12 seeded decoy traps, `switch`, closed generics, custom structs (copy-on-write value semantics), and `byref` (`ref`/`out`) parameters/locals (`newobj` calls inside virtualized bodies are supported). Still skips constructors (`.ctor`, `VmSkipReasons.Constructor`), `Nullable<T>`, `IntPtr`/`UIntPtr`, `ref struct` / byreflike (`Span<T>`) types, open generics, `byref` returns, and `filter` EH clauses. Deterrent, not confidentiality.
 
 ### Method IL Encryption and Reference Proxy
-XOR-encrypts method bodies in the PE (Windows) and hides call targets behind `calli` trampolines.
+- **Method IL Encryption:** v2 CSPRNG ARX stream cipher over method bodies and an encrypted RVA entry table, with runtime memory scrubbing and optional `AntiTamper` key binding (Windows; `Default` profile). Opt in to `lazyMethodEncryption` to decrypt each type's methods lazily in its `.cctor`, or `jitHookMethodEncryption` (`win-x64` native packing) to leave IL encrypted in memory and decrypt on demand inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay).
+- **Reference Proxy:** Hides call targets and `newobj` allocations behind masked `_ftn`/`_fm` function-pointer tables, factory proxies, argument permutation with dummy `int` args, and `.cctor`-safe dispersal into existing internal user types. Out-of-module calls require `proxyExternalCalls`.
+
+### Dependency Embedding
+Compresses (Deflate) and salted-XOR-encrypts sibling `{AssemblyRef.Name}.dll` dependencies—walking transitive `AssemblyRef`s—as `Obfy.Embedded.*` resources loaded inside the caller's `AssemblyLoadContext`. Closed-set runs re-embed obfuscated sibling assemblies in topological post-order before saving. Gated off non-`Default` runtime profiles.
+
+### Watermark
+Embeds a customer/build identifier either as a pinned `Obfy.Runtime.WatermarkAttribute` (plaintext metadata) or, with opt-in `watermark.steganographic`, as an Encrypt-then-MAC (HMAC-SHA256 + salted-XOR) payload inside an opaque `HasFieldRVA` static field whose holder type is renamed.
 
 ### Metadata Removal
-Strips debug information, nine named compiler and debugger attributes (`CompilerGenerated`, `Nullable`, `NullableContext`, `DebuggerNonUserCode`, `DebuggerStepThrough`, `DebuggerHidden`, `DebuggerDisplay`, `DebuggerBrowsable`, `SuppressMessage`), and optionally XML documentation, reducing attack surface and file size. Your own attributes are kept.
+Strips debug information, 14 named compiler/debugger attributes (`CompilerGenerated`, `AsyncStateMachine`, `AsyncIteratorStateMachine`, `IteratorStateMachine`, `TupleElementNames`, `DebuggerNonUserCode`, `DebuggerStepThrough`, `DebuggerHidden`, `DebuggerDisplay`, `DebuggerBrowsable`, `DebuggerTypeProxy`, `DebuggerVisualizer`, `SuppressMessage`, `GeneratedCode`), and optionally XML documentation. Opt in separately to `stripNullabilityAttributes` (`NullableAttribute`/`NullableContextAttribute`), `stripAssemblyMetadata`, `stripParameterNames`, `pruneUnusedMetadata`, and `protection.antiMetadataAnalysis` (`Default` profile only: DOS/COFF/linker scrubbing, PE section name randomization preserving `.rsrc`, BSJB padding scrub, and a decoy non-standard CLI metadata stream). Your own attributes are kept.
+
+### Source Code Obfuscation (Roslyn)
+Obfuscates C# source files directly using 6 Roslyn passes (`SourceStringEncryptor`, `SourceConstantEncryptor`, `SourceAntiDebug`, `SourceControlFlowObfuscator`, `SourceSymbolRenamer`, `SourceMetadataRemoval`) with `.csproj`-aware `SourceProjectContext` discovery (compilation options, preprocessor symbols, and references without invoking MSBuild) and IVT-safe helper names.
 
 ### Obfuscation Reports
 Generate detailed HTML or JSON reports with statistics, file size comparison, processing times, and warnings.
@@ -219,8 +234,12 @@ Merge multiple assemblies into a single output before obfuscation. Internalize m
 obfy App.dll Lib1.dll Lib2.dll --merge -o output/
 ```
 
-### Native packing (win-x64)
-With `packing.enabled` (config-only; off in every preset), Obfy replaces the obfuscated PE with a framework-dependent native Windows host. User IL is AES-256-CBC ciphertext in an overlay. Set `packing.rid` to `portable` for the previous managed `{name}.launcher.exe`. Closed-set / solution runs pack each entry-point output. Not Pre-JIT, not self-contained, not ARM64. Packing hides the managed PE on disk; the key is in the overlay — this is obfuscation, not confidentiality.
+### Packing (multi-RID native host & portable launcher)
+With `packing.enabled` (config-only; off in every preset), Obfy supports four native CLR-host RIDs (`win-x64` default, `win-arm64`, `linux-x64`, `osx-arm64`) plus `portable`:
+- **Native hosts (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`):** Replace the obfuscated PE with an unmanaged host (PE32+, ELF64, or Mach-O 64-bit) carrying a v3 148-byte header + **AES-256-GCM** encrypted payload overlay, an encrypted embedded `BOOTSTRAP`, `.runtimeconfig.json` SHA-256 TOCTOU lock, and host integrity digest forwarding to `AntiTamper`. Supports `packing.hostPath` (overrides `OBFY_NATIVE_HOST_PATH` and embedded hosts), opt-in `packing.selfContained` + `packing.runtimeRoot` (strict app-local `dotnet_root` resolution that fails closed instead of using a machine-wide runtime), and `protection.jitHookMethodEncryption` on `win-x64` (`OJT1` on-demand JIT decryption overlay).
+- **Portable (`portable`):** Leaves the obfuscated PE in place and writes a 5-stage compressed (`DeflateStream`), AES-256-GCM-encrypted, self-obfuscated managed `{name}.launcher.exe` (`ManagedLauncherPacker`) beside it.
+
+Closed-set / solution runs pack each entry-point output. Requires an entry point (and a .NET 8+ payload for native hosts). Packing hides the managed PE on disk; the decryption key shares live in the binary — this is obfuscation, not confidentiality.
 
 ## Configuration
 
@@ -302,7 +321,7 @@ Check out the [examples](examples/) folder:
     obfy dist/MyApp.dll -l standard -o dist/
 ```
 
-Obfy writes only the protected assembly (plus a `.runtimeconfig.json` when `packing.enabled` is set), so keep sidecar `.runtimeconfig.json`, `.deps.json`, and dependency files alongside the output (as shown above, or copy them after `-o dist/`). Use `-l standard` on Linux (or disable `methodEncryption` and `antiDump` in `obfy.json`), as `-l aggressive` enables Windows-only `kernel32` protections whose encrypted method bodies stay undecrypted off Windows.
+Obfy writes only the protected assembly (plus a `.runtimeconfig.json` when `packing.enabled` is set, and `link.xml` for `UnityIl2Cpp` when helpers are injected), so keep sidecar `.runtimeconfig.json`, `.deps.json`, and dependency files alongside the output (as shown above, or copy them after `-o dist/`). Use `-l standard` on Linux/macOS (or disable `methodEncryption` and `antiDump` in `obfy.json`), as `-l aggressive` enables Windows-only `kernel32` protections whose encrypted method bodies stay undecrypted off Windows. Multi-RID native packing supports `linux-x64` and `osx-arm64` directly.
 
 ## Contributing
 

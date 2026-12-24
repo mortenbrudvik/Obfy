@@ -38,16 +38,16 @@ obfy <input>... [options]
 | `--string-encrypt` | | Enable string encryption | Off |
 | `--control-flow` | | Enable control flow obfuscation | Off |
 | `--rename` | | Enable symbol renaming | Off |
-| `--anti-debug` | | Enable anti-debugging protection | Off |
+| `--anti-debug` | | Enable cross-platform anti-debugging protection (`kernel32`/`ntdll` on Windows, `/proc/self/status` `TracerPid` on Linux, guarded 64-bit `sysctl` `P_TRACED` on macOS, managed `Debugger`, profiler/`DOTNET_STARTUP_HOOKS`, optional `antiDebugStealth` via config) | Off |
 | `--anti-tamper` | | Enable anti-tamper protection | Off |
 | `--anti-decompiler` | | Enable anti-decompiler protection | Off |
-| `--anti-dump` | | Enable anti-dump (PE wipe + in-process MiniDump hook, Windows) | Off |
+| `--anti-dump` | | Enable anti-dump (expanded PE wipe + atomic in-process `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch, Windows x86/x64/ARM64) | Off |
 | `--watermark-id <id>` | | Enable watermarking and set `watermark.id` (trimmed; whitespace-only is an error) | Off |
-| `--virtualize` | | Enable IL virtualization of eligible methods (no EH/generics/byref/custom structs/ctors; gated off NativeAOT / IL2CPP / Blazor WASM) | Off |
+| `--virtualize` | | Enable Tier-3 polymorphic Approach-B IL virtualization (12 decoy traps, EH, `switch`, closed generics, structs, `byref`, encrypted pools, 8 superoperators; runs via reflection-free static IL dispatch on all 4 runtime profiles; note: CLI `--help` text in `CliOptions.cs` may still lag behind current engine gating) | Off |
 | `--incremental` | | Skip re-obfuscation when input and settings are unchanged and the output is still the file the last run wrote. The cache file next to the output holds counts and hashes, never names. Single assembly or merge only: a closed set (several assemblies, a solution or project) or C# source is built in full and the run says so once in a warning; also not used when the output replaces the input. `--map` rebuilds when the earlier run renamed symbols, `--report` also when it skipped items or raised warnings. Changing the output after the run (Authenticode-signing it, or a post-build step that touches it) makes the next run build it again (`docs/Configuration.md`) | Off |
 | `--reference-proxy` | | Enable reference proxy. A method with more than 16 parameters stays a direct call, and a call the proxy cannot forward stays direct instead of failing the run | Off |
 | `--proxy-external` | | Also proxy selected out-of-module calls (enables `--reference-proxy`). Skips compiler and interop types, including nested types, plus pointers, by-refs, generics, varargs and constructors. A known value-type instance call is proxied by reference; an unknown receiver or `callvirt` on a value type stays direct | Off |
-| `--encrypt-methods` | | Encrypt method IL in the PE image (Windows) | Off |
+| `--encrypt-methods` | | Encrypt method IL in the PE image using a per-method CSPRNG/ARX stream cipher with an encrypted RVA table (Windows `VirtualProtect`; config adds `lazyMethodEncryption` and `win-x64` `jitHookMethodEncryption`) | Off |
 | `--no-string-encryption` | | Disable string encryption | Off |
 | `--no-symbol-renaming` | | Disable symbol renaming | Off |
 | `--no-control-flow` | | Disable control flow obfuscation | Off |
@@ -65,9 +65,15 @@ obfy <input>... [options]
 | `--version` | | Show version information | |
 | `--help` | `-h`, `-?` | Show help | |
 
-**Config-only (no CLI flags):** `packing.enabled` / `packing.rid`, `signing`, `runtimeProfile`, `dependencyEmbedding`, `symbolRenaming.preserveXaml`, `inclusions`, `watermark` (except `--watermark-id`), nested anti-decompiler junk counts, encryption algorithms, control-flow mode/intensity, naming mode, `metadata.removeAttributes`, and `metadata.stripDocumentation`. `--strip-metadata` only sets `removeDebugInfo`. `--virtualize` and `--incremental` turn those features on; `maxMethods` and cache behavior stay in the config file. There is no `--pack` flag.
+**Config-only (no CLI flags):**
+- **Strings & constants:** `stringEncryption.inlineStrings`, `stringEncryption.cacheStrings`, `stringEncryption.unmanagedStrings`, `constantEncryption.enableMbaExpressions`, encryption algorithms, `minStringLength`, thresholds.
+- **Control flow:** `controlFlow.outlineMethods`, mode, intensity.
+- **Symbol renaming:** `symbolRenaming.preserveXaml`, `symbolRenaming.rewriteXaml`, `symbolRenaming.overloadInduction`, `symbolRenaming.renameEntryPoint`, `symbolRenaming.renameInternalVirtuals`, naming mode.
+- **Protection:** `protection.antiDebugStealth`, `protection.antiMetadataAnalysis`, `protection.antiTamper.verifyInMemoryIl`, `protection.lazyMethodEncryption`, `protection.jitHookMethodEncryption`, `protection.nativeOffload`, nested anti-decompiler junk counts.
+- **Metadata & watermark:** `metadata.removeAttributes`, `metadata.stripDocumentation`, `metadata.stripAssemblyMetadata`, `metadata.stripParameterNames`, `metadata.pruneUnusedMetadata`, `metadata.stripNullabilityAttributes`, `watermark.steganographic` (CLI only exposes `--watermark-id` and `--strip-metadata`, which sets `removeDebugInfo`).
+- **Packing & runtime:** `packing.enabled`, `packing.rid` (`win-x64` | `win-arm64` | `linux-x64` | `osx-arm64` | `portable`), `packing.hostPath`, `packing.selfContained`, `packing.runtimeRoot`, `signing`, `runtimeProfile`, `dependencyEmbedding`, `inclusions`, `virtualization.maxMethods`, and cache behavior (`--virtualize` and `--incremental` only toggle enabled on). There is no `--pack` flag.
 
-**Breaking:** `packing.enabled` now emits a native win-x64 host that replaces the obfuscated PE. Set `packing.rid` to `portable` for the previous managed `{name}.launcher.exe`. Closed-set / solution / `obfy A.dll B.dll` packs each entry-point output.
+**Packing output & sidecars:** `packing.enabled` defaults to `win-x64`, replacing the obfuscated PE with a native CLR-host stub and `{name}.runtimeconfig.json`. Other native RIDs (`win-arm64`, `linux-x64`, `osx-arm64`) emit native hosts for that target; POSIX targets (`linux-x64`, `osx-arm64`) produce **extensionless** binaries (cross-packing from Windows logs a `chmod +x` reminder). Setting `packing.selfContained: true` configures the native host to resolve a bundled .NET runtime strictly from app-local locations (app directory or `runtime/` subfolder) and fail closed rather than using a machine-wide runtime. Set `packing.rid` to `portable` for the compressed, AES-256-GCM encrypted, 5-stage self-obfuscated managed `{name}.launcher.exe` sidecar. Closed-set / solution / `obfy A.dll B.dll` packs each entry-point output.
 
 ### config generate
 
@@ -284,6 +290,10 @@ obfy MyApp.dll -v -o output/
 
 `obfy App.dll Lib.dll` without a solution/project is still a closed set (same rename consistency as a solution drop). `--merge` still merges. Without an output folder, both the CLI and the desktop app write `obfy-out/` next to the `.sln`/`.slnx`/project file for a solution or project (or next to the first assembly for loose assemblies), and write `{name}.merged{ext}` next to the first input for a merge. With an explicit output folder, the CLI keeps the first input's name for a merge, whereas the desktop app still writes `{name}.merged{ext}` to avoid overwriting an input if the input's own folder is chosen.
 
+### Source Mode (`.cs` / `.csproj`)
+
+When given C# source inputs, Obfy runs **6 Roslyn source passes** (`SourceStringEncryptor`, `SourceConstantEncryptor`, `SourceControlFlowObfuscator`, `SourceAntiDebug`, `SourceSymbolRenamer`, `SourceMetadataRemoval`). When a `.csproj` is present, `SourceProjectContext` reads `TargetFramework`/`TargetFrameworks`, `DefineConstants`, `LangVersion`, `Nullable`, `AllowUnsafeBlocks`, `HintPath`, recursive `ProjectReference`s, and `obj/project.assets.json` NuGet packages (filtering `obj/` and `bin/` sources) without loading MSBuild into process.
+
 ## Exit Codes
 
 | Code | Description |
@@ -311,7 +321,7 @@ Obfy stores configuration and logs in the following locations:
 | UI preferences | `%APPDATA%\Obfy\ui-preferences.json` (last output folder and the symbol-map toggle). The desktop app clears a saved folder that no longer exists. A desktop `-o` path is used for that session and is not saved. `OBFY_UI_PREFERENCES` overrides the file path |
 | Logs | `LocalApplicationData/Obfy/Logs/` (`%LOCALAPPDATA%\Obfy\Logs\` on Windows) |
 
-The desktop app (WPF shell with WebView2), method IL encryption (`VirtualProtect`), and anti-dump MiniDump hook are Windows-only. The CLI can obfuscate assemblies on any OS; PE-level Windows protections warn or no-op off-Windows.
+The desktop app (WPF shell with WebView2), `VirtualProtect`-based method IL encryption (`win-x64` JIT hook when native-packed), and anti-dump `MiniDumpWriteDump` patching (Windows x86/x64/ARM64) are Windows-only. The CLI can obfuscate assemblies and C# sources on any OS; **`AntiDebug` runs cross-platform** (Linux `/proc/self/status` `TracerPid`, guarded 64-bit macOS `libc!sysctl` `P_TRACED`, Windows `kernel32`/`ntdll`, plus managed `Debugger` and profiler/`DOTNET_STARTUP_HOOKS` checks), and `NativePacker` supports multi-RID `win-x64`, `win-arm64`, `linux-x64`, and `osx-arm64` native hosts. Windows-only PE protections warn or no-op off-Windows.
 
 ## See Also
 

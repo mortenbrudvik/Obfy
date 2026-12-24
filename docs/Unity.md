@@ -6,14 +6,24 @@ Obfy can obfuscate Unity **Mono** player assemblies. IL2CPP compiles managed cod
 
 Set `runtimeProfile` to `UnityIl2Cpp` (the wizard Game/Unity preset does this). That **disables**:
 
-- Method IL encryption (`VirtualProtect`)
+- Method IL encryption (`VirtualProtect` / `jitHookMethodEncryption`)
+- Unmanaged pointer strings (`stringEncryption.unmanagedStrings`)
 - Anti-dump PE wipe
 - Anti-tamper (runtime integrity checking cannot hash an IL DLL on disk under IL2CPP)
+- Anti-metadata PE hardening (`protection.antiMetadataAnalysis`)
+- Pre-JIT native offloading (`protection.nativeOffload`)
 - Dependency embedding (`AssemblyResolve`)
-- Virtualization (the managed VM uses `MethodBase.Invoke`)
-- Native packing (the framework-dependent host stub is not used on IL2CPP)
+- Native packing (the native host stub is not used on IL2CPP)
+- XAML/BAML rewriting (`symbolRenaming.rewriteXaml`)
 
-**Safe to keep:** symbol renaming (with `UnityEngine` / `UnityEngine.*` / `Unity` / `Unity.*` exclusions), string/constant encryption, control flow, reference proxy (in-module). `UnityIl2Cpp` omits `kernel32` P/Invoke from anti-debug; managed `Debugger` / TickCount checks can still run. Leave anti-debug off for IL2CPP unless you have confirmed the player still runs. Each protection the profile turns off is logged as a run warning, and your stored values are kept.
+**Virtualization stays enabled on `UnityIl2Cpp`:** instead of `MethodBase.Invoke` reflection, `Virtualization` emits reflection-free static IL dispatch adapters (`OBF-033`) with direct IL call edges so IL2CPP and UnityLinker can compile and trace virtualized calls without dynamic reflection. Targets are restricted to statically dispatchable members, and `virtualization` remains opt-in (off in every preset).
+
+**Safe to keep:** symbol renaming (with `UnityEngine` / `UnityEngine.*` / `Unity` / `Unity.*` exclusions), string/constant encryption (including `inlineStrings`, Int32 binary arithmetic MBA, and Int32/Int64 constant-splitting MBA), control flow (including `outlineMethods`), reference proxy (in-module), and static-dispatch virtualization. `UnityIl2Cpp` omits `kernel32` P/Invoke from anti-debug; managed `Debugger` / TickCount / profiler checks can still run. Leave anti-debug off for IL2CPP unless you have confirmed the player still runs. Each protection the profile turns off is logged as a run warning, and your stored values are kept.
+
+## Automatic exclusions and `link.xml`
+
+- **Automatic Unity exclusions (`PlatformExclusions`):** Under `UnityIl2Cpp`, Obfy automatically preserves serialized fields (`[SerializeField]`) and Unity lifecycle callbacks (`Awake`, `Start`, `Update`, etc.) on `MonoBehaviour` / `ScriptableObject` subclasses from **symbol renaming** while still protecting their method bodies with other enabled passes.
+- **Automatic `link.xml` generation (`UnityLinkXmlGenerator`):** When `runtimeProfile` is `UnityIl2Cpp` and Obfy injects one or more runtime helper types, it automatically writes or merges a deterministic `link.xml` file beside the obfuscated output assembly containing the final post-rename helper type names so Unity IL2CPP Managed Code Stripping does not remove decryptors, VM dispatchers, or helpers.
 
 ## Config
 

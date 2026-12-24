@@ -1,6 +1,6 @@
 # Obfy Product Roadmap & Backlog
 
-A strategic development plan. Pipeline protection through 2.0.0 is **done** (2.0.0 is the next release; 1.3.0 is the latest published), including the native win-x64 FDD packing stub and general IL virtualization v1. Remaining work is platform depth, Pre-JIT / other-RID / self-contained packing, and remaining VM surface (EH/generics/byref and Approach B handler generation).
+A strategic development plan. Pipeline protection through **2.0.0** and all **45/45** hardening & technique backlog items (`OBF-001`..`OBF-045`, [Obfuscation-Backlog.md](Obfuscation-Backlog.md)) are **done** on `main` (`e462c1a`, unreleased beyond v2.0.0), including multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` packing, `JitHookMethodEncryption`, opt-in Pre-JIT `NativeOffload` (x64 leaf emitter), Tier-3 polymorphic Approach-B VM across all 4 runtime profiles, `RewriteXaml` (BAML + `.xaml`), `AntiDump` ARM64 + `dbgcore.dll`, Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, and the 6-pass `.csproj`-aware Roslyn source pipeline. Remaining work focuses on platform/CI verification (`.NET 11`, Unity player, MAUI iOS/Android), IDE/MSBuild packaging, and targeted stretch extensions.
 
 ---
 
@@ -18,25 +18,26 @@ Assembly pipeline (priority order):
 
 | Priority | Technique | Status |
 |----------|-----------|--------|
-| 8 | Dependency embedding (`Obfy.Embedded.*` + AssemblyResolve) | Shipped (1.3.0) |
-| 10 | String encryption (AES-256 / XOR, index XOR, resource strings) | Shipped |
-| 11 | Constant encryption | Shipped |
-| 15 | Resource encryption | Shipped |
-| 18 | Anti-debug (`IsAttached`, `IsLogging`, kernel32, scatter, timing) | Shipped |
-| 19 | Anti-dump (PE wipe + in-process MiniDump hook, Windows x86/x64) | Shipped (1.3.0) |
-| 20 | Anti-decompiler (junk types, `SuppressIldasm`, decoy attributes) | Shipped |
-| 21 | Watermark (`WatermarkAttribute`) | Shipped |
-| 22 | Anti-tamper (whole-file SHA-256) | Shipped |
-| 24 | Virtualization (eligible methods; gated off NativeAOT / IL2CPP / Blazor WASM; no EH/generics/byref/custom structs/ctors) | Shipped (unreleased; general VM v1) |
-| 25 | Method IL encryption (per-method XOR in PE, decrypt at load) | Shipped (1.3.0) |
-| 30 | Control flow (CFG flatten + opaque predicates; helpers included) | Shipped |
-| 40 | Reference proxy (`calli` trampolines; optional external) | Shipped (1.3.0) |
-| 50 | Symbol renaming (types, methods, fields, properties, events, namespaces) | Shipped |
-| 90 | Metadata removal | Shipped |
+| 8 | Dependency embedding (`Obfy.Embedded.*`, `DeflateStream` + salted XOR, transitive refs, caller `AssemblyLoadContext`) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
+| 10 | String encryption (salted ARX / AES-256, caller-derived salts, `cacheStrings`, `inlineStrings`, `unmanagedStrings`) | Done (`main` @ `e462c1a`) |
+| 11 | Constant encryption (stateless 4-round ARX in `Xor` mode, `.cctor`-cached `Aes256`, opt-in Int32 binary arithmetic MBA & Int32/Int64 constant-splitting MBA) | Done (`main` @ `e462c1a`) |
+| 15 | Resource encryption (hashed resource names, per-resource SHA-256 keys) | Done (`main` @ `e462c1a`) |
+| 18 | Anti-debug (targeted threshold + 500ms throttle, `kernel32`/`ntdll`, Linux `TracerPid`, macOS `sysctl`, `DOTNET_STARTUP_HOOKS`, opt-in `antiDebugStealth`) | Done (`main` @ `e462c1a`) |
+| 19 | Anti-dump (expanded PE wipe + atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch, Windows x86/x64/ARM64) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
+| 20 | Anti-decompiler (live-method `filter`/dead `switch`/irreducible loops, optional junk types, `SuppressIldasm`, decoy attributes) | Done (`main` @ `e462c1a`) |
+| 21 | Watermark (`WatermarkAttribute` or opt-in `steganographic` HMAC-SHA256 `HasFieldRVA` payload) | Done (`main` @ `e462c1a`) |
+| 22 | Anti-tamper (SHA-256, Authenticode exclusion, integrity-bound key bridge, opt-in `verifyInMemoryIl`, host digest forwarding) | Done (`main` @ `e462c1a`) |
+| 23 | Native offload (`protection.nativeOffload`, opt-in experimental pre-JIT Win64/SysV AMD64 `W^X` leaf emitter; `Default` x64 profile) | Done (`main` @ `e462c1a`) |
+| 24 | Virtualization (Tier-3 polymorphic Approach-B VM: 12 decoy traps, EH, `switch`, closed generics, structs, `byref`, static dispatch across all 4 profiles) | Done (`main` @ `e462c1a`) |
+| 25 | Method IL encryption (v2 CSPRNG ARX stream cipher, encrypted RVA table, scrub; opt-in `lazyMethodEncryption` & `win-x64` `jitHookMethodEncryption`) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
+| 30 | Control flow (`OpCodes.Switch` dispatcher, shuffled blocks, XOR-delta/branchless, EH-internal, live-var predicates, opt-in `outlineMethods`) | Done (`main` @ `e462c1a`) |
+| 40 | Reference proxy (4 buckets + internal dispersal, `_ftn`/`_fm` pointer tables, `newobj` factories, arg permutation, dummy args, optional external) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
+| 50 | Symbol renaming (`GenericParam`, `overloadInduction`, `renameEntryPoint`, `renameInternalVirtuals`, `rewriteXaml` BAML/`.xaml`, `preserveXaml`) | Done (`main` @ `e462c1a`) |
+| 90 | Metadata removal (`removeDebugInfo`, `removeAttributes`, `stripDocumentation`, `stripAssemblyMetadata`, `stripParameterNames`, `pruneUnusedMetadata`, `stripNullabilityAttributes`) | Done (`main` @ `e462c1a`) |
 
-Source mode is a subset: strings, renaming, control flow only. `[Obfuscation]` is honored in both modes.
+Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEncryptor`, `SourceControlFlowObfuscator`, `SourceAntiDebug`, `SourceSymbolRenamer`, `SourceMetadataRemoval`) with `.csproj`-aware `SourceProjectContext`. `[Obfuscation]` is honored in assembly mode and across source passes (except `SourceMetadataRemoval`, which strips documentation/comments/regions directly).
 
-**Still true:** method encryption skips generics and is Windows-only. Anti-dump MiniDump hook is in-process x86/x64 only. Virtualization skips EH, generic methods/types/calls, byref, custom structs/`Nullable<T>`, switch, constructors, typeof (`ldtoken`), interpolators that allocate `DefaultInterpolatedStringHandler`, and `using` / enumerator-struct foreach; gated off NativeAOT / IL2CPP / Blazor WASM; per-build encoding, not a unique generated VM. Packing is a native win-x64 FDD CLR-host stub (not Pre-JIT, not self-contained, not ARM64). Unity / Blazor / MAUI are recipes, not first-class plugins.
+**Still true (honest caveats):** `MethodEncryption` still skips generics and uses Windows `VirtualProtect` (or `win-x64` `jitHookMethodEncryption` inside `Obfy.NativeHost`; POSIX/ARM64 JIT hooks are not yet implemented). `AntiDump`'s `MiniDumpWriteDump` patch is in-process Windows x86/x64/ARM64 (`dbghelp.dll` + `dbgcore.dll`) — external dumpers (ProcDump, Task Manager, `ReadProcessMemory`) remain unaffected. `NativeOffload` is experimental opt-in x64 pure static primitive integer leaf code (no floating-point or ARM64 emitter yet). `RewriteXaml` handles WPF BAML and embedded `.xaml` resources; WinUI `.xbf` v2 binary resources stay on `preserveXaml`/exclusions. `Packing.SelfContained` resolves an app-local `dotnet_root` / `runtime/` directory (not a single-file self-contained bundle). Unity / Blazor / MAUI remain recipes and CLI workflows rather than Editor plugins or real device CI players, and the startup test matrix currently stops at `net10.0` (no `net11.0` scenario job yet).
 
 ---
 
@@ -44,10 +45,10 @@ Source mode is a subset: strings, renaming, control flow only. `[Obfuscation]` i
 
 | Priority | Definition | Target |
 |----------|------------|--------|
-| **P0** | Next release — general VM wiring and remaining Unreleased notes | next tag after 1.3.0 |
-| **P1** | Near-term — platform recipes → tested support | following minor |
-| **P2** | Mid-term — tooling expansion | later minor |
-| **P3** | Later — advanced / high-cost protection | v2.0+ |
+| **P0** | Complete — core pipeline + all Wave 1–3 hardening items (`OBF-001`..`OBF-045`) | Done on `main` (`e462c1a`) |
+| **P1** | Near-term — platform/CI verification (`.NET 11`, real players) & tooling | Next minor |
+| **P2** | Mid-term — VS Code TaskProvider, MSBuild `PackageReference`, stretch rewriting | Later minor |
+| **P3** | Later — stretch native/dump resistance (external dumpers, single-file bundle) | Future |
 
 ---
 
@@ -61,21 +62,21 @@ Source mode is a subset: strings, renaming, control flow only. `[Obfuscation]` i
 | PF-02 | Constant encryption | P0 | Low | Medium | ✅ Done |
 | PF-03 | Anti-tamper detection | P1 | Medium | High | ✅ Done |
 | PF-04 | Anti-decompiler | P1 | Medium | Medium | ✅ Done |
-| PF-05 | Anti-dump PE-header wipe | P2 | Medium | Medium | ✅ Done (not dumper-hook parity) |
-| PF-07 | Method IL encryption | P2 | High | High | ✅ Done (XOR, Windows, no generics) |
+| PF-05 | Anti-dump PE-header wipe | P2 | Medium | Medium | ✅ Done (expanded wipe + `dbghelp`/`dbgcore` x86/x64/ARM64; external dumpers unaffected) |
+| PF-07 | Method IL encryption | P2 | High | High | ✅ Done (v2 CSPRNG ARX stream cipher, lazy per-type, `win-x64` JIT hook; skips generics) |
 | PF-10 | Harden runtime helpers | P0 | Medium | High | ✅ Done |
 | PF-14 | Control-flow polish | P0 | Low | Medium | ✅ Done |
-| PF-12 | Stronger anti-debug | P0 | Medium | High | ✅ Done |
-| PF-13 | Method encryption 1.1 | P0 | Medium | High | ✅ Done (per-method keys + skip warnings) |
+| PF-12 | Stronger anti-debug | P0 | Medium | High | ✅ Done (`ntdll`, `TracerPid`, `sysctl`, `DOTNET_STARTUP_HOOKS`, `antiDebugStealth`, 500ms throttle) |
+| PF-13 | Method encryption 1.1 | P0 | Medium | High | ✅ Done (CSPRNG ARX stream cipher, encrypted RVA table, scrub, lazy + JIT hook) |
 | PF-11 | `[Obfuscation]` + include/exclude rules | P1 | Medium | High | ✅ Done |
-| PF-17 | Safer default exclusions (JSON/XML/WPF/COM) | P1 | Low | High | ✅ Done |
-| PF-16 | NativeAOT / Unity protection gating | P1 | Low | Medium | ✅ Done (`runtimeProfile`) |
-| PF-15 | Optional external call proxies | P2 | Medium | Medium | ✅ Done (`proxyExternalCalls`) |
-| PF-06 | Watermarking | P2 | Low | Low | ✅ Done |
+| PF-17 | Safer default exclusions (JSON/XML/WPF/COM) | P1 | Low | High | ✅ Done (plus opt-in `rewriteXaml` for BAML + `.xaml`) |
+| PF-16 | NativeAOT / Unity protection gating | P1 | Low | Medium | ✅ Done (`runtimeProfile` + static VM dispatch across all 4 profiles) |
+| PF-15 | Optional external call proxies | P2 | Medium | Medium | ✅ Done (`proxyExternalCalls`, `_ftn`/`_fm` tables, arg permutation, dispersal) |
+| PF-06 | Watermarking | P2 | Low | Low | ✅ Done (attribute + opt-in `steganographic` HMAC-SHA256 payload) |
 | PF-18 | Anti-de4dot signatures | P2 | Low | Low | ✅ Done (detector bait; does not block de4dot) |
-| PF-19 | Dumper-hook anti-dump | P3 | High | Medium | ✅ Partial (in-process MiniDumpWriteDump `0xC3` only) |
-| PF-08 | Code virtualization | P3 | Very High | High | ✅ Done (general VM v1). Remaining: EH/generics/byref and Approach B handler generation |
-| PF-09 | Native code generation | P3 | Very High | Medium | ✅ Done (native win-x64 FDD CLR-host stub). Remaining Future: Pre-JIT / other RIDs / self-contained |
+| PF-19 | Dumper-hook anti-dump | P3 | High | Medium | ✅ Partial (in-process `dbghelp` + `dbgcore` `MiniDumpWriteDump` patch on Windows x86/x64/ARM64; external dumpers unaffected) |
+| PF-08 | Code virtualization | P3 | Very High | High | ✅ Done (Tier-3 polymorphic Approach-B VM: 12 decoy traps, EH, `switch`, closed generics, structs, `byref`, static dispatch across all 4 profiles) |
+| PF-09 | Native code generation | P3 | Very High | Medium | ✅ Done (multi-RID `Obfy.NativeHost` for `win-x64`/`win-arm64`/`linux-x64`/`osx-arm64`, `SelfContained` `dotnet_root`, `JitHookMethodEncryption`, opt-in Pre-JIT x64 leaf `NativeOffload`) |
 
 ### Developer experience
 
@@ -92,10 +93,10 @@ Source mode is a subset: strings, renaming, control flow only. `[Obfuscation]` i
 
 | ID | Feature | Priority | Effort | Value | Status |
 |----|---------|----------|--------|-------|--------|
-| PS-01 | Unity support (Mono / IL2CPP tested) | P2 | Medium | High | ✅ Partial (recipe + `UnityIl2Cpp` profile + stub-assembly test; no Editor plugin) |
-| PS-02 | Xamarin/MAUI support | P2 | Medium | Medium | ✅ Partial (recipe + `preserveXaml` + Windows MAUI test when workload is present; no MAUI profile; iOS/Android untested) |
-| PS-03 | Blazor WebAssembly | P2 | Low | Medium | ✅ Partial (recipe + `BlazorWasm` profile + published `_framework` DLL test) |
-| PS-04 | NativeAOT compatibility | P2 | High | Medium | ✅ Partial (gating via `NativeAot` + obfuscate-then-`PublishAot` exe test) |
+| PS-01 | Unity support (Mono / IL2CPP tested) | P2 | Medium | High | ✅ Partial (recipe + `UnityIl2Cpp` + static VM dispatch + auto exclusions + `UnityLinkXmlGenerator` `link.xml` + stub test; no Editor plugin / Development Player) |
+| PS-02 | Xamarin/MAUI support | P2 | Medium | Medium | ✅ Partial (recipe + `preserveXaml` + `rewriteXaml` for embedded `.xaml` + Windows MAUI test; no MAUI profile; iOS/Android untested) |
+| PS-03 | Blazor WebAssembly | P2 | Low | Medium | ✅ Partial (recipe + `BlazorWasm` + Webcil v0/v1 `.wasm` unwrap/rewrap + static VM dispatch + published `_framework` test; no real browser E2E) |
+| PS-04 | NativeAOT compatibility | P2 | High | Medium | ✅ Partial (`NativeAot` + static VM dispatch + `InlineStrings` + MBA + `OutlineMethods` + obfuscate-then-`PublishAot` exe test; WinUI `.xbf` stays on exclusions) |
 
 ### Utility features
 
@@ -123,9 +124,9 @@ Source mode is a subset: strings, renaming, control flow only. `[Obfuscation]` i
 
 ## Open work
 
-### Next tag (cut Unreleased)
+### Next tag (unreleased on `main` @ `e462c1a`)
 
-1.3.0 already shipped the pipeline items above. Still Unreleased-on-main: native win-x64 FDD packing stub, general IL virtualization v1, Store/OIDC packaging notes.
+v2.0.0 shipped the native `win-x64` FDD stub and VM v1. Unreleased on `main` (`e462c1a`): **all 45/45 `OBF-001`..`OBF-045` items**, including Wave 1–12C hardening, integrity-bound keys, stateless ARX constants, `UnmanagedStrings`, `AntiMetadataAnalysis`, `RewriteXaml` (BAML + `.xaml`), Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, Tier-3 polymorphic Approach-B VM across all 4 profiles, 6-pass `.csproj`-aware source mode, `LazyMethodEncryption`, `JitHookMethodEncryption` (`win-x64`), multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` (`dotnet_root`), and opt-in Pre-JIT `NativeOffload` (x64 leaf emitter).
 
 ### DX-03: VS Code beyond the stub
 
@@ -133,27 +134,20 @@ Source mode is a subset: strings, renaming, control flow only. `[Obfuscation]` i
 
 ### Testing: remaining coverage gaps
 
-Engine + SDK fixtures (WPF, console, WinForms, examples, merge, Unity stub) run on default CI. FlaUI (`QT-04`, `Category=UI`) runs on the Windows CI job. Coverage CI is wired (`QT-03`). Platform tests run from `platform.yml` (NativeAOT on pull requests; the full set weekly). Remaining: Unity Development Player, MAUI iOS/Android. Plan: [Testing-Roadmap.md](Testing-Roadmap.md).
+Engine, Wave 1–12C suites, and SDK fixtures (WPF including `WpfRewriteTests`, console, WinForms, examples, merge, Unity stub) run on default CI. FlaUI/Playwright (`QT-04`, `Category=UI`) runs on the Windows CI job. Coverage CI is wired (`QT-03`). Platform tests run from `platform.yml` (NativeAOT on pull requests; the full set weekly). Remaining: `.NET 11` startup scenario test, Unity Development Player, Blazor browser E2E, and MAUI iOS/Android. Plan: [Testing-Roadmap.md](Testing-Roadmap.md).
 
-### PS-01 / PS-02 / PS-03: real platform tests
+### PS-01 / PS-02 / PS-03 / PS-04: real platform & player tests
 
-`TR-30`–`TR-33` landed: published Blazor `_framework` DLLs, NativeAOT obfuscate-then-publish, MAUI Windows (obfuscates the Windows TFM; does not launch the app), Unity stub in default CI. Do not claim first-class Unity/MAUI/Blazor support until a Unity Development Player and MAUI iOS/Android jobs exist.
+`TR-30`–`TR-33` plus Waves 3–10 landed Webcil v0/v1 `.wasm`, `UnityLinkXmlGenerator`, automatic Unity/Blazor exclusions, `RewriteXaml` (BAML + `.xaml`), and reflection-free static VM dispatch across all 4 profiles. Do not claim first-class Unity/MAUI/Blazor support until real Unity Development Player, published Blazor browser E2E, and MAUI iOS/Android jobs exist.
 
-### PS-04: NativeAOT beyond gating
+### Stretch / future ideas (unscheduled)
 
-`runtimeProfile: NativeAot` already disables `VirtualProtect` / anti-dump / AssemblyResolve. `NativeAotTests` obfuscates then `PublishAot`s and runs the exe (strings + run). Remaining: assert control-flow / in-module proxies on that native output.
-
-### PF-09 remaining: Pre-JIT / other RIDs / self-contained
-
-The native win-x64 FDD CLR-host stub is shipped. Remaining Future (do not schedule): Pre-JIT of user methods, win-x86 / ARM64 / ELF hosts, and a self-contained runtime. `packing.rid: portable` still emits the managed launcher.
-
-### PF-08 remaining: EH / generics / byref and Approach B
-
-General IL virtualization v1 ships eligible instance and static methods (CoreCLR; per-build permute+XOR). Remaining work is exception handlers, generic methods/types/calls, byref, custom structs/`Nullable<T>`, and Approach B handler generation. Do not grow the opcode set ad hoc.
-
-### PF-19 remaining: external dumpers
-
-In-process `MiniDumpWriteDump` `0xC3` does not stop ProcDump, Task Manager, `dbgcore`, or `ReadProcessMemory`. Stronger dump resistance is P3.
+- **WinUI `.xbf` v2 binary rewriting** (currently stays on `preserveXaml` / explicit exclusions).
+- **POSIX / ARM64 JIT hooks** (`JitHookMethodEncryption` is `win-x64` only today).
+- **Floating-point & ARM64 `NativeOffload`** (`NativeOffload` currently targets x64 pure static primitive integer leaf methods).
+- **Single-file self-contained native bundle** (`SelfContained` currently uses an adjacent `dotnet_root` / `runtime/` folder).
+- **External dumper resistance** (`PF-19`: in-process `dbghelp`/`dbgcore` patches do not block ProcDump, Task Manager, or `ReadProcessMemory`).
+- **MSBuild `PackageReference`** (in-graph build task beyond documented `Exec` snippets).
 
 ---
 
@@ -165,11 +159,14 @@ Foundation, protection plus, and developer experience. See changelog 1.1.0 / 1.2
 
 Shipped: resource/constant encryption, reports, WPF UI, anti-tamper, anti-decompiler, merge, a Visual Studio extension (since removed, see DX-02), config wizard, CLI/UI tests, coverage CI, FlaUI tests.
 
-### Unreleased on main (next tag)
+### Completed on `main` (`e462c1a`, Waves 1–12C, unreleased beyond v2.0.0) ✅
 
-Shipped in 1.3.0: anti-dump, reference proxy, method IL encryption, runtime-profile gating, managed-launcher packing, incremental cache, limited virtualization, MSIX, and the rest of the 1.3.0 changelog.
+All **45/45** items in [Obfuscation-Backlog.md](Obfuscation-Backlog.md) are complete:
 
-Unreleased packing: native win-x64 FDD CLR-host stub (`packing.enabled`; `portable` keeps the managed launcher). Unreleased virtualization: general IL VM v1 (`VirtualizationObfuscator` calls `Obfy.Runtime.Vm.Run`). Store Trusted Publishing / unsigned Store MSIX notes.
+- **Waves 1–2:** Critical pipeline/pass bug fixes (`OBF-001`..`OBF-015`), Integrity Encryption coupling 6 engines to `<AntiTamper>.UnmaskKey()` (5 in Waves 1–2 plus `NativeOffload` in Wave 12C), salted ARX ciphers, stateless zero-alloc constants (`Xor`), `OpCodes.Switch` + shuffled/EH-internal/branchless CFG, `ReferenceProxy` `_ftn`/`_fm` tables + permutation + dispersal, cross-platform `AntiDebug` (`ntdll`, `TracerPid`, `sysctl`, `DOTNET_STARTUP_HOOKS`, `antiDebugStealth`, 500ms throttle), `AntiDump` ARM64 + `dbgcore.dll`, `AntiTamper` Authenticode + `verifyInMemoryIl`, live-method `AntiDecompiler`, compressed encrypted `DependencyEmbedding` with ALC isolation, compressed 5-stage self-obfuscated `ManagedLauncherPacker`, and `GenericParam`/`EntryPoint`/`InternalVirtual` renaming + split metadata flags.
+- **Waves 3, 5 & 6:** `InlineStrings`, Int32 binary arithmetic MBA & Int32/Int64 constant-splitting MBA, `OutlineMethods`, `OverloadInduction`, steganographic HMAC-SHA256 watermarking, Webcil v0/v1 `.wasm` unwrap/rewrap + `UnityLinkXmlGenerator`, `LazyMethodEncryption`, and encrypted `BOOTSTRAP` + host digest forwarding.
+- **Waves 7–8:** `.csproj`-aware 6-pass Roslyn source mode (`SourceProjectContext`), `UnmanagedStrings`, `AntiMetadataAnalysis`, and **Tier-3 polymorphic Approach-B VM** (reflection-free static dispatch across all 4 profiles, 12 decoy traps, EH, `switch`, closed generics, custom structs, `byref`).
+- **Waves 10–12C:** Full **`RewriteXaml`** (BAML binary + embedded `.xaml` + `[XmlnsDefinition]` + DP/INPC/`[CallerMemberName]` rewriting), **`JitHookMethodEncryption`** (`ICorJitCompiler::compileMethod` on `win-x64`), multi-RID **`Obfy.NativeHost`** (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), **`SelfContained`** (`dotnet_root` / `runtime/`), and opt-in Pre-JIT **`NativeOffload`** (pure-C# IL-to-x64 `W^X` leaf emitter for Win64 + SysV AMD64).
 
 ### Phase 4: Protection hardening ✅ (on main)
 
@@ -179,28 +176,16 @@ PF-10, PF-14, PF-12, PF-13, QT-06 are implemented. See Techniques.md for current
 
 PF-11, PF-17, PF-16, UF-03 are implemented.
 
-### Phase 6: Platform expansion (next)
+### Next: Platform CI, DX & Stretch Extensions
 
 | Feature | Notes |
-|---------|--------|
-| PS-01 Unity | Real Mono + IL2CPP test projects on top of the existing recipe |
+|---------|-------|
+| `.NET 11` startup matrix | Add `net11.0` to `ProtectedConsoleStartupTests` |
+| PS-01 Unity | Real Mono + IL2CPP Development Player tests (beyond stub + `link.xml`) |
 | DX-03 VS Code | TaskProvider and marketplace path beyond the stub |
-| PS-03 Blazor WASM | Compatibility pass on published `_framework` DLLs |
-| PS-02 MAUI | iOS/Android run without method encryption / anti-dump |
-
-### Phase 7: Advanced protection (v2.0+)
-
-| Feature | Notes |
-|---------|--------|
-| PS-04 NativeAOT (real) | After gating, make remaining techniques AOT-safe |
-| PF-19 Dumper-hook anti-dump | Beyond in-process `MiniDumpWriteDump` `0xC3` |
-
-### Future (v3.0+)
-
-| Feature | Notes |
-|---------|--------|
-| PF-08 remaining: EH / generics / byref / Approach B | General VM v1 is done. Remaining: exception handlers, generic methods/types/calls, byref, and Approach B handler generation. |
-| PF-09 Native code generation | Pre-JIT / other RIDs / self-contained (v1 FDD stub is done) |
+| PS-03 Blazor WASM | Browser E2E test on published Webcil `_framework` outputs |
+| PS-02 MAUI | iOS/Android test projects |
+| Stretch protections | WinUI `.xbf` v2 rewriting, POSIX/ARM64 JIT hooks, floating-point/ARM64 `NativeOffload`, single-file self-contained bundle, external dumper resistance (`PF-19`) |
 
 ---
 
@@ -208,9 +193,10 @@ PF-11, PF-17, PF-16, UF-03 are implemented.
 
 | Tempting item | Why it waits |
 |---------------|--------------|
-| Remaining VM surface (EH/generics/byref, Approach B) | Highest remaining protection cost. v1 already covers typical methods. |
-| Pre-JIT / other-RID packing | Platform-specific, high maintenance. Native FDD stub already exists. |
-| Unity “support” | Wizard exclusions plus a recipe are not support. Test real players next. |
+| POSIX / ARM64 JIT hooks | Platform-specific internal CoreCLR ABI maintenance; `win-x64` JIT hook is already shipped. |
+| FP / ARM64 `NativeOffload` | High ABI/codegen cost; experimental x64 integer leaf emitter already exists. |
+| WinUI `.xbf` v2 rewriting | Undocumented binary format risk; `preserveXaml` and exclusions work safely today. |
+| Unity Editor plugin | Real Development Player CI verification comes first. |
 
 ---
 
@@ -220,7 +206,7 @@ PF-11, PF-17, PF-16, UF-03 are implemented.
 |---------|------------|------|
 | NativeAOT remaining techniques | PF-16 gating (done) | Over-claiming AOT safety. Keep PE tricks gated. |
 | Unity test projects | PF-16 (done) | Reflection-heavy plugins need extra exclusions. |
-| Remaining VM surface | PF-08 v1 (done) | Scope explosion. Do not expand opcodes ad hoc. |
+| Remaining stretch extensions | Tier-3 VM (`OBF-038`) & `NativeOffload` x64 leaf (`OBF-041`) done | Scope explosion and ABI maintenance (WinUI `.xbf` v2, POSIX/ARM64 JIT hooks, FP/ARM64 `NativeOffload`). |
 
 ---
 
@@ -232,7 +218,7 @@ PF-11, PF-17, PF-16, UF-03 are implemented.
 | next tag | Decompiler resistance + safe defaults | Decryptors/anti-debug not one-NOP; JSON sample works; AOT/IL2CPP do not get `VirtualProtect` |
 | later | Platform coverage | Unity Development Player + VS Code TaskProvider |
 | v2.0+ | Mid-tier extras | Stronger dump resistance, AOT-safe remaining techniques |
-| v3.0 | Commercial-grade option | Remaining VM surface (EH/generics/byref) and/or Pre-JIT packing, if demand holds |
+| v3.0 | Stretch extensions | WinUI `.xbf` v2 rewriting, POSIX/ARM64 JIT hooks, FP/ARM64 `NativeOffload`, and/or single-file self-contained bundle, if demand holds |
 
 ---
 
@@ -258,18 +244,18 @@ When shipping a phase, update:
 | VS Code TaskProvider (DX-03) | Yes | Stub already in `Src/Obfy.VSCode` |
 | Unity / MAUI / Blazor test projects | Yes | Recipes exist; need runnable apps |
 | Documentation | Yes | Always |
-| Remaining virtualization (EH/generics/byref, Approach B) | No | Needs architecture |
-| Pre-JIT / other-RID packing (PF-09 remaining) | No | Platform-specific |
+| POSIX / ARM64 JIT hooks & FP/ARM64 `NativeOffload` | No | Platform-specific CoreCLR ABI / codegen |
+| WinUI `.xbf` v2 rewriting | No | Undocumented binary format risk |
 
 ---
 
 ## Review schedule
 
 - **Per investigation / release:** adjust remaining P1/P2 if breakage data disagrees with this order
-- **Quarterly:** demand check before starting remaining PF-08 surface or a native packer
-- **Do not** restart competitive-analysis-driven checkbox work (Unity plugin, remaining VM surface) ahead of a real test project
+- **Quarterly:** demand check before starting stretch work (WinUI `.xbf` v2, POSIX/ARM64 JIT hooks, FP/ARM64 `NativeOffload`, or single-file self-contained bundling)
+- **Do not** restart competitive-analysis-driven checkbox work (Unity Editor plugin, extra native emitters) ahead of real platform test projects
 
 ---
 
-*Last updated: September 2026*
-*Based on: Competitive Analysis + protection investigation (2026-09) + docs accuracy pass*
+*Last updated: December 2026 (`main` @ `e462c1a`)*
+*Based on: Competitive Analysis + `OBF-001`..`OBF-045` completion (45/45 Done) + docs refresh*

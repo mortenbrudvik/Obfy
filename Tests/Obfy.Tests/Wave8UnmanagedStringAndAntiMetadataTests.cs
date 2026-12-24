@@ -495,19 +495,13 @@ public class Wave8UnmanagedStringAndAntiMetadataTests : IDisposable
 
             foreach (var type in mod.GetTypes())
             {
-                // ConstantEncryption runs after StringEncryption and injects <ConstantDecryptor>, whose
-                // guard clause legitimately carries "Invalid XOR payload or key.".
-                var isConstantDecryptor =
-                    type.Fields.Any(f => f.FieldType.FullName == "System.Int32[]") &&
-                    type.Fields.Any(f => f.FieldType.FullName == "System.Int64[]") &&
-                    type.Fields.Any(f => f.FieldType.FullName == "System.Double[]");
-
+                // ConstantEncryption runs after StringEncryption and injects <ConstantDecryptor>,
+                // which must carry zero plaintext ldstr instructions.
                 foreach (var m in type.Methods.Where(m => m.HasBody))
                 {
                     foreach (var ins in m.Body.Instructions.Where(i => i.OpCode == OpCodes.Ldstr))
                     {
-                        isConstantDecryptor.ShouldBeTrue($"Unexpected ldstr '{ins.Operand}' in {type.FullName}::{m.Name}");
-                        ins.Operand.ShouldBe("Invalid XOR payload or key.");
+                        throw new ShouldAssertException($"Unexpected ldstr '{ins.Operand}' in {type.FullName}::{m.Name}");
                     }
                 }
             }
@@ -666,11 +660,12 @@ public class Wave8UnmanagedStringAndAntiMetadataTests : IDisposable
         var eLfanew = (int)BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(0x3C));
         eLfanew.ShouldBeGreaterThan(0x40);
 
-        // DOS stub text ("This program cannot be run in DOS mode") is scrubbed with >= 0x80 noise.
+        // DOS stub text ("This program cannot be run in DOS mode") is scrubbed with uniform random bytes (no >= 0x80 bias).
         var stubSpan = peBytes.AsSpan(0x40, eLfanew - 0x40);
-        Encoding.ASCII.GetString(peBytes, 0, eLfanew).ShouldNotContain("DOS mode");
-        foreach (var b in stubSpan)
-            b.ShouldBeGreaterThanOrEqualTo((byte)0x80);
+        var headerAscii = Encoding.ASCII.GetString(peBytes, 0, eLfanew);
+        headerAscii.ShouldNotContain("DOS mode");
+        headerAscii.ShouldNotContain("This program");
+        stubSpan.ToArray().ShouldContain(b => b < 0x80);
 
         // COFF timestamps / symbol fields and OptionalHeader LinkerVersion are zeroed.
         BinaryPrimitives.ReadUInt32LittleEndian(peBytes.AsSpan(eLfanew + 8)).ShouldBe(0u);

@@ -80,9 +80,21 @@ public class MetadataRemovalObfuscator : IObfuscator
                 stats.MetadataItemsRemoved += StripParameterNames(module, context, cancellationToken);
             }
 
+            if (settings.PruneUnusedMetadata ||
+                settings.RemoveAttributes ||
+                (context.Settings.StringEncryption.Enabled && context.Settings.StringEncryption.EncryptConstantStrings))
+            {
+                stats.MetadataItemsRemoved += StripUnusedLiteralFields(module, context);
+            }
+
             if (settings.PruneUnusedMetadata)
             {
                 stats.MetadataItemsRemoved += PruneUnusedMetadata(module, context, cancellationToken);
+            }
+
+            if (settings.RemoveAttributes)
+            {
+                stats.MetadataItemsRemoved += StripObfuscationAttributes(module, context);
             }
 
             _logger.LogInformation("Removed {Count} metadata items", stats.MetadataItemsRemoved);
@@ -150,7 +162,8 @@ public class MetadataRemovalObfuscator : IObfuscator
         "System.Diagnostics.DebuggerTypeProxyAttribute",
         "System.Diagnostics.DebuggerVisualizerAttribute",
         "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute",
-        "System.CodeDom.Compiler.GeneratedCodeAttribute"
+        "System.CodeDom.Compiler.GeneratedCodeAttribute",
+        "System.ComponentModel.DescriptionAttribute"
     };
 
     private static readonly HashSet<string> NullabilityAttributes = new(StringComparer.Ordinal)
@@ -358,6 +371,171 @@ public class MetadataRemovalObfuscator : IObfuscator
             count++;
         }
 
+        return count;
+    }
+
+    private int StripObfuscationAttributes(ModuleDef module, PipelineContext context)
+    {
+        const string obfuscationAttrName = "System.Reflection.ObfuscationAttribute";
+        var exclusions = context.Settings.Exclusions;
+        if (exclusions.Attributes.Any(pattern => ObfuscatorHelpers.MatchesAttribute(obfuscationAttrName, pattern)))
+            return 0;
+
+        var count = 0;
+        count += RemoveObfuscationAttributesFrom(module.CustomAttributes);
+        count += RemoveObfuscationAttributesFrom(module.Assembly?.CustomAttributes);
+
+        foreach (var type in module.GetTypes())
+        {
+            count += RemoveObfuscationAttributesFrom(type.CustomAttributes);
+            foreach (var method in type.Methods)
+            {
+                count += RemoveObfuscationAttributesFrom(method.CustomAttributes);
+                foreach (var param in method.ParamDefs)
+                {
+                    if (param.HasCustomAttributes)
+                        count += RemoveObfuscationAttributesFrom(param.CustomAttributes);
+                }
+            }
+            foreach (var field in type.Fields)
+                count += RemoveObfuscationAttributesFrom(field.CustomAttributes);
+            foreach (var property in type.Properties)
+                count += RemoveObfuscationAttributesFrom(property.CustomAttributes);
+            foreach (var evt in type.Events)
+                count += RemoveObfuscationAttributesFrom(evt.CustomAttributes);
+        }
+
+        _logger.LogDebug("Stripped ObfuscationAttribute instances: {Count}", count);
+        return count;
+    }
+
+    private static int RemoveObfuscationAttributesFrom(CustomAttributeCollection? attributes)
+    {
+        if (attributes is null)
+            return 0;
+
+        var count = 0;
+        for (var i = attributes.Count - 1; i >= 0; i--)
+        {
+            var attr = attributes[i];
+            if (!string.Equals(attr.TypeFullName, "System.Reflection.ObfuscationAttribute", StringComparison.Ordinal))
+                continue;
+
+            var stripAfter = true;
+            foreach (var named in attr.NamedArguments)
+            {
+                if (named.IsProperty &&
+                    string.Equals(named.Name.String, "StripAfterObfuscation", StringComparison.Ordinal) &&
+                    named.Value is bool flag &&
+                    !flag)
+                {
+                    stripAfter = false;
+                    break;
+                }
+            }
+
+            if (!stripAfter)
+                continue;
+
+            attributes.RemoveAt(i);
+            count++;
+        }
+
+        return count;
+    }
+
+    private int StripUnusedLiteralFields(ModuleDef module, PipelineContext context)
+    {
+        var referencedFields = new HashSet<FieldDef>();
+        foreach (var type in module.GetTypes())
+        {
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                foreach (var instr in method.Body.Instructions)
+                {
+                    if (instr.Operand is FieldDef field)
+                    {
+                        referencedFields.Add(field);
+                    }
+                    else if (instr.Operand is MemberRef mr && mr.IsFieldRef)
+                    {
+                        var resolved = mr.ResolveField();
+                        if (resolved is not null && resolved.Module == module)
+                        {
+                            referencedFields.Add(resolved);
+                        }
+                        else
+                        {
+                            var decl = mr.DeclaringType is TypeSpec { TypeSig: GenericInstSig { GenericType: { } generic } }
+                                ? generic.TypeDefOrRef
+                                : mr.DeclaringType;
+                            if (decl is TypeDef localType && localType.Module == module &&
+                                localType.FindField(mr.Name) is { } localField)
+                            {
+                                referencedFields.Add(localField);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        var preservePublic = context.Settings.SymbolRenaming.PreservePublicApi;
+        var hasInternalsVisibleTo = HasInternalsVisibleTo(module);
+        var exclusions = context.Settings.Exclusions;
+        var count = 0;
+        var removedUserField = false;
+
+        foreach (var type in module.GetTypes())
+        {
+            if (type.IsEnum)
+                continue;
+
+            var isInjectedHelper = RuntimeInjection.IsInjectedHelper(context, type);
+            if (!isInjectedHelper)
+            {
+                if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings) ||
+                    ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.All, context.Warnings) ||
+                    ObfuscatorHelpers.IsExcluded(type, exclusions))
+                {
+                    continue;
+                }
+            }
+
+            for (var i = type.Fields.Count - 1; i >= 0; i--)
+            {
+                var field = type.Fields[i];
+                if (!field.IsLiteral || field.HasCustomAttributes || referencedFields.Contains(field))
+                    continue;
+
+                if (!isInjectedHelper)
+                {
+                    if (preservePublic && ObfuscatorHelpers.IsExternallyVisible(field))
+                        continue;
+                    if (preservePublic && hasInternalsVisibleTo && !field.IsPrivate && IsInternallyVisibleType(type))
+                        continue;
+                    if (ObfuscationAttributeRules.IsExcluded(field, ObfuscationFeature.All, context.Warnings) ||
+                        ObfuscatorHelpers.HasExcludedAttribute(field, exclusions))
+                    {
+                        continue;
+                    }
+                }
+
+                field.Constant = null;
+                type.Fields.RemoveAt(i);
+                count++;
+                if (!isInjectedHelper)
+                    removedUserField = true;
+            }
+        }
+
+        if (removedUserField)
+            context.FieldMetadataPruned = true;
+
+        _logger.LogDebug("Stripped unused literal fields: {Count}", count);
         return count;
     }
 

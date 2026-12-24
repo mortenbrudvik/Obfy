@@ -45,6 +45,7 @@ public sealed class AntiMetadataPePostProcessor : IPePostProcessor
 
         ScrubDosStub(pe, peOff);
         ScrubCoffAndLinkerFingerprints(pe, peOff, opt, sizeOfOptional);
+        ScrubDebugDirectory(pe, opt, sizeOfOptional, sectionStart, numberOfSections);
         RandomizeSectionNames(pe, sectionStart, numberOfSections);
         ScrubMetadataVersionPadding(pe, opt, sizeOfOptional, sectionStart, numberOfSections);
 
@@ -90,9 +91,88 @@ public sealed class AntiMetadataPePostProcessor : IPePostProcessor
             return;
 
         var stub = pe.AsSpan(DosHeaderEnd, peOff - DosHeaderEnd);
-        RandomNumberGenerator.Fill(stub);
-        for (var i = 0; i < stub.Length; i++)
-            stub[i] |= 0x80;
+        do
+        {
+            RandomNumberGenerator.Fill(stub);
+        }
+        while (ContainsAsciiCaseInsensitive(stub, "DOS"u8) || ContainsAsciiCaseInsensitive(stub, "mode"u8));
+    }
+
+    private static bool ContainsAsciiCaseInsensitive(ReadOnlySpan<byte> haystack, ReadOnlySpan<byte> needle)
+    {
+        if (needle.Length == 0 || needle.Length > haystack.Length)
+            return false;
+
+        for (var i = 0; i <= haystack.Length - needle.Length; i++)
+        {
+            var matched = true;
+            for (var j = 0; j < needle.Length; j++)
+            {
+                var a = haystack[i + j];
+                var b = needle[j];
+                if (a >= (byte)'A' && a <= (byte)'Z')
+                    a = (byte)(a + 32);
+                if (b >= (byte)'A' && b <= (byte)'Z')
+                    b = (byte)(b + 32);
+                if (a != b)
+                {
+                    matched = false;
+                    break;
+                }
+            }
+
+            if (matched)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static void ScrubDebugDirectory(
+        byte[] pe,
+        int opt,
+        int sizeOfOptional,
+        long sectionStart,
+        int numberOfSections)
+    {
+        if (sizeOfOptional < 2 || (long)opt + 2 > pe.Length)
+            return;
+
+        var magic = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(opt));
+        var dd = magic == 0x20B ? opt + 112 : magic == 0x10B ? opt + 96 : -1;
+        if (dd < 0 || (dd - opt) + 7 * 8 > sizeOfOptional || (long)dd + 7 * 8 > pe.Length)
+            return;
+
+        var numDirs = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd - 4));
+        if (numDirs <= 6)
+            return;
+
+        var dbgRva = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd + 6 * 8));
+        var dbgSize = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(dd + 6 * 8 + 4));
+        if (dbgRva == 0 || dbgSize == 0)
+            return;
+
+        if (TryRvaToOffset(pe, sectionStart, numberOfSections, dbgRva, dbgSize, out var dbgOff))
+        {
+            var peHeaderEnd = (ulong)(sectionStart + (long)numberOfSections * SectionHeaderSize);
+            var payloadRanges = new List<(int Offset, int Size)>();
+            var entryCount = dbgSize / 28;
+            for (uint i = 0; i < entryCount; i++)
+            {
+                var entryOff = dbgOff + (int)(i * 28);
+                var sizeOfData = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(entryOff + 16, 4));
+                var pointerToRawData = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(entryOff + 24, 4));
+                if (sizeOfData > 0 && (ulong)pointerToRawData >= peHeaderEnd && (ulong)pointerToRawData + sizeOfData <= (ulong)pe.Length)
+                    payloadRanges.Add(((int)pointerToRawData, (int)sizeOfData));
+            }
+
+            foreach (var range in payloadRanges)
+                Array.Clear(pe, range.Offset, range.Size);
+
+            Array.Clear(pe, dbgOff, (int)dbgSize);
+        }
+
+        Array.Clear(pe, dd + 6 * 8, 8);
     }
 
     private static void ScrubCoffAndLinkerFingerprints(byte[] pe, int peOff, int opt, int sizeOfOptional)

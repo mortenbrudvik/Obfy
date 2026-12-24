@@ -137,6 +137,13 @@ public class PipelineContext
     internal bool MetadataPruned { get; set; }
 
     /// <summary>
+    /// Tracks whether <see cref="MetadataRemovalObfuscator"/> stripped one or more literal field rows
+    /// without pruning types or methods so <see cref="Services.AssemblyProcessor"/> clears only
+    /// <see cref="dnlib.DotNet.Writer.MetadataFlags.PreserveFieldRids"/>.
+    /// </summary>
+    internal bool FieldMetadataPruned { get; set; }
+
+    /// <summary>
     /// Methods replaced with pre-JIT native <c>calli</c> stubs by <see cref="NativeOffloadObfuscator"/>.
     /// Downstream IL passes (virtualization, method encryption, control flow, in-memory IL hashing) skip these stubs.
     /// </summary>
@@ -188,6 +195,12 @@ public class PipelineContext
     /// <see cref="IntegrityBridgeSecret"/> and must be wired to <c>&lt;AntiTamper&gt;::UnmaskKey</c>.
     /// </summary>
     internal List<(MethodDef Cctor, FieldDef KeyField)> IntegrityBoundKeyFields { get; } = new();
+
+    /// <summary>
+    /// <c>&lt;AntiTamper&gt;::UnmaskKey</c> method emitted at P22 when bridge mode is active, so
+    /// deferred <c>PendingFallback</c> decryptors created at P24 can still bind their key to the bridge.
+    /// </summary>
+    internal MethodDef? AntiTamperUnmaskMethod { get; set; }
 
     /// <summary>
     /// Tracks injected <c>&lt;ResourceDecryptor&gt;..cctor</c> per module so symbol renaming

@@ -323,7 +323,8 @@ public class Wave5VmTier2Tests : IDisposable
 
         var ex = Should.Throw<InvalidOperationException>(() =>
             VmExecuteHarness.Invoke(module, "Vault", "Secret"));
-        ex.Message.ShouldContain("string pool");
+        ex.Message.ShouldNotContain("string pool", Case.Insensitive);
+        ex.Message.ShouldNotContain("Obfy", Case.Insensitive);
     }
 
     // -------------------------------------------------------------------------

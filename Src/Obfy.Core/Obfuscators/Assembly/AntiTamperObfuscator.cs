@@ -79,6 +79,7 @@ public class AntiTamperObfuscator : IObfuscator
             }
 
             context.AntiTamperMetadata = metadata;
+            context.AntiTamperUnmaskMethod = unmaskMethod;
 
             // Add check to entry point if configured
             if (settings.CheckEntryPoint && module.EntryPoint != null &&
@@ -523,7 +524,7 @@ public class AntiTamperObfuscator : IObfuscator
         }
     }
 
-    private static void InjectUnmaskCall(MethodDef cctor, FieldDef keyField, MethodDef unmaskMethod)
+    internal static void InjectUnmaskCall(MethodDef cctor, FieldDef keyField, MethodDef unmaskMethod)
     {
         if (cctor.Body is not { } body || body.Instructions.Count == 0)
             throw new InvalidOperationException("Decryptor static constructor has no IL body.");

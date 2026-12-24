@@ -130,6 +130,7 @@ public class StringEncryptionObfuscator : IObfuscator
 
             var cctorPrefixCount = 0;
             var cctorPrefixLocalCount = 0;
+            var boundAtOrigin = false;
 
             if (encryptedStrings.Count > 0 || encryptedResources)
             {
@@ -149,10 +150,11 @@ public class StringEncryptionObfuscator : IObfuscator
 
                 RuntimeInjection.AddType(context, decryptorType);
                 StoreEncryptedStrings(module, decryptorType, encryptedStrings, cctorPrefixCount, cctorPrefixLocalCount);
+                boundAtOrigin = true;
             }
             else if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
             {
-                // Fallback only runs at P24 (after AntiTamper P22), so keep realKey unmasked.
+                // Defer AntiTamper bridge masking until P24 when PendingFallback emits the decryptor.
                 InitializeDecryptorCctor(
                     module,
                     decryptorType,
@@ -177,8 +179,11 @@ public class StringEncryptionObfuscator : IObfuscator
                     stringIndexMap,
                     decryptVariants,
                     cursor,
+                    variantParams,
+                    indexXorFields,
                     cctorPrefixCount,
                     cctorPrefixLocalCount,
+                    boundAtOrigin,
                     skippedForVm,
                     protectedXamlStrings);
             }
@@ -368,6 +373,7 @@ public class StringEncryptionObfuscator : IObfuscator
             }
         }
 
+        var unmanagedBoundAtOrigin = false;
         if (unmanagedPool.HasEntries)
         {
             var bridgeSecret = context.IntegrityBridgeSecret;
@@ -377,10 +383,11 @@ public class StringEncryptionObfuscator : IObfuscator
                 context.IntegrityBoundKeyFields.Add((cctor, unmanagedPool.KeyField));
 
             unmanagedPool.FinalizeBlobAndRegister(context);
+            unmanagedBoundAtOrigin = true;
         }
         else if (skippedForVm is { Count: > 0 } && settings.EncryptConstantStrings)
         {
-            // Fallback only runs at P24 (after AntiTamper P22), so keep real key unmasked.
+            // Defer AntiTamper bridge masking until P24 when PendingFallback emits the decryptor.
             unmanagedPool.InitializeCctor(key);
         }
 
@@ -391,6 +398,8 @@ public class StringEncryptionObfuscator : IObfuscator
                 context,
                 settings,
                 unmanagedPool,
+                key,
+                unmanagedBoundAtOrigin,
                 skippedForVm,
                 protectedXamlStrings);
         }
@@ -1570,8 +1579,11 @@ public class StringEncryptionObfuscator : IObfuscator
         private readonly Dictionary<string, int>? _stringIndexMap;
         private readonly IReadOnlyList<DecryptVariant>? _decryptVariants;
         private readonly VariantCursor? _cursor;
-        private readonly int _cctorPrefixCount;
-        private readonly int _cctorPrefixLocalCount;
+        private readonly (int XorKey, int Offset)[]? _variantParams;
+        private readonly FieldDef[]? _indexXorFields;
+        private int _cctorPrefixCount;
+        private int _cctorPrefixLocalCount;
+        private bool _initializedAtOrigin;
         private readonly InlineStringPool? _inlinePool;
         private readonly UnmanagedStringPool? _unmanagedPool;
         private readonly HashSet<MethodDef> _skippedMethods;
@@ -1588,8 +1600,11 @@ public class StringEncryptionObfuscator : IObfuscator
             Dictionary<string, int> stringIndexMap,
             IReadOnlyList<DecryptVariant> decryptVariants,
             VariantCursor cursor,
+            (int XorKey, int Offset)[] variantParams,
+            FieldDef[] indexXorFields,
             int cctorPrefixCount,
             int cctorPrefixLocalCount,
+            bool initializedAtOrigin,
             HashSet<MethodDef> skippedMethods,
             HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings)
         {
@@ -1603,8 +1618,11 @@ public class StringEncryptionObfuscator : IObfuscator
             _stringIndexMap = stringIndexMap;
             _decryptVariants = decryptVariants;
             _cursor = cursor;
+            _variantParams = variantParams;
+            _indexXorFields = indexXorFields;
             _cctorPrefixCount = cctorPrefixCount;
             _cctorPrefixLocalCount = cctorPrefixLocalCount;
+            _initializedAtOrigin = initializedAtOrigin;
             _skippedMethods = skippedMethods;
             _protectedXamlStrings = protectedXamlStrings;
         }
@@ -1630,6 +1648,8 @@ public class StringEncryptionObfuscator : IObfuscator
             PipelineContext context,
             StringEncryptionSettings settings,
             UnmanagedStringPool unmanagedPool,
+            byte[] key,
+            bool initializedAtOrigin,
             HashSet<MethodDef> skippedMethods,
             HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings)
         {
@@ -1637,6 +1657,8 @@ public class StringEncryptionObfuscator : IObfuscator
             _context = context;
             _settings = settings;
             _unmanagedPool = unmanagedPool;
+            _key = key;
+            _initializedAtOrigin = initializedAtOrigin;
             _skippedMethods = skippedMethods;
             _protectedXamlStrings = protectedXamlStrings;
         }
@@ -1655,7 +1677,23 @@ public class StringEncryptionObfuscator : IObfuscator
                 }
 
                 if (added > 0 && _unmanagedPool.HasEntries)
+                {
+                    if (!_initializedAtOrigin)
+                    {
+                        if (_context.AntiTamperUnmaskMethod is { } unmaskMethod &&
+                            _context.IntegrityBridgeSecret is { Length: 32 } bridgeSecret)
+                        {
+                            var oldCctor = _unmanagedPool.Type.FindMethod(".cctor");
+                            if (oldCctor is not null)
+                                _unmanagedPool.Type.Methods.Remove(oldCctor);
+                            var cctor = _unmanagedPool.InitializeCctor(DecryptorIl.MaskKey(_key!, bridgeSecret));
+                            AntiTamperObfuscator.InjectUnmaskCall(cctor, _unmanagedPool.KeyField, unmaskMethod);
+                        }
+                        _initializedAtOrigin = true;
+                    }
+
                     _unmanagedPool.FinalizeBlobAndRegister(_context);
+                }
 
                 return added;
             }
@@ -1692,15 +1730,45 @@ public class StringEncryptionObfuscator : IObfuscator
 
             if (added > 0 && _decryptorType is not null)
             {
-                var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
-                var trailingUnmask = cctorBody is not null && _keyField is not null
-                    ? DecryptorIl.ExtractTrailingUnmask(cctorBody, _cctorPrefixCount, _keyField)
-                    : null;
-                if (!_module.Types.Contains(_decryptorType))
-                    RuntimeInjection.AddType(_context, _decryptorType);
-                StoreEncryptedStrings(_module, _decryptorType, _encryptedStrings!, _cctorPrefixCount, _cctorPrefixLocalCount);
-                if (trailingUnmask is { } unmask && cctorBody is not null)
-                    DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
+                if (!_initializedAtOrigin &&
+                    _keyField is not null &&
+                    _key is not null &&
+                    _variantParams is not null &&
+                    _indexXorFields is not null &&
+                    _context.AntiTamperUnmaskMethod is { } unmaskMethod &&
+                    _context.IntegrityBridgeSecret is { Length: 32 } bridgeSecret)
+                {
+                    var oldCctor = _decryptorType.FindMethod(".cctor");
+                    if (oldCctor is not null)
+                        _decryptorType.Methods.Remove(oldCctor);
+                    var cctor = InitializeDecryptorCctor(
+                        _module,
+                        _decryptorType,
+                        _keyField,
+                        DecryptorIl.MaskKey(_key, bridgeSecret),
+                        _variantParams,
+                        _indexXorFields,
+                        out _cctorPrefixCount,
+                        out _cctorPrefixLocalCount);
+                    if (!_module.Types.Contains(_decryptorType))
+                        RuntimeInjection.AddType(_context, _decryptorType);
+                    StoreEncryptedStrings(_module, _decryptorType, _encryptedStrings!, _cctorPrefixCount, _cctorPrefixLocalCount);
+                    AntiTamperObfuscator.InjectUnmaskCall(cctor, _keyField, unmaskMethod);
+                    _initializedAtOrigin = true;
+                }
+                else
+                {
+                    var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
+                    var trailingUnmask = cctorBody is not null && _keyField is not null
+                        ? DecryptorIl.ExtractTrailingUnmask(cctorBody, _cctorPrefixCount, _keyField)
+                        : null;
+                    if (!_module.Types.Contains(_decryptorType))
+                        RuntimeInjection.AddType(_context, _decryptorType);
+                    StoreEncryptedStrings(_module, _decryptorType, _encryptedStrings!, _cctorPrefixCount, _cctorPrefixLocalCount);
+                    if (trailingUnmask is { } unmask && cctorBody is not null)
+                        DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
+                    _initializedAtOrigin = true;
+                }
             }
 
             return added;

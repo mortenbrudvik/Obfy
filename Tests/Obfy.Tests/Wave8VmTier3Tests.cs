@@ -79,7 +79,7 @@ public sealed class Wave8VmTier3Tests
             var startIdx = runBodyA.Instructions.IndexOf(switchA[decoySlot]);
             startIdx.ShouldBeGreaterThanOrEqualTo(0);
             var window = runBodyA.Instructions.Skip(startIdx).Take(16).ToArray();
-            window.ShouldContain(i => i.OpCode == OpCodes.Ldstr && (i.Operand as string) == "invalid opcode");
+            window.ShouldNotContain(i => i.OpCode == OpCodes.Ldstr);
             window.Any(i => i.OpCode == OpCodes.Call && i.Operand is IMethod m && m.Name == "Fault").ShouldBeTrue();
             window.ShouldContain(i => i.OpCode == OpCodes.Throw);
         }
@@ -153,8 +153,9 @@ public sealed class Wave8VmTier3Tests
                 return t.GetMethod("Add")!.Invoke(null, [3, 4]);
             }));
 
-        ex.InnerException.ShouldBeOfType<InvalidOperationException>()
-            .Message.ShouldContain("invalid opcode");
+        ex.InnerException.ShouldBeOfType<InvalidOperationException>();
+        ex.InnerException.Message.ShouldNotContain("invalid opcode");
+        ex.InnerException.Message.ShouldNotContain("Obfy");
     }
 
     [Theory]

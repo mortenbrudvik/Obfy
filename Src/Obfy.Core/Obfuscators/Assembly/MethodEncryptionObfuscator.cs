@@ -1080,7 +1080,7 @@ public class MethodEncryptionObfuscator : IObfuscator
             FailFast = new MemberRefUser(module, "FailFast",
                 MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.String), env);
             PnsCtor = new MemberRefUser(module, ".ctor",
-                MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), platformNotSupported);
+                MethodSig.CreateInstance(module.CorLibTypes.Void), platformNotSupported);
             MonitorEnter = new MemberRefUser(module, "Enter",
                 MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.Object, new ByRefSig(module.CorLibTypes.Boolean)), monitorType);
             MonitorExit = new MemberRefUser(module, "Exit",
@@ -1299,12 +1299,12 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, size));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        InlineStringEmitter.EmitSplitInt32(body, 0x04);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         var xorStart = Instruction.Create(OpCodes.Ldc_I4_0);
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, xorStart));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy method decryption: VirtualProtect failed."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.FailFast));
 
         body.Instructions.Add(xorStart);
@@ -1358,7 +1358,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, restoredProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, next));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy method decryption: VirtualProtect restore failed."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.FailFast));
 
         body.Instructions.Add(next);
@@ -1384,12 +1384,12 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, scrubPtr));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, scrubLen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
-        body.Instructions.Add(Instruction.CreateLdcI4(0x40));
+        InlineStringEmitter.EmitSplitInt32(body, 0x04);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         var scrubLoopStart = Instruction.Create(OpCodes.Ldc_I4_0);
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, scrubLoopStart));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy method decryption: VirtualProtect failed."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.FailFast));
 
         body.Instructions.Add(scrubLoopStart);
@@ -1418,7 +1418,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, restoredProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterRestore));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy method decryption: VirtualProtect restore failed."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.FailFast));
         body.Instructions.Add(afterRestore);
     }
@@ -1578,7 +1578,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Sub));
         body.Instructions.Add(Instruction.Create(OpCodes.Ble, rangeOk));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Obfy method decryption: invalid group range."));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.FailFast));
 
         // Lazily unmask _key once on first DecryptGroup call; persist _key BEFORE scrubbing _blob[24..56).
@@ -1927,7 +1927,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         var catchStart = Instruction.Create(OpCodes.Pop);
         var clearKeyStart = Instruction.Create(OpCodes.Ldloc, keyBufLocal);
         var clearKeyFieldStart = keyField is not null ? Instruction.Create(OpCodes.Ldsfld, keyField) : null;
-        var throwStart = Instruction.Create(OpCodes.Ldstr, "Method encryption requires Windows (kernel32!VirtualProtect).");
+        var throwStart = Instruction.Create(OpCodes.Newobj, pnsCtor);
 
         instructions.Add(catchStart);
         instructions.Add(Instruction.Create(OpCodes.Ldloc, tableLocal));
@@ -1963,7 +1963,6 @@ public class MethodEncryptionObfuscator : IObfuscator
         }
 
         instructions.Add(throwStart);
-        instructions.Add(Instruction.Create(OpCodes.Newobj, pnsCtor));
         instructions.Add(Instruction.Create(OpCodes.Throw));
         return catchStart;
     }

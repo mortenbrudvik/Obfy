@@ -135,6 +135,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
             var cctorPrefixCount = 0;
             var cctorPrefixLocalCount = 0;
+            var boundAtOrigin = false;
 
             if (decryptorCallsEmitted > 0)
             {
@@ -150,10 +151,11 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 RuntimeInjection.AddType(context, decryptorType);
                 if (settings.Algorithm == EncryptionAlgorithm.Aes256)
                     StoreEncryptedConstants(module, decryptorType, encryptedConstants, cctorPrefixCount, cctorPrefixLocalCount);
+                boundAtOrigin = true;
             }
             else if (skippedForVm is { Count: > 0 })
             {
-                // Fallback only runs at P24 (after AntiTamper P22), so keep realKey unmasked.
+                // Defer AntiTamper bridge masking until P24 when PendingFallback emits the decryptor.
                 InitializeDecryptorCctor(
                     module, decryptorType, keyField, indexXorField, roundFields,
                     key, keySchedule, settings.Algorithm,
@@ -167,6 +169,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     context,
                     decryptorType,
                     keyField,
+                    indexXorField,
+                    roundFields,
                     key,
                     keySchedule,
                     settings,
@@ -182,6 +186,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                     decryptorCallsEmitted,
                     cctorPrefixCount,
                     cctorPrefixLocalCount,
+                    boundAtOrigin,
                     skippedForVm);
             }
 
@@ -1412,6 +1417,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
         private readonly PipelineContext _context;
         private readonly TypeDef _decryptorType;
         private readonly FieldDef _keyField;
+        private readonly FieldDef _indexXorField;
+        private readonly FieldDef[] _roundFields;
         private readonly byte[] _key;
         private readonly StatelessKeySchedule _keySchedule;
         private readonly ConstantEncryptionSettings _settings;
@@ -1425,8 +1432,9 @@ public class ConstantEncryptionObfuscator : IObfuscator
         private readonly MemberRefUser? _tickCountMethod;
         private int _mbaSplitCounter;
         private int _decryptorCallsEmitted;
-        private readonly int _cctorPrefixCount;
-        private readonly int _cctorPrefixLocalCount;
+        private int _cctorPrefixCount;
+        private int _cctorPrefixLocalCount;
+        private bool _initializedAtOrigin;
         private readonly HashSet<MethodDef> _skippedMethods;
 
         public PendingFallback(
@@ -1434,6 +1442,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
             PipelineContext context,
             TypeDef decryptorType,
             FieldDef keyField,
+            FieldDef indexXorField,
+            FieldDef[] roundFields,
             byte[] key,
             StatelessKeySchedule keySchedule,
             ConstantEncryptionSettings settings,
@@ -1449,12 +1459,15 @@ public class ConstantEncryptionObfuscator : IObfuscator
             int decryptorCallsEmitted,
             int cctorPrefixCount,
             int cctorPrefixLocalCount,
+            bool initializedAtOrigin,
             HashSet<MethodDef> skippedMethods)
         {
             _module = module;
             _context = context;
             _decryptorType = decryptorType;
             _keyField = keyField;
+            _indexXorField = indexXorField;
+            _roundFields = roundFields;
             _key = key;
             _keySchedule = keySchedule;
             _settings = settings;
@@ -1470,6 +1483,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             _decryptorCallsEmitted = decryptorCallsEmitted;
             _cctorPrefixCount = cctorPrefixCount;
             _cctorPrefixLocalCount = cctorPrefixLocalCount;
+            _initializedAtOrigin = initializedAtOrigin;
             _skippedMethods = skippedMethods;
         }
 
@@ -1503,7 +1517,28 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
             if (_decryptorCallsEmitted > callsBefore)
             {
-                if (_settings.Algorithm == EncryptionAlgorithm.Aes256)
+                if (!_initializedAtOrigin &&
+                    _context.AntiTamperUnmaskMethod is { } unmaskMethod &&
+                    _context.IntegrityBridgeSecret is { Length: 32 } bridgeSecret)
+                {
+                    var oldCctor = _decryptorType.FindMethod(".cctor");
+                    if (oldCctor is not null)
+                        _decryptorType.Methods.Remove(oldCctor);
+                    var cctor = InitializeDecryptorCctor(
+                        _module, _decryptorType, _keyField, _indexXorField, _roundFields,
+                        DecryptorIl.MaskKey(_key, bridgeSecret), _keySchedule, _settings.Algorithm,
+                        out _cctorPrefixCount, out _cctorPrefixLocalCount);
+                    if (!_module.Types.Contains(_decryptorType))
+                        RuntimeInjection.AddType(_context, _decryptorType);
+                    if (_settings.Algorithm == EncryptionAlgorithm.Aes256)
+                    {
+                        StoreEncryptedConstants(
+                            _module, _decryptorType, _encryptedConstants, _cctorPrefixCount, _cctorPrefixLocalCount);
+                    }
+                    AntiTamperObfuscator.InjectUnmaskCall(cctor, _keyField, unmaskMethod);
+                    _initializedAtOrigin = true;
+                }
+                else if (_settings.Algorithm == EncryptionAlgorithm.Aes256)
                 {
                     var cctorBody = _decryptorType.FindMethod(".cctor")?.Body;
                     var trailingUnmask = cctorBody is not null
@@ -1515,10 +1550,13 @@ public class ConstantEncryptionObfuscator : IObfuscator
                         _module, _decryptorType, _encryptedConstants, _cctorPrefixCount, _cctorPrefixLocalCount);
                     if (trailingUnmask is { } unmask && cctorBody is not null)
                         DecryptorIl.AppendUnmaskBeforeRet(cctorBody, unmask.LoadKey, unmask.CallUnmask);
+                    _initializedAtOrigin = true;
                 }
-                else if (!_module.Types.Contains(_decryptorType))
+                else
                 {
-                    RuntimeInjection.AddType(_context, _decryptorType);
+                    if (!_module.Types.Contains(_decryptorType))
+                        RuntimeInjection.AddType(_context, _decryptorType);
+                    _initializedAtOrigin = true;
                 }
             }
 

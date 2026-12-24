@@ -459,7 +459,7 @@ public static class VmImporter
         }
 
         // Insert unreachable decoy traps strictly inside the innermost try region enclosing the dispatch switch
-        // so EH boundaries remain intact and hitting any bogus slot throws through Fault("invalid opcode").
+        // so EH boundaries remain intact and hitting any bogus slot throws through Fault().
         var insertIdx = body.Instructions.Count;
         var bestSpan = int.MaxValue;
         foreach (var eh in body.ExceptionHandlers)
@@ -489,7 +489,7 @@ public static class VmImporter
             var k1 = BinaryPrimitives.ReadInt32LittleEndian(trapSeed.AsSpan((b * 2) % (trapSeed.Length - 4)));
             var k2 = (trapSeed[(b * 3 + 5) % trapSeed.Length] | 1) + b * 17;
             var start = Instruction.CreateLdcI4(k1);
-            var faultBlock = Instruction.Create(OpCodes.Ldstr, "invalid opcode");
+            var faultBlock = Instruction.Create(OpCodes.Call, faultMethod);
             decoyAnchors[b] = start;
 
             trapInstructions.Add(start);
@@ -511,7 +511,6 @@ public static class VmImporter
             trapInstructions.Add(Instruction.CreateLdcI4(b));
             trapInstructions.Add(Instruction.Create(OpCodes.Pop));
             trapInstructions.Add(faultBlock);
-            trapInstructions.Add(Instruction.Create(OpCodes.Call, faultMethod));
             trapInstructions.Add(Instruction.Create(OpCodes.Throw));
         }
 
@@ -1248,7 +1247,6 @@ public static class VmImporter
                 continue;
 
             var body = new CilBody { InitLocals = false, MaxStack = 1 };
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "reflection disabled"));
             body.Instructions.Add(Instruction.Create(OpCodes.Call, fault));
             body.Instructions.Add(Instruction.Create(OpCodes.Throw));
             body.UpdateInstructionOffsets();

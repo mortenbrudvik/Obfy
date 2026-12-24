@@ -1643,7 +1643,8 @@ public static class XamlResourceRewriter
         ModuleDef module,
         XamlRenameMap map,
         IList<string> warnings,
-        XamlRewritePlan? plan = null)
+        XamlRewritePlan? plan = null,
+        bool stripDebugInfo = false)
     {
         ArgumentNullException.ThrowIfNull(module);
         ArgumentNullException.ThrowIfNull(map);
@@ -1689,7 +1690,7 @@ public static class XamlResourceRewriter
                             if (streamLen > 0 && streamLen <= resData.Length - 4)
                             {
                                 var bamlBytes = resData.AsSpan(4, streamLen).ToArray();
-                                var rewrittenBaml = RewriteBaml(bamlBytes, currentAsm, map, plan, warnings, out var entryModified);
+                                var rewrittenBaml = RewriteBaml(bamlBytes, currentAsm, map, plan, warnings, out var entryModified, stripDebugInfo);
                                 if (entryModified)
                                 {
                                     var wrapped = new byte[4 + rewrittenBaml.Length];
@@ -1739,7 +1740,8 @@ public static class XamlResourceRewriter
         XamlRenameMap map,
         XamlRewritePlan? plan,
         IList<string> warnings,
-        out bool modified)
+        out bool modified,
+        bool stripDebugInfo = false)
     {
         ArgumentNullException.ThrowIfNull(bamlBytes);
         ArgumentNullException.ThrowIfNull(map);
@@ -2349,12 +2351,98 @@ public static class XamlResourceRewriter
             }
         }
 
+        if (stripDebugInfo && StripBamlLineRecords(doc))
+            changed = true;
+
         if (!changed)
             return bamlBytes;
 
         modified = true;
         return doc.Write();
     }
+
+    private static bool StripBamlLineRecords(BamlDocument doc)
+    {
+        var records = doc.Records;
+        var clearedDebugFlag = false;
+        for (var i = 0; i < records.Count; i++)
+        {
+            if (records[i] is BamlDocumentStartRecord start && start.DebugBaml)
+            {
+                start.DebugBaml = false;
+                clearedDebugFlag = true;
+            }
+        }
+
+        var hasLineRecords = false;
+        for (var i = 0; i < records.Count; i++)
+        {
+            if (IsBamlLineRecord(records[i]))
+            {
+                hasLineRecords = true;
+                break;
+            }
+        }
+
+        if (!hasLineRecords)
+            return clearedDebugFlag;
+
+        BamlRecord? NextNonLineRecord(BamlRecord? target)
+        {
+            if (target is null || !IsBamlLineRecord(target))
+                return target;
+
+            var idx = records.IndexOf(target);
+            if (idx < 0)
+                return null;
+
+            for (var j = idx + 1; j < records.Count; j++)
+            {
+                if (!IsBamlLineRecord(records[j]))
+                    return records[j];
+            }
+
+            return null;
+        }
+
+        foreach (var rec in records)
+        {
+            if (rec is not BamlDeferableContentStartRecord defer)
+                continue;
+
+            if (defer.EndBoundaryRecord is not null && IsBamlLineRecord(defer.EndBoundaryRecord))
+            {
+                var replacement = NextNonLineRecord(defer.EndBoundaryRecord);
+                defer.EndBoundaryRecord = replacement;
+                if (replacement is null)
+                    defer.EndBoundaryIsDocumentEnd = true;
+            }
+
+            if (defer.ValuesStartRecord is not null && IsBamlLineRecord(defer.ValuesStartRecord))
+                defer.ValuesStartRecord = NextNonLineRecord(defer.ValuesStartRecord);
+
+            foreach (var key in defer.Keys)
+            {
+                if (key.TargetValueRecord is not null && IsBamlLineRecord(key.TargetValueRecord))
+                    key.TargetValueRecord = NextNonLineRecord(key.TargetValueRecord);
+            }
+        }
+
+        var removed = 0;
+        for (var i = records.Count - 1; i >= 0; i--)
+        {
+            if (IsBamlLineRecord(records[i]))
+            {
+                records.RemoveAt(i);
+                removed++;
+            }
+        }
+
+        return removed > 0 || clearedDebugFlag;
+    }
+
+    private static bool IsBamlLineRecord(BamlRecord record) =>
+        record is BamlLineNumberAndPositionRecord or BamlLinePositionRecord;
 
     /// <summary>
     /// Rewrites embedded <c>.xaml</c> resources in <paramref name="module"/> using safe XML

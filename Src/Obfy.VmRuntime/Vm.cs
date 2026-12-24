@@ -29,7 +29,7 @@ public static class Vm
 
     sealed class VmFaultException : InvalidOperationException
     {
-        public VmFaultException(string message) : base(message) { }
+        public VmFaultException() { }
     }
 
     static byte[] _code = Array.Empty<byte>();
@@ -171,9 +171,9 @@ public static class Vm
     {
         id ^= _idMask;
         if (_xorKey.Length == 0)
-            throw new InvalidOperationException("Obfy VM: invalid xor key");
+            throw new InvalidOperationException();
         if (id < 0 || id >= _starts.Length)
-            throw new InvalidOperationException("Obfy VM: invalid method id");
+            throw new InvalidOperationException();
         if (args == null)
             args = new object[0];
 
@@ -438,7 +438,7 @@ public static class Vm
                             var imm = ReadI32(ref f);
                             var lv = Loc(ref f, loc);
                             if (lv.Type != VmType.I4)
-                                throw Fault("type mismatch");
+                                throw Fault();
                             Push(ref f, I4(unchecked((int)lv.Bits + imm)));
                             break;
                         }
@@ -447,7 +447,7 @@ public static class Vm
                             var loc = ReadU8(ref f);
                             var lv = Loc(ref f, loc);
                             if (lv.Type != VmType.I4)
-                                throw Fault("type mismatch");
+                                throw Fault();
                             SetLoc(ref f, loc, I4(unchecked((int)lv.Bits + 1)));
                             break;
                         }
@@ -459,7 +459,7 @@ public static class Vm
                             var r = Loc(ref f, locB);
                             WidenFloatPair(ref l, ref r);
                             if (l.Type != r.Type)
-                                throw Fault("type mismatch");
+                                throw Fault();
                             Push(ref f, Add(l, r));
                             break;
                         }
@@ -469,7 +469,7 @@ public static class Vm
                             var r = Arg(ref f, 1);
                             WidenFloatPair(ref l, ref r);
                             if (l.Type != r.Type)
-                                throw Fault("type mismatch");
+                                throw Fault();
                             Push(ref f, Add(l, r));
                             break;
                         }
@@ -497,7 +497,7 @@ public static class Vm
                             var imm = ReadI32(ref f);
                             var av = Arg(ref f, arg);
                             if (av.Type != VmType.I4)
-                                throw Fault("type mismatch");
+                                throw Fault();
                             Push(ref f, I4(unchecked((int)av.Bits + imm)));
                             break;
                         }
@@ -585,7 +585,7 @@ public static class Vm
                             break;
                         }
                         default:
-                            throw Fault("invalid opcode");
+                            throw Fault();
                     }
                 }
             }
@@ -594,7 +594,7 @@ public static class Vm
                 if (!TryHandleException(ref frames, ref depth, ex))
                 {
                     if (ex is VmFaultException)
-                        throw new InvalidOperationException(ex.Message);
+                        throw new InvalidOperationException();
                     ExceptionDispatchInfo.Capture(ex).Throw();
                 }
             }
@@ -603,11 +603,11 @@ public static class Vm
         if (exitUnhandled != null)
         {
             if (exitUnhandled is VmFaultException)
-                throw new InvalidOperationException(exitUnhandled.Message);
+                throw new InvalidOperationException();
             ExceptionDispatchInfo.Capture(exitUnhandled).Throw();
         }
 
-        throw new InvalidOperationException("Obfy VM: missing ret");
+        throw new InvalidOperationException();
     }
 
     internal static void Init(
@@ -625,31 +625,31 @@ public static class Vm
         byte xorKeyMask,
         int idMask)
     {
-        if (code == null) throw new ArgumentNullException(nameof(code));
-        if (starts == null) throw new ArgumentNullException(nameof(starts));
-        if (opMap == null) throw new ArgumentNullException(nameof(opMap));
-        if (xorKey == null) throw new ArgumentNullException(nameof(xorKey));
-        if (argumentCounts == null) throw new ArgumentNullException(nameof(argumentCounts));
-        if (localCounts == null) throw new ArgumentNullException(nameof(localCounts));
-        if (maxStacks == null) throw new ArgumentNullException(nameof(maxStacks));
+        if (code == null) throw new ArgumentNullException();
+        if (starts == null) throw new ArgumentNullException();
+        if (opMap == null) throw new ArgumentNullException();
+        if (xorKey == null) throw new ArgumentNullException();
+        if (argumentCounts == null) throw new ArgumentNullException();
+        if (localCounts == null) throw new ArgumentNullException();
+        if (maxStacks == null) throw new ArgumentNullException();
         if (xorKey.Length != 8)
-            throw new ArgumentException("xorKey must be 8 bytes.", nameof(xorKey));
+            throw new ArgumentException();
         if (opMap.Length != 256)
-            throw new ArgumentException("opMap must be 256 bytes.", nameof(opMap));
+            throw new ArgumentException();
         if (methodCount < 0 || fieldCount < 0 || typeCount < 0)
-            throw new ArgumentException("member counts cannot be negative.");
+            throw new ArgumentException();
         if (argumentCounts.Length != starts.Length)
-            throw new ArgumentException("argumentCounts length must match starts.", nameof(argumentCounts));
+            throw new ArgumentException();
         if (localCounts.Length != starts.Length)
-            throw new ArgumentException("localCounts length must match starts.", nameof(localCounts));
+            throw new ArgumentException();
         if (maxStacks.Length != starts.Length)
-            throw new ArgumentException("maxStacks length must match starts.", nameof(maxStacks));
+            throw new ArgumentException();
         for (var i = 0; i < starts.Length; i++)
         {
             if (starts[i] < 0 || starts[i] > code.Length)
-                throw new ArgumentException("starts are out of range.", nameof(starts));
+                throw new ArgumentException();
             if (i > 0 && starts[i] <= starts[i - 1])
-                throw new ArgumentException("starts must be strictly increasing.", nameof(starts));
+                throw new ArgumentException();
         }
 
         var unmaskedOpMap = new byte[opMap.Length];
@@ -687,7 +687,7 @@ public static class Vm
         for (var i = 0; i < argumentCounts.Length; i++)
         {
             if (argumentCounts[i] < 0)
-                throw new ArgumentException("argumentCounts cannot be negative.", nameof(argumentCounts));
+                throw new ArgumentException();
             offsets[i] = total;
             total += argumentCounts[i];
         }
@@ -716,13 +716,13 @@ public static class Vm
         byte[] poolKey,
         byte poolKeyMask)
     {
-        if (strPoolBlob == null) throw new ArgumentNullException(nameof(strPoolBlob));
-        if (constPoolBlob == null) throw new ArgumentNullException(nameof(constPoolBlob));
-        if (poolKey == null) throw new ArgumentNullException(nameof(poolKey));
+        if (strPoolBlob == null) throw new ArgumentNullException();
+        if (constPoolBlob == null) throw new ArgumentNullException();
+        if (poolKey == null) throw new ArgumentNullException();
         if (poolKey.Length != 32)
-            throw new ArgumentException("poolKey must be 32 bytes.", nameof(poolKey));
+            throw new ArgumentException();
         if ((constPoolBlob.Length & 7) != 0)
-            throw new ArgumentException("constPoolBlob length must be a multiple of 8.", nameof(constPoolBlob));
+            throw new ArgumentException();
 
         var unmaskedPoolKey = new byte[poolKey.Length];
         for (var i = 0; i < poolKey.Length; i++)
@@ -732,10 +732,10 @@ public static class Vm
         if (strPoolBlob.Length > 0)
         {
             if (strPoolBlob.Length < 4)
-                throw new ArgumentException("strPoolBlob is truncated.", nameof(strPoolBlob));
+                throw new ArgumentException();
             strCount = ReadBlobI32(strPoolBlob, 0);
             if (strCount < 0 || (long)strPoolBlob.Length < 4L + (long)strCount * 4L)
-                throw new ArgumentException("strPoolBlob header is invalid.", nameof(strPoolBlob));
+                throw new ArgumentException();
         }
 
         _strPoolBlob = strPoolBlob;
@@ -748,29 +748,29 @@ public static class Vm
 
     internal static void InitEh(int[] ehStarts, int[] ehTable)
     {
-        if (ehStarts == null) throw new ArgumentNullException(nameof(ehStarts));
-        if (ehTable == null) throw new ArgumentNullException(nameof(ehTable));
+        if (ehStarts == null) throw new ArgumentNullException();
+        if (ehTable == null) throw new ArgumentNullException();
         if (ehStarts.Length == 0)
         {
             if (ehTable.Length != 0)
-                throw new ArgumentException("ehTable must be empty when ehStarts is empty.", nameof(ehTable));
+                throw new ArgumentException();
             _ehStarts = Array.Empty<int>();
             _ehClauses = new VmEhClause[0];
             return;
         }
 
         if (ehStarts.Length != _starts.Length + 1)
-            throw new ArgumentException("ehStarts length must equal methodCount + 1.", nameof(ehStarts));
+            throw new ArgumentException();
         if (ehTable.Length % 3 != 0)
-            throw new ArgumentException("ehTable length must be a multiple of 3.", nameof(ehTable));
+            throw new ArgumentException();
 
         var clauseCount = ehTable.Length / 3;
         if (ehStarts[0] != 0 || ehStarts[ehStarts.Length - 1] != clauseCount)
-            throw new ArgumentException("ehStarts boundaries are invalid.", nameof(ehStarts));
+            throw new ArgumentException();
         for (var i = 0; i < ehStarts.Length - 1; i++)
         {
             if (ehStarts[i] > ehStarts[i + 1])
-                throw new ArgumentException("ehStarts must be non-decreasing.", nameof(ehStarts));
+                throw new ArgumentException();
         }
 
         var clauses = new VmEhClause[clauseCount];
@@ -807,23 +807,23 @@ public static class Vm
         byte[] localKinds,
         bool staticDispatchOnly)
     {
-        if (returnKinds == null) throw new ArgumentNullException(nameof(returnKinds));
-        if (argumentKinds == null) throw new ArgumentNullException(nameof(argumentKinds));
-        if (methodRetKinds == null) throw new ArgumentNullException(nameof(methodRetKinds));
-        if (methodFlags == null) throw new ArgumentNullException(nameof(methodFlags));
-        if (methodArgCounts == null) throw new ArgumentNullException(nameof(methodArgCounts));
-        if (methodArgKinds == null) throw new ArgumentNullException(nameof(methodArgKinds));
-        if (fieldKinds == null) throw new ArgumentNullException(nameof(fieldKinds));
-        if (typeKinds == null) throw new ArgumentNullException(nameof(typeKinds));
-        if (localKindCounts == null) throw new ArgumentNullException(nameof(localKindCounts));
-        if (localKinds == null) throw new ArgumentNullException(nameof(localKinds));
+        if (returnKinds == null) throw new ArgumentNullException();
+        if (argumentKinds == null) throw new ArgumentNullException();
+        if (methodRetKinds == null) throw new ArgumentNullException();
+        if (methodFlags == null) throw new ArgumentNullException();
+        if (methodArgCounts == null) throw new ArgumentNullException();
+        if (methodArgKinds == null) throw new ArgumentNullException();
+        if (fieldKinds == null) throw new ArgumentNullException();
+        if (typeKinds == null) throw new ArgumentNullException();
+        if (localKindCounts == null) throw new ArgumentNullException();
+        if (localKinds == null) throw new ArgumentNullException();
 
         var offsets = new int[methodArgCounts.Length];
         var total = 0;
         for (var i = 0; i < methodArgCounts.Length; i++)
         {
             if (methodArgCounts[i] < 0)
-                throw new ArgumentException("methodArgCounts cannot be negative.", nameof(methodArgCounts));
+                throw new ArgumentException();
             offsets[i] = total;
             total += methodArgCounts[i];
         }
@@ -833,12 +833,12 @@ public static class Vm
         for (var i = 0; i < localKindCounts.Length; i++)
         {
             if (localKindCounts[i] < 0)
-                throw new ArgumentException("localKindCounts cannot be negative.", nameof(localKindCounts));
+                throw new ArgumentException();
             localOffsets[i] = localTotal;
             localTotal += localKindCounts[i];
         }
         if (localTotal > localKinds.Length)
-            throw new ArgumentException("localKinds length is smaller than declared localKindCounts.", nameof(localKinds));
+            throw new ArgumentException();
 
         _returnKinds = returnKinds;
         _argumentKinds = argumentKinds;
@@ -1043,10 +1043,10 @@ public static class Vm
             case VmKind.Ref:
             case VmKind.Struct:
                 if (v.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
                 return v.Ref;
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -1159,7 +1159,7 @@ public static class Vm
     static long RequireIntBits(VmValue v)
     {
         if (v.Type is not (VmType.I4 or VmType.I8))
-            throw Fault("type mismatch");
+            throw Fault();
         return v.Bits;
     }
 
@@ -1195,7 +1195,7 @@ public static class Vm
                 return ToDouble(v);
             default:
                 if (v.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
                 return v.Ref;
         }
     }
@@ -1207,7 +1207,7 @@ public static class Vm
             ref var f = ref frames[depth];
             var id = f.MethodId;
             if ((uint)id >= (uint)_returnKinds.Length)
-                throw Fault("invalid method id");
+                throw Fault();
             var kind = _returnKinds[id];
             if (kind != (byte)VmKind.Unknown)
             {
@@ -1241,7 +1241,7 @@ public static class Vm
         ref var f = ref frames[depth];
         var id = f.MethodId;
         if (id < 0 || id >= _returnTypes.Length)
-            throw Fault("invalid method id");
+            throw Fault();
         var rt = ReturnTypeAt(id);
         var isVoid = rt == null || rt == typeof(void);
         VmValue value = default;
@@ -1360,7 +1360,7 @@ public static class Vm
         {
             var index = ReadU16(ref f);
             if ((uint)index >= (uint)_methodFlags.Length)
-                throw Fault("invalid method");
+                throw Fault();
             var flags = _methodFlags[index];
             if ((flags & 4) != 0)
             {
@@ -1405,7 +1405,7 @@ public static class Vm
     static void NewObjDirectFallback(int index, object?[] args, VmCell?[]? byRefCells, byte[]? byRefElemKinds, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var method = ResolveMethodByIndex(index);
         object? result;
         if (byRefCells != null)
@@ -1431,7 +1431,7 @@ public static class Vm
     static void NewObjReflectionFallback(int index, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var method = ResolveMethodByIndex(index);
         NewObjWithResolvedReflectionMethod(method, ref f);
     }
@@ -1472,7 +1472,7 @@ public static class Vm
         {
             var index = ReadU16(ref f);
             if ((uint)index >= (uint)_methodFlags.Length)
-                throw Fault("invalid method");
+                throw Fault();
             var flags = _methodFlags[index];
             if ((flags & 2) != 0)
             {
@@ -1495,7 +1495,7 @@ public static class Vm
                     }
                     else
                     {
-                        throw Fault("type mismatch");
+                        throw Fault();
                     }
 
                     if (target == null && declKind != (byte)VmKind.Struct)
@@ -1545,7 +1545,7 @@ public static class Vm
     static void CallDirectFallback(int index, VmCell? targetCell, object? target, object?[] args, VmCell?[]? byRefCells, byte[]? byRefElemKinds, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var method = ResolveMethodByIndex(index);
         if (!method.IsStatic)
         {
@@ -1589,7 +1589,7 @@ public static class Vm
     static void CallReflectionFallback(int index, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var method = ResolveMethodByIndex(index);
         CallWithResolvedReflectionMethod(method, ref f);
     }
@@ -1662,7 +1662,7 @@ public static class Vm
         var id = ReadU16(ref f);
         var argc = ReadU8(ref f);
         if (id < 0 || id >= _starts.Length)
-            throw Fault("invalid method id");
+            throw Fault();
         var args = new VmValue[argc];
         var count = id < _argumentCounts.Length ? _argumentCounts[id] : 0;
         var offset = id < _argumentOffsets.Length ? _argumentOffsets[id] : 0;
@@ -1682,7 +1682,7 @@ public static class Vm
 
         var next = depth + 1;
         if (next >= MaxCallDepth)
-            throw new InsufficientExecutionStackException("Obfy VM: call depth limit exceeded");
+            throw new InsufficientExecutionStackException();
         if (next >= frames.Length)
         {
             var grown = new Frame[frames.Length * 2];
@@ -1710,7 +1710,7 @@ public static class Vm
     {
         var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var v = Pop(ref f);
         if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
         {
@@ -1718,7 +1718,7 @@ public static class Vm
             if ((entry & 0x40) == 0)
             {
                 if (v.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
                 Push(ref f, O(v.Ref!));
                 return;
             }
@@ -1727,7 +1727,7 @@ public static class Vm
             if (kind == (byte)VmKind.Ref || kind == (byte)VmKind.Struct)
             {
                 if (v.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
             }
             else
             {
@@ -1749,7 +1749,7 @@ public static class Vm
     static void BoxReflectionFallback(int index, VmValue v, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(index);
         var boxed = type.IsValueType ? ToClr(v, type) : v.Ref;
         if (boxed != null)
@@ -1761,10 +1761,10 @@ public static class Vm
     {
         var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var v = Pop(ref f);
         if (v.Type != VmType.O)
-            throw Fault("type mismatch");
+            throw Fault();
         if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0)
         {
             var entry = _typeKinds[index];
@@ -1784,7 +1784,7 @@ public static class Vm
     static void UnboxAnyReflectionFallback(int index, object? boxed, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(index);
         if (type.IsValueType)
         {
@@ -1819,10 +1819,10 @@ public static class Vm
     {
         var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var v = Pop(ref f);
         if (v.Type != VmType.O)
-            throw Fault("type mismatch");
+            throw Fault();
         if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0)
         {
             if (throwOnFail)
@@ -1850,7 +1850,7 @@ public static class Vm
     static void CastObjReflectionFallback(int index, object? obj, bool throwOnFail, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(index);
         Push(ref f, O(CastRef(obj!, type, throwOnFail)));
     }
@@ -1870,7 +1870,7 @@ public static class Vm
     {
         var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var len = ToI4(Pop(ref f));
         if (len < 0)
             throw new OverflowException();
@@ -1887,7 +1887,7 @@ public static class Vm
     static void NewarrReflectionFallback(int index, int len, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(index);
         Push(ref f, O(Array.CreateInstance(type, len)));
     }
@@ -1924,7 +1924,7 @@ public static class Vm
     static void LdelemReflectionFallback(ref Frame f, Array arr, int index)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var elemType = arr.GetType().GetElementType();
         Push(ref f, FromClr(arr.GetValue(index), elemType));
     }
@@ -1940,7 +1940,7 @@ public static class Vm
         if (arr is ulong[] u8a) { u8a[index] = unchecked((ulong)RequireIntBits(value)); return; }
         if (arr is float[] r4a) { r4a[index] = ToFloat(value); return; }
         if (arr is double[] r8a) { r8a[index] = ToDouble(value); return; }
-        if (arr is object[] oa) { if (value.Type != VmType.O) throw Fault("type mismatch"); oa[index] = value.Ref; return; }
+        if (arr is object[] oa) { if (value.Type != VmType.O) throw Fault(); oa[index] = value.Ref; return; }
         if (arr is bool[] ba) { ba[index] = ((int)RequireIntBits(value)) != 0; return; }
         if (arr is char[] ca) { ca[index] = (char)(int)RequireIntBits(value); return; }
         if (arr is sbyte[] sba) { sba[index] = (sbyte)(int)RequireIntBits(value); return; }
@@ -1954,10 +1954,10 @@ public static class Vm
     static void StelemReflectionFallback(Array arr, int index, VmValue value)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var elemType = arr.GetType().GetElementType();
         if (elemType == null)
-            throw Fault("type mismatch");
+            throw Fault();
         var stored = ToClr(value, elemType);
         try
         {
@@ -1973,12 +1973,12 @@ public static class Vm
     {
         var v = Pop(ref f);
         if (v.Type != VmType.O)
-            throw Fault("type mismatch");
+            throw Fault();
         if (v.Ref == null)
             throw new NullReferenceException();
         var ex = v.Ref as Exception;
         if (ex == null)
-            throw Fault("type mismatch");
+            throw Fault();
         ExceptionDispatchInfo.Capture(ex).Throw();
     }
 
@@ -1989,7 +1989,7 @@ public static class Vm
         var start = _starts[f.MethodId];
         var end = MethodEnd(f.MethodId);
         if ((int)target >= end - start)
-            throw Fault("branch out of range");
+            throw Fault();
 
         var leaveIp = f.InstrRelIp;
         var hasBound = f.UnwindCount > 0 && f.UnwindStack != null && f.UnwindStack[f.UnwindCount - 1].Started;
@@ -2051,7 +2051,7 @@ public static class Vm
     {
         ref var f = ref frames[depth];
         if (f.UnwindCount <= 0 || f.UnwindStack == null)
-            throw Fault("endfinally outside handler");
+            throw Fault();
 
         f.Sp = 0;
         f.UnwindCount--;
@@ -2111,7 +2111,7 @@ public static class Vm
             return null;
         }
 
-        throw Fault("corrupt unwind entry");
+        throw Fault();
     }
 
     static void DoRethrow(ref Frame f)
@@ -2130,7 +2130,7 @@ public static class Vm
             }
         }
 
-        throw Fault("rethrow outside catch");
+        throw Fault();
     }
 
     static bool TryHandleException(ref Frame[] frames, ref int depth, Exception ex, bool abortTopUnwind = false)
@@ -2348,7 +2348,7 @@ public static class Vm
         if (typeIndex == 0xFFFF)
             return true;
         if ((uint)typeIndex >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         if (_hasStaticMetadata && (_typeKinds[typeIndex] & 0x80) != 0)
         {
             if (TryIsinstDirect(typeIndex, ex, out var matched))
@@ -2362,7 +2362,7 @@ public static class Vm
     static bool MatchesExceptionTypeFallback(int typeIndex, Exception ex)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(typeIndex);
         return type.IsInstanceOfType(ex);
     }
@@ -2373,7 +2373,7 @@ public static class Vm
             throw new NullReferenceException();
         var arr = v.Ref as Array;
         if (v.Type != VmType.O || arr == null)
-            throw Fault("type mismatch");
+            throw Fault();
         return arr;
     }
 
@@ -2383,7 +2383,7 @@ public static class Vm
         {
             var index = ReadU16(ref f);
             if ((uint)index >= (uint)_fieldKinds.Length)
-                throw Fault("invalid field");
+                throw Fault();
             var kindEntry = _fieldKinds[index];
             if ((kindEntry & 0x80) != 0)
             {
@@ -2402,7 +2402,7 @@ public static class Vm
                     }
                     else
                     {
-                        throw Fault("type mismatch");
+                        throw Fault();
                     }
 
                     if (receiver == null)
@@ -2430,7 +2430,7 @@ public static class Vm
     static void LdFldDirectFallback(int index, object? receiver, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var field = ResolveFieldByIndex(index);
         Push(ref f, FromClr(field.GetValue(receiver), field.FieldType));
     }
@@ -2439,7 +2439,7 @@ public static class Vm
     static void LdFldReflectionFallback(int index, bool isStatic, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var field = ResolveFieldByIndex(index);
         object receiver = null!;
         if (!isStatic)
@@ -2477,7 +2477,7 @@ public static class Vm
         {
             var index = ReadU16(ref f);
             if ((uint)index >= (uint)_fieldKinds.Length)
-                throw Fault("invalid field");
+                throw Fault();
             var kindEntry = _fieldKinds[index];
             if ((kindEntry & 0x80) != 0)
             {
@@ -2498,7 +2498,7 @@ public static class Vm
                     }
                     else
                     {
-                        throw Fault("type mismatch");
+                        throw Fault();
                     }
 
                     if (receiver == null)
@@ -2528,7 +2528,7 @@ public static class Vm
     static void StFldDirectFallback(int index, VmCell? receiverCell, object? receiver, object? val)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var field = ResolveFieldByIndex(index);
         if (receiver != null && receiver.GetType().IsValueType)
             receiver = RuntimeHelpers.GetObjectValue(receiver);
@@ -2541,7 +2541,7 @@ public static class Vm
     static void StFldReflectionFallback(int index, bool isStatic, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var field = ResolveFieldByIndex(index);
         StFldWithResolvedReflectionField(field, isStatic, ref f);
     }
@@ -2598,7 +2598,7 @@ public static class Vm
             case VmType.R8:
                 return ToDouble(v);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -2665,13 +2665,13 @@ public static class Vm
     static MethodBase ResolveMethodByIndex(int index)
     {
         if ((uint)index >= (uint)_methods.Length)
-            throw Fault("invalid method");
+            throw Fault();
         var method = _methods[index];
         if (method == null)
         {
             method = ResolveMethod(index);
             if (method == null)
-                throw Fault("invalid method");
+                throw Fault();
             _methods[index] = method;
         }
 
@@ -2681,13 +2681,13 @@ public static class Vm
     static FieldInfo ResolveFieldByIndex(int index)
     {
         if ((uint)index >= (uint)_fields.Length)
-            throw Fault("invalid field");
+            throw Fault();
         var field = _fields[index];
         if (field == null)
         {
             field = ResolveField(index);
             if (field == null)
-                throw Fault("invalid field");
+                throw Fault();
             _fields[index] = field;
         }
 
@@ -2697,13 +2697,13 @@ public static class Vm
     static Type ResolveTypeByIndex(int index)
     {
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var type = _types[index];
         if (type == null)
         {
             type = ResolveType(index);
             if (type == null)
-                throw Fault("invalid type");
+                throw Fault();
             _types[index] = type;
         }
 
@@ -2721,7 +2721,7 @@ public static class Vm
         {
             type = ResolveReturnType(id);
             if (type == null)
-                throw Fault("invalid type");
+                throw Fault();
             _returnTypes[id] = type;
         }
 
@@ -2735,7 +2735,7 @@ public static class Vm
         {
             type = ResolveArgumentType(index);
             if (type == null)
-                throw Fault("invalid type");
+                throw Fault();
             _argumentTypes[index] = type;
         }
 
@@ -2825,7 +2825,7 @@ public static class Vm
     static VmCell RequireByRef(VmValue v)
     {
         if (v.Type != VmType.ByRef || v.Ref is not VmCell cell)
-            throw Fault("type mismatch");
+            throw Fault();
         return cell;
     }
 
@@ -2925,14 +2925,14 @@ public static class Vm
     static VmValue Ldloca(ref Frame f, int index)
     {
         if ((uint)index >= (uint)f.Locals.Length)
-            throw Fault("local index out of range");
+            throw Fault();
         return ByRef(new VmCell(f.Locals, index, GetLocalKind(f.MethodId, index)));
     }
 
     static VmValue Ldarga(ref Frame f, int index)
     {
         if ((uint)index >= (uint)f.Args.Length)
-            throw Fault("argument index out of range");
+            throw Fault();
         return ByRef(new VmCell(f.Args, index, GetArgKind(f.MethodId, index)));
     }
 
@@ -2971,11 +2971,11 @@ public static class Vm
                 break;
             case (byte)VmOp.LdindRef:
                 if (val.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
                 Push(ref f, val);
                 break;
             default:
-                throw Fault("invalid opcode");
+                throw Fault();
         }
     }
 
@@ -3011,11 +3011,11 @@ public static class Vm
                 break;
             case (byte)VmOp.StindRef:
                 if (val.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
                 cell.Slots[cell.Index] = val;
                 break;
             default:
-                throw Fault("invalid opcode");
+                throw Fault();
         }
     }
 
@@ -3023,7 +3023,7 @@ public static class Vm
     {
         var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var cell = RequireByRef(Pop(ref f));
         if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
         {
@@ -3057,7 +3057,7 @@ public static class Vm
     static void InitobjReflectionFallback(int index, VmCell cell)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(index);
         cell.Slots[cell.Index] = type.IsValueType ? FromClr(Activator.CreateInstance(type), type) : O(null!);
     }
@@ -3066,7 +3066,7 @@ public static class Vm
     {
         var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var cell = RequireByRef(Pop(ref f));
         var val = cell.Slots[cell.Index];
         if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
@@ -3076,7 +3076,7 @@ public static class Vm
             if ((entry & 0x40) == 0 || kind == (byte)VmKind.Struct)
             {
                 if (val.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
                 Push(ref f, val);
                 return;
             }
@@ -3093,12 +3093,12 @@ public static class Vm
     static void LdobjReflectionFallback(int index, VmValue val, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(index);
         if (!type.IsValueType)
         {
             if (val.Type != VmType.O)
-                throw Fault("type mismatch");
+                throw Fault();
             Push(ref f, val);
             return;
         }
@@ -3110,7 +3110,7 @@ public static class Vm
     {
         var index = ReadU16(ref f);
         if ((uint)index >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         var val = Pop(ref f);
         var cell = RequireByRef(Pop(ref f));
         if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
@@ -3120,7 +3120,7 @@ public static class Vm
             if (kind == (byte)VmKind.Ref || kind == (byte)VmKind.Struct)
             {
                 if (val.Type != VmType.O)
-                    throw Fault("type mismatch");
+                    throw Fault();
                 cell.Slots[cell.Index] = val;
                 return;
             }
@@ -3137,12 +3137,12 @@ public static class Vm
     static void StobjReflectionFallback(int index, VmValue val, VmCell cell)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var type = ResolveTypeByIndex(index);
         if (!type.IsValueType)
         {
             if (val.Type != VmType.O)
-                throw Fault("type mismatch");
+                throw Fault();
             cell.Slots[cell.Index] = val;
             return;
         }
@@ -3155,11 +3155,11 @@ public static class Vm
         var methodIndex = ReadU16(ref f);
         var typeIndex = ReadU16(ref f);
         if ((uint)typeIndex >= (uint)_types.Length)
-            throw Fault("invalid type");
+            throw Fault();
         if (_hasStaticMetadata)
         {
             if ((uint)methodIndex >= (uint)_methodFlags.Length)
-                throw Fault("invalid method");
+                throw Fault();
             var flags = _methodFlags[methodIndex];
             var typeEntry = _typeKinds[typeIndex];
             if ((flags & 2) != 0 && (typeEntry & 0x20) != 0)
@@ -3173,7 +3173,7 @@ public static class Vm
                 if (!isValueType)
                 {
                     if (val.Type != VmType.O)
-                        throw Fault("type mismatch");
+                        throw Fault();
                     target = val.Ref;
                     if (target == null)
                         throw new NullReferenceException();
@@ -3183,7 +3183,7 @@ public static class Vm
                     if (typeKind == (byte)VmKind.Struct)
                     {
                         if (val.Type != VmType.O)
-                            throw Fault("type mismatch");
+                            throw Fault();
                         if (val.Ref == null)
                             throw new NullReferenceException();
                     }
@@ -3241,7 +3241,7 @@ public static class Vm
     static void CallConstrainedDirectFallback(int methodIndex, int typeIndex, VmCell ptr, VmValue val, object?[] args, VmCell?[]? byRefCells, byte[]? byRefElemKinds, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var method = ResolveMethodByIndex(methodIndex);
         var constrainedType = ResolveTypeByIndex(typeIndex);
         var target = PrepareConstrainedReflectionTarget(constrainedType, val);
@@ -3277,7 +3277,7 @@ public static class Vm
     static void CallConstrainedReflectionFallback(int methodIndex, int typeIndex, ref Frame f)
     {
         if (_staticDispatchOnly)
-            throw Fault("reflection disabled");
+            throw Fault();
         var method = ResolveMethodByIndex(methodIndex);
         var constrainedType = ResolveTypeByIndex(typeIndex);
         var args = PopArgsWithByRef(ref f, method.GetParameters(), out var byRefCells, out var byRefElemTypes);
@@ -3315,7 +3315,7 @@ public static class Vm
         if (!constrainedType.IsValueType)
         {
             if (val.Type != VmType.O)
-                throw Fault("type mismatch");
+                throw Fault();
             if (val.Ref == null)
                 throw new NullReferenceException();
             return val.Ref;
@@ -3353,11 +3353,11 @@ public static class Vm
     static object ToClr(VmValue v, Type expected)
     {
         if (expected == null)
-            throw Fault("invalid type");
+            throw Fault();
         if (expected.IsEnum)
         {
             if (v.Type is not (VmType.I4 or VmType.I8))
-                throw Fault("type mismatch");
+                throw Fault();
             if (v.Type == VmType.I8)
                 return Enum.ToObject(expected, v.Bits);
             return Enum.ToObject(expected, (int)v.Bits);
@@ -3365,12 +3365,12 @@ public static class Vm
         if (!expected.IsPrimitive)
         {
             if (v.Type != VmType.O)
-                throw Fault("type mismatch");
+                throw Fault();
             return v.Ref!;
         }
         var boxed = BoxReturn(v, expected);
         if (boxed == null)
-            throw Fault("type mismatch");
+            throw Fault();
         return Convert.ChangeType(boxed, expected)!;
     }
 
@@ -3380,14 +3380,14 @@ public static class Vm
         var start = _starts[f.MethodId];
         var end = MethodEnd(f.MethodId);
         if (ip < start || ip >= end)
-            throw Fault("unexpected end of code");
+            throw Fault();
         var idx = (byte)(_code[ip] ^ KeyByte(ip, start));
         f.Ip = ip + 1;
         if (idx >= _opMap.Length)
-            throw Fault("invalid opcode");
+            throw Fault();
         var mapped = _opMap[idx];
         if (mapped == 0xFF)
-            throw Fault("invalid opcode");
+            throw Fault();
         return mapped;
     }
 
@@ -3416,7 +3416,7 @@ public static class Vm
         var ip = f.Ip;
         var start = _starts[f.MethodId];
         if (ip < start || ip >= MethodEnd(f.MethodId))
-            throw Fault("unexpected end of code");
+            throw Fault();
         var b = (byte)(_code[ip] ^ KeyByte(ip, start));
         f.Ip = ip + 1;
         return b;
@@ -3451,7 +3451,7 @@ public static class Vm
         var len = ReadU16(ref f);
         var end = MethodEnd(f.MethodId);
         if (f.Ip + len > end)
-            throw Fault("unexpected end of code");
+            throw Fault();
         if (_strings.TryGetValue(ip, out var cached))
         {
             f.Ip += len;
@@ -3469,29 +3469,29 @@ public static class Vm
     static string ReadPoolString(int index)
     {
         if ((uint)index >= (uint)_strPoolCount || _poolKey.Length != 32)
-            throw Fault("invalid string pool index");
+            throw Fault();
         var cached = Volatile.Read(ref _poolStrings[index]);
         if (cached != null)
             return cached;
 
         var headerOffset = 4L + (long)index * 4L;
         if (headerOffset > _strPoolBlob.Length - 4)
-            throw Fault("corrupt string pool");
+            throw Fault();
         var cursor = ReadBlobI32(_strPoolBlob, (int)headerOffset);
         var tableEnd = 4L + (long)_strPoolCount * 4L;
         if (cursor < tableEnd || cursor > _strPoolBlob.Length - 8)
-            throw Fault("corrupt string pool entry");
+            throw Fault();
 
         var salt = unchecked((uint)ReadBlobI32(_strPoolBlob, cursor));
         var expectedSalt = unchecked((uint)PoolMask64(_poolKey, index ^ unchecked((int)0x517CC1B7)));
         if (salt != expectedSalt)
-            throw Fault("invalid string pool key");
+            throw Fault();
 
         var maskedLen = ReadBlobI32(_strPoolBlob, cursor + 4);
         var len = maskedLen ^ unchecked((int)(PoolMask64(_poolKey, index) ^ salt));
         var dataPos = cursor + 8;
         if (len < 0 || len > _strPoolBlob.Length - dataPos)
-            throw Fault("corrupt string pool length");
+            throw Fault();
 
         var bytes = new byte[len];
         for (var j = 0; j < len; j += 8)
@@ -3510,10 +3510,10 @@ public static class Vm
     static long ReadConstPoolBits(int index)
     {
         if ((uint)index >= (uint)_constPoolCount || _poolKey.Length != 32)
-            throw Fault("invalid constant pool index");
+            throw Fault();
         var pos = (long)index * 8L;
         if (pos > _constPoolBlob.Length - 8)
-            throw Fault("corrupt constant pool");
+            throw Fault();
         var lo = (uint)ReadBlobI32(_constPoolBlob, (int)pos);
         var hi = (uint)ReadBlobI32(_constPoolBlob, (int)pos + 4);
         var masked = (long)lo | ((long)hi << 32);
@@ -3562,7 +3562,7 @@ public static class Vm
     static void Push(ref Frame f, VmValue v)
     {
         if (f.Sp >= f.Stack.Length)
-            throw Fault("stack overflow");
+            throw Fault();
         f.Stack[f.Sp] = v;
         f.Sp++;
     }
@@ -3570,7 +3570,7 @@ public static class Vm
     static VmValue Pop(ref Frame f)
     {
         if (f.Sp <= 0)
-            throw Fault("stack underflow");
+            throw Fault();
         f.Sp--;
         return f.Stack[f.Sp];
     }
@@ -3584,21 +3584,21 @@ public static class Vm
     static void Dup(ref Frame f)
     {
         if (f.Sp <= 0)
-            throw Fault("stack underflow");
+            throw Fault();
         Push(ref f, f.Stack[f.Sp - 1]);
     }
 
     static VmValue Arg(ref Frame f, int index)
     {
         if ((uint)index >= (uint)f.Args.Length)
-            throw Fault("argument index out of range");
+            throw Fault();
         return f.Args[index];
     }
 
     static void SetArg(ref Frame f, int index, VmValue value)
     {
         if ((uint)index >= (uint)f.Args.Length)
-            throw Fault("argument index out of range");
+            throw Fault();
         var count = (uint)f.MethodId < (uint)_argumentCounts.Length ? _argumentCounts[f.MethodId] : 0;
         var coerced = index < count
             ? (_hasStaticMetadata && (uint)(_argumentOffsets[f.MethodId] + index) < (uint)_argumentKinds.Length
@@ -3611,14 +3611,14 @@ public static class Vm
     static VmValue Loc(ref Frame f, int index)
     {
         if ((uint)index >= (uint)f.Locals.Length)
-            throw Fault("local index out of range");
+            throw Fault();
         return f.Locals[index];
     }
 
     static void SetLoc(ref Frame f, int index, VmValue value)
     {
         if ((uint)index >= (uint)f.Locals.Length)
-            throw Fault("local index out of range");
+            throw Fault();
         f.Locals[index] = CoerceFloatSlot(value, f.Locals[index].Type);
     }
 
@@ -3637,7 +3637,7 @@ public static class Vm
         var end = MethodEnd(f.MethodId);
         var target = start + offset;
         if (target < start || target >= end)
-            throw Fault("branch out of range");
+            throw Fault();
         f.Ip = target;
     }
 
@@ -3645,13 +3645,13 @@ public static class Vm
     {
         var val = Pop(ref f);
         if (val.Type != VmType.I4)
-            throw Fault("type mismatch");
+            throw Fault();
         var index = (uint)(int)val.Bits;
         var count = ReadU16(ref f);
         var tableStart = f.Ip;
         var tableBytes = count * 2;
         if (tableStart + tableBytes > MethodEnd(f.MethodId))
-            throw Fault("unexpected end of code");
+            throw Fault();
         if (index < (uint)count)
         {
             f.Ip = tableStart + (int)index * 2;
@@ -3680,7 +3680,7 @@ public static class Vm
             case VmType.ByRef:
                 return v.Ref != null;
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3688,7 +3688,7 @@ public static class Vm
     {
         WidenFloatPair(ref l, ref r);
         if (l.Type != r.Type)
-            throw Fault("type mismatch");
+            throw Fault();
         switch (l.Type)
         {
             case VmType.I4:
@@ -3707,7 +3707,7 @@ public static class Vm
                        ReferenceEquals(lc.Slots, rc.Slots) &&
                        lc.Index == rc.Index;
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3715,7 +3715,7 @@ public static class Vm
     {
         WidenFloatPair(ref l, ref r);
         if (l.Type != r.Type)
-            throw Fault("type mismatch");
+            throw Fault();
         if (unsigned)
             return GreaterUnsigned(l, r);
 
@@ -3730,7 +3730,7 @@ public static class Vm
             case VmType.R8:
                 return ToR8(l) > ToR8(r);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3738,7 +3738,7 @@ public static class Vm
     {
         WidenFloatPair(ref l, ref r);
         if (l.Type != r.Type)
-            throw Fault("type mismatch");
+            throw Fault();
         if (unsigned)
             return LessUnsigned(l, r);
 
@@ -3753,7 +3753,7 @@ public static class Vm
             case VmType.R8:
                 return ToR8(l) < ToR8(r);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3766,7 +3766,7 @@ public static class Vm
     {
         WidenFloatPair(ref l, ref r);
         if (l.Type != r.Type)
-            throw Fault("type mismatch");
+            throw Fault();
         switch (l.Type)
         {
             case VmType.R4:
@@ -3785,7 +3785,7 @@ public static class Vm
     {
         WidenFloatPair(ref l, ref r);
         if (l.Type != r.Type)
-            throw Fault("type mismatch");
+            throw Fault();
         switch (l.Type)
         {
             case VmType.R4:
@@ -3820,7 +3820,7 @@ public static class Vm
             case VmType.O:
                 return l.Ref != null && r.Ref == null;
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3847,7 +3847,7 @@ public static class Vm
             case VmType.O:
                 return l.Ref == null && r.Ref != null;
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3884,7 +3884,7 @@ public static class Vm
         var l = Pop(ref f);
         WidenFloatPair(ref l, ref r);
         if (l.Type != r.Type)
-            throw Fault("type mismatch");
+            throw Fault();
         Push(ref f, BinValue(l, r, op));
     }
 
@@ -3911,7 +3911,7 @@ public static class Vm
             case (byte)VmOp.Xor:
                 return Bit(l, r, op);
             default:
-                throw Fault("invalid opcode");
+                throw Fault();
         }
     }
 
@@ -3928,7 +3928,7 @@ public static class Vm
             case VmType.R8:
                 return R8(ToR8(l) + ToR8(r));
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3945,7 +3945,7 @@ public static class Vm
             case VmType.R8:
                 return R8(ToR8(l) - ToR8(r));
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3962,7 +3962,7 @@ public static class Vm
             case VmType.R8:
                 return R8(ToR8(l) * ToR8(r));
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -3974,7 +3974,7 @@ public static class Vm
                 return I4(unchecked((int)((uint)(int)l.Bits / (uint)(int)r.Bits)));
             if (l.Type == VmType.I8)
                 return I8(unchecked((long)((ulong)l.Bits / (ulong)r.Bits)));
-            throw Fault("type mismatch");
+            throw Fault();
         }
 
         switch (l.Type)
@@ -3988,7 +3988,7 @@ public static class Vm
             case VmType.R8:
                 return R8(ToR8(l) / ToR8(r));
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4000,7 +4000,7 @@ public static class Vm
                 return I4(unchecked((int)((uint)(int)l.Bits % (uint)(int)r.Bits)));
             if (l.Type == VmType.I8)
                 return I8(unchecked((long)((ulong)l.Bits % (ulong)r.Bits)));
-            throw Fault("type mismatch");
+            throw Fault();
         }
 
         switch (l.Type)
@@ -4014,7 +4014,7 @@ public static class Vm
             case VmType.R8:
                 return R8(ToR8(l) % ToR8(r));
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4036,7 +4036,7 @@ public static class Vm
             return I8(l.Bits ^ r.Bits);
         }
 
-        throw Fault("type mismatch");
+        throw Fault();
     }
 
     static void UnaryNot(ref Frame f)
@@ -4047,7 +4047,7 @@ public static class Vm
         else if (v.Type == VmType.I8)
             Push(ref f, I8(~v.Bits));
         else
-            throw Fault("type mismatch");
+            throw Fault();
     }
 
     static void UnaryNeg(ref Frame f)
@@ -4068,7 +4068,7 @@ public static class Vm
                 Push(ref f, R8(-ToR8(v)));
                 break;
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4077,7 +4077,7 @@ public static class Vm
         var countVal = Pop(ref f);
         var value = Pop(ref f);
         if (countVal.Type != VmType.I4)
-            throw Fault("type mismatch");
+            throw Fault();
         var count = (int)countVal.Bits;
         if (value.Type == VmType.I4)
         {
@@ -4096,7 +4096,7 @@ public static class Vm
             return;
         }
 
-        throw Fault("type mismatch");
+        throw Fault();
     }
 
     static void Conv(ref Frame f, byte op)
@@ -4138,7 +4138,7 @@ public static class Vm
             case VmType.R8:
                 return (uint)ToR8(v);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4155,7 +4155,7 @@ public static class Vm
             case VmType.R8:
                 return (int)ToR8(v);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4172,7 +4172,7 @@ public static class Vm
             case VmType.R8:
                 return unsigned ? unchecked((long)(ulong)ToR8(v)) : (long)ToR8(v);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4189,7 +4189,7 @@ public static class Vm
             case VmType.R8:
                 return (float)ToR8(v);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4206,7 +4206,7 @@ public static class Vm
             case VmType.R8:
                 return ToR8(v);
             default:
-                throw Fault("type mismatch");
+                throw Fault();
         }
     }
 
@@ -4230,6 +4230,5 @@ public static class Vm
     internal static float UnpackR4(long bits) => Int32BitsToSingle((int)bits);
     internal static double UnpackR8(long bits) => Int64BitsToDouble(bits);
 
-    static InvalidOperationException Fault(string message) =>
-        new VmFaultException("Obfy VM: " + message);
+    static InvalidOperationException Fault() => new VmFaultException();
 }

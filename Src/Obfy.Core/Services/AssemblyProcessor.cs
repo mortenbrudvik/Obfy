@@ -248,6 +248,11 @@ public class AssemblyProcessor : IAssemblyProcessor
             // forces dnlib to pad holes with "{guid}" ghost types and "m000001" dummy methods.
             metadataFlags &= ~PrunedDefinitionRidFlags;
         }
+        else if (context.FieldMetadataPruned)
+        {
+            // Compact only the Field table when literal fields were stripped without pruning other definitions.
+            metadataFlags &= ~MetadataFlags.PreserveFieldRids;
+        }
 
         var writerOptions = new ModuleWriterOptions(context.Module)
         {
@@ -274,7 +279,8 @@ public class AssemblyProcessor : IAssemblyProcessor
             webcilMetadata is null &&
             RuntimeProfileGating.AllowsPeMutation(context.Settings.RuntimeProfile))
         {
-            writerOptions.MetadataOptions.CustomHeaps.Add(CreateDecoyMetadataHeap(context.Module));
+            foreach (var decoyHeap in CreateDecoyMetadataHeaps(context.Module))
+                writerOptions.MetadataOptions.CustomHeaps.Add(decoyHeap);
         }
 
         var antiTamper = context.Settings.Protection.AntiTamper.Enabled;
@@ -337,7 +343,7 @@ public class AssemblyProcessor : IAssemblyProcessor
         _logger.LogDebug("Assembly saved successfully");
     }
 
-    private static DataReaderHeap CreateDecoyMetadataHeap(ModuleDef module)
+    private static List<DataReaderHeap> CreateDecoyMetadataHeaps(ModuleDef module)
     {
         var forbidden = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -350,19 +356,27 @@ public class AssemblyProcessor : IAssemblyProcessor
         }
 
         const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+        var count = RandomNumberGenerator.GetInt32(1, 4);
+        var heaps = new List<DataReaderHeap>(count);
         Span<char> nameChars = stackalloc char[7];
-        string streamName;
-        do
+        for (var h = 0; h < count; h++)
         {
-            nameChars[0] = '#';
-            for (var i = 1; i < nameChars.Length; i++)
-                nameChars[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
-            streamName = new string(nameChars);
-        }
-        while (!forbidden.Add(streamName));
+            string streamName;
+            do
+            {
+                nameChars[0] = '#';
+                for (var i = 1; i < nameChars.Length; i++)
+                    nameChars[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+                streamName = new string(nameChars);
+            }
+            while (!forbidden.Add(streamName));
 
-        var payload = RandomNumberGenerator.GetBytes(64);
-        return new DataReaderHeap(streamName, ByteArrayDataReaderFactory.CreateReader(payload));
+            var size = RandomNumberGenerator.GetInt32(8, 65) * 4;
+            var payload = RandomNumberGenerator.GetBytes(size);
+            heaps.Add(new DataReaderHeap(streamName, ByteArrayDataReaderFactory.CreateReader(payload)));
+        }
+
+        return heaps;
     }
 
     /// <summary>

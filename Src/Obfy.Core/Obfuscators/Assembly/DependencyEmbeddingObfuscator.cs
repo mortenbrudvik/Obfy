@@ -375,7 +375,7 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         var compressionModeType = FrameworkReferences.Type(module, "System.IO.Compression", "CompressionMode");
 
         var argExCtor = new MemberRefUser(module, ".ctor",
-            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), argExType);
+            MethodSig.CreateInstance(module.CorLibTypes.Void), argExType);
         var msCtor = new MemberRefUser(module, ".ctor",
             MethodSig.CreateInstance(
                 module.CorLibTypes.Void,
@@ -422,7 +422,7 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         body.Variables.Add(totalReadLocal);
         body.Variables.Add(nLocal);
 
-        var throwInvalid = Instruction.Create(OpCodes.Ldstr, "Invalid compressed dependency payload.");
+        var throwInvalid = Instruction.Create(OpCodes.Newobj, argExCtor);
         var validHeader = Instruction.Create(OpCodes.Ldarg_0);
         var checkZero = Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal);
         var allocOutput = Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal);
@@ -446,7 +446,6 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Bge, validHeader));
 
         body.Instructions.Add(throwInvalid);
-        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
         body.Instructions.Add(Instruction.Create(OpCodes.Throw));
 
         // uncompressedLen = payload[0] | (payload[1] << 8) | (payload[2] << 16) | (payload[3] << 24)
@@ -524,7 +523,6 @@ public class DependencyEmbeddingObfuscator : IObfuscator
         body.Instructions.Add(loopDone);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, uncompressedLenLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Beq, leaveTry));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldstr, "Truncated compressed dependency payload."));
         body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
         body.Instructions.Add(Instruction.Create(OpCodes.Throw));
         body.Instructions.Add(leaveTry);

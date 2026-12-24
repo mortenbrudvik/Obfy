@@ -314,7 +314,8 @@ public class VmPolicyAndHardeningTests
             {
                 var ex = Should.Throw<System.Reflection.TargetInvocationException>(() => lib.GetMethod(name)!.Invoke(null, null));
                 var inner = ex.InnerException.ShouldBeOfType<InvalidOperationException>($"{name} must fault");
-                inner.Message.ShouldContain("type mismatch", Case.Insensitive, name);
+                inner.Message.ShouldNotContain("type mismatch", Case.Insensitive, name);
+                inner.Message.ShouldNotContain("Obfy", Case.Insensitive, name);
             }
             return null;
         });

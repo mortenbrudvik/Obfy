@@ -113,6 +113,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                     contextXamlTypes, preservedEnclosingTypes, rewritePlan, preservedNamespaces);
             }
 
+            var referencedHelperFields = CollectReferencedFields(module);
             foreach (var type in module.GetTypes())
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -143,10 +144,14 @@ public class SymbolRenamingObfuscator : IObfuscator
                     closedSetBamlTypes: null,
                     contextXamlTypes,
                     rewritePlan);
-                var effectiveInclusions = IsRenamableInjectedHelper(context, type)
+                var isRenamableInjectedHelper = IsRenamableInjectedHelper(context, type);
+                var effectiveInclusions = isRenamableInjectedHelper
                     ? EmptyInclusions
                     : context.Settings.Inclusions;
                 var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes, xamlPreservation);
+
+                if (isRenamableInjectedHelper && !type.IsEnum)
+                    StripUnusedLiteralFields(type, referencedHelperFields);
 
                 // Rename type
                 if (settings.RenameTypes && canRenameType)
@@ -212,7 +217,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 {
                     foreach (var field in type.Fields)
                     {
-                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, attachedPreservations))
+                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, attachedPreservations, isRenamableInjectedHelper))
                         {
                             var newName = GenerateName(field.Name, settings.Mode, useXamlNames);
                             fieldRenames[field] = newName;
@@ -717,6 +722,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 contextXamlTypes, preservedEnclosingTypes, rewritePlan, preservedNamespaces);
         }
 
+        var referencedHelperFields = CollectReferencedFields(module);
         foreach (var type in module.GetTypes())
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -807,11 +813,15 @@ public class SymbolRenamingObfuscator : IObfuscator
                 rewritePlan,
                 useXamlNames);
 
+            var isRenamableInjectedHelper = IsRenamableInjectedHelper(moduleContext, type);
+            if (isRenamableInjectedHelper && !type.IsEnum)
+                StripUnusedLiteralFields(type, referencedHelperFields);
+
             if (settings.RenameFields)
             {
                 foreach (var field in type.Fields)
                 {
-                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, moduleSettings.RuntimeProfile, rewritePlan, attachedPreservations))
+                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, moduleSettings.RuntimeProfile, rewritePlan, attachedPreservations, isRenamableInjectedHelper))
                     {
                         var newName = GenerateName(field.Name, settings.Mode, useXamlNames);
                         plan.FieldRenames[field] = newName;
@@ -3089,6 +3099,61 @@ public class SymbolRenamingObfuscator : IObfuscator
         RuntimeInjection.IsInjectedHelper(context, type) &&
         RuntimeInjection.ShouldRename(context, type);
 
+    private static HashSet<FieldDef> CollectReferencedFields(ModuleDef module)
+    {
+        var referenced = new HashSet<FieldDef>();
+        foreach (var type in module.GetTypes())
+        {
+            foreach (var method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                foreach (var instr in method.Body.Instructions)
+                {
+                    if (instr.Operand is FieldDef field)
+                    {
+                        referenced.Add(field);
+                    }
+                    else if (instr.Operand is MemberRef mr && mr.IsFieldRef)
+                    {
+                        var resolved = mr.ResolveField();
+                        if (resolved is not null && resolved.Module == module)
+                        {
+                            referenced.Add(resolved);
+                        }
+                        else
+                        {
+                            var decl = mr.DeclaringType is TypeSpec { TypeSig: GenericInstSig { GenericType: { } generic } }
+                                ? generic.TypeDefOrRef
+                                : mr.DeclaringType;
+                            if (decl is TypeDef localType && localType.Module == module &&
+                                localType.FindField(mr.Name) is { } localField)
+                            {
+                                referenced.Add(localField);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return referenced;
+    }
+
+    private static void StripUnusedLiteralFields(TypeDef type, HashSet<FieldDef> referencedFields)
+    {
+        for (var i = type.Fields.Count - 1; i >= 0; i--)
+        {
+            var field = type.Fields[i];
+            if (field.IsLiteral && !field.HasCustomAttributes && !referencedFields.Contains(field))
+            {
+                field.Constant = null;
+                type.Fields.RemoveAt(i);
+            }
+        }
+    }
+
     private string GenerateName(string originalName, NamingMode mode, bool useXamlNames) =>
         useXamlNames ? _nameGenerator.GenerateForXaml(originalName, mode) : _nameGenerator.Generate(originalName, mode);
 
@@ -3389,7 +3454,12 @@ public class SymbolRenamingObfuscator : IObfuscator
             snapshot.Map,
             snapshot.OriginalTypeFullNames,
             snapshot.OriginalPropertyNames);
-        XamlResourceRewriter.RewriteGResources(module, snapshot.Map, context.Warnings, rewritePlan);
+        XamlResourceRewriter.RewriteGResources(
+            module,
+            snapshot.Map,
+            context.Warnings,
+            rewritePlan,
+            stripDebugInfo: context.Settings.Metadata.RemoveDebugInfo);
         XamlResourceRewriter.RewriteEmbeddedXamlResources(module, snapshot.Map, context.Warnings, rewritePlan);
         XamlResourceRewriter.RewriteXmlnsDefinitionAttributes(module, snapshot.Map);
     }
@@ -3971,12 +4041,13 @@ public class SymbolRenamingObfuscator : IObfuscator
         XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
         RuntimeProfile runtimeProfile = RuntimeProfile.Default,
         XamlRewritePlan? rewritePlan = null,
-        AttachedMemberPreservations? attachedPreservations = null)
+        AttachedMemberPreservations? attachedPreservations = null,
+        bool isRenamableInjectedHelper = false)
     {
         if (attachedPreservations is not null && attachedPreservations.Contains(field))
             return false;
 
-        if (settings.PreservePublicApi && IsExternallyVisible(field))
+        if (!isRenamableInjectedHelper && settings.PreservePublicApi && IsExternallyVisible(field))
             return false;
 
         if (!IsRewritableXamlType(field.DeclaringType, rewritePlan) &&
@@ -3987,7 +4058,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         if (field.IsRuntimeSpecialName || field.IsSpecialName)
             return false;
 
-        if (field.IsLiteral)
+        if (field.IsLiteral && !(isRenamableInjectedHelper && field.DeclaringType?.IsEnum == true && field.Name != "value__"))
             return false;
 
         if (IsMemberProtected(field, exclusions, warnings))

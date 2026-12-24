@@ -62,29 +62,28 @@ internal static class DecryptorIl
         body.Variables.Add(saltByteLocal);
         body.Variables.Add(k1Local);
 
-        var argExCtor = CreateArgumentExceptionStringCtor(module);
+        var argExCtor = CreateArgumentExceptionCtor(module);
         var checkKey = Instruction.Create(OpCodes.Ldarg_1);
         var validArgs = Instruction.Create(OpCodes.Ldarg_0);
-        var throwArg = Instruction.Create(OpCodes.Ldstr, "Invalid salted XOR payload or key.");
+        var throwInvalid = Instruction.Create(OpCodes.Newobj, argExCtor);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwInvalid));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.CreateLdcI4(8));
-        body.Instructions.Add(Instruction.Create(OpCodes.Blt, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Blt, throwInvalid));
 
         body.Instructions.Add(checkKey);
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwInvalid));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Bgt, validArgs));
 
-        body.Instructions.Add(throwArg);
-        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(throwInvalid);
         body.Instructions.Add(Instruction.Create(OpCodes.Throw));
 
         // payloadLen = data.Length - 8; result = new byte[payloadLen];
@@ -305,22 +304,21 @@ internal static class DecryptorIl
         body.Variables.Add(resultLocal);
         body.Variables.Add(iLocal);
 
-        var argExCtor = CreateArgumentExceptionStringCtor(module);
-        var throwArg = Instruction.Create(OpCodes.Ldstr, "Invalid XOR payload or key.");
+        var argExCtor = CreateArgumentExceptionCtor(module);
+        var throwInvalid = Instruction.Create(OpCodes.Newobj, argExCtor);
         var validArgs = Instruction.Create(OpCodes.Ldarg_0);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwInvalid));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwInvalid));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Bgt, validArgs));
 
-        body.Instructions.Add(throwArg);
-        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(throwInvalid);
         body.Instructions.Add(Instruction.Create(OpCodes.Throw));
 
         body.Instructions.Add(validArgs);
@@ -385,7 +383,7 @@ internal static class DecryptorIl
         var bufferType = FrameworkReferences.Type(module, "System", "Buffer");
         var disposableType = FrameworkReferences.Type(module, "System", "IDisposable");
         var transformType = FrameworkReferences.Type(module, "System.Security.Cryptography", "ICryptoTransform");
-        var argExCtor = CreateArgumentExceptionStringCtor(module);
+        var argExCtor = CreateArgumentExceptionCtor(module);
 
         var aesCreate = new MemberRefUser(module, "Create",
             MethodSig.CreateStatic(new ClassSig(aesType)), aesType);
@@ -427,19 +425,18 @@ internal static class DecryptorIl
         body.Variables.Add(resultLocal);
 
         var tryStart = Instruction.Create(OpCodes.Call, aesCreate);
-        var throwArg = Instruction.Create(OpCodes.Ldstr, "AES payload is shorter than the 16-byte IV.");
+        var throwInvalid = Instruction.Create(OpCodes.Newobj, argExCtor);
 
-        // Guard: if (data == null || data.Length < 16) throw new ArgumentException(...);
+        // Guard: if (data == null || data.Length < 16) throw new ArgumentException();
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwArg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, throwInvalid));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldlen));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
         body.Instructions.Add(Instruction.CreateLdcI4(16));
         body.Instructions.Add(Instruction.Create(OpCodes.Bge, tryStart));
 
-        body.Instructions.Add(throwArg);
-        body.Instructions.Add(Instruction.Create(OpCodes.Newobj, argExCtor));
+        body.Instructions.Add(throwInvalid);
         body.Instructions.Add(Instruction.Create(OpCodes.Throw));
 
         // try { aes = Aes.Create(); aes.Key = key; ... result = transform.TransformFinalBlock(...); }
@@ -1022,13 +1019,13 @@ internal static class DecryptorIl
         return rvaField;
     }
 
-    private static MemberRefUser CreateArgumentExceptionStringCtor(ModuleDef module)
+    private static MemberRefUser CreateArgumentExceptionCtor(ModuleDef module)
     {
         var argExType = FrameworkReferences.Type(module, "System", "ArgumentException");
         return new MemberRefUser(
             module,
             ".ctor",
-            MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String),
+            MethodSig.CreateInstance(module.CorLibTypes.Void),
             argExType);
     }
 

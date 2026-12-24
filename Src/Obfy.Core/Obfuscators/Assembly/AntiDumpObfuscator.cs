@@ -53,9 +53,9 @@ public class AntiDumpObfuscator : IObfuscator
             stats.ProtectionsApplied++;
 
             const string windowsWarning =
-                "Anti-dump is Windows-only (kernel32 VirtualProtect / dbghelp.dll via GetModuleHandleW + LoadLibraryExW / dbgcore.dll via GetModuleHandleW). " +
+                "Anti-dump is Windows-only (kernel32 VirtualProtect / dbghelp.dll and dbgcore.dll via GetModuleHandleW + LoadLibraryExW). " +
                 "MiniDumpWriteDump is atomically patched for X86/X64/ARM64 (WriteInt32/WriteInt64 + FlushInstructionCache). " +
-                "VirtualProtect failure or unloaded dbgcore.dll skips the write. " +
+                "VirtualProtect failure or missing dbghelp.dll/dbgcore.dll skips the write. " +
                 "External dumpers (ProcDump, Task Manager) are unaffected. " +
                 "PE-wipe failures are swallowed at runtime.";
             context.Warnings.Add(windowsWarning);
@@ -343,9 +343,8 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, idxLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Br, loopCheck));
 
-        // For dbghelp.dll (idx == 0), check GetModuleHandleW and fall back to
+        // For both dbghelp.dll and dbgcore.dll, check GetModuleHandleW and fall back to
         // LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32) so lazy in-process loads are caught.
-        // For dbgcore.dll (idx == 1), check GetModuleHandleW only.
         body.Instructions.Add(loopBody);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
@@ -353,8 +352,6 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, moduleLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, moduleLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveModule));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
-        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, nextIter));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, modulesLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, idxLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
@@ -543,7 +540,7 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, addrLocal));
         InlineStringEmitter.EmitSplitInt32(body, 0x1000);
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
-        InlineStringEmitter.EmitSplitInt32(body, 0x40);
+        InlineStringEmitter.EmitSplitInt32(body, 0x04);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, oldProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, virtualProtect));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, leaveEnd));

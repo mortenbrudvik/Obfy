@@ -240,7 +240,7 @@ public class Wave1PipelineAndAntiReFixesTests : IDisposable
             AppDomain.CurrentDomain.FirstChanceException -= handler;
         }
 
-        dllNotFoundCount.ShouldBe(1);
+        dllNotFoundCount.ShouldBe(OperatingSystem.IsLinux() ? 0 : 1);
     }
 
     [Fact]

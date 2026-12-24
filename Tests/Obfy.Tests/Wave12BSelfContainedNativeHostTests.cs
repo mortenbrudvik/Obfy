@@ -853,6 +853,7 @@ public sealed class SelfContainedPublishFixture : IDisposable
     }
 }
 
+[Trait("Category", "WindowsOnly")]
 public sealed class Wave12BSelfContainedNativeHostTests : IClassFixture<SelfContainedPublishFixture>, IDisposable
 {
     private readonly SelfContainedPublishFixture _fixture;

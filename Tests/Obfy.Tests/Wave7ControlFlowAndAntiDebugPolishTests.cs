@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Runtime.Loader;
 using Autofac;
 using dnlib.DotNet;
@@ -977,6 +978,78 @@ public class Wave7ControlFlowAndAntiDebugPolishTests : IDisposable
             }
         }
         foundSysctlProbeCache.ShouldBeTrue("IsMacOsTraced must set _unixProbe = -1 when sysctl returns non-zero.");
+    }
+
+    [Theory]
+    [InlineData(RuntimeProfile.Default)]
+    [InlineData(RuntimeProfile.NativeAot)]
+    public async Task AntiDebug_UnixAndMacOsHelpers_JitCompileAndInvokeWithoutInvalidProgram(RuntimeProfile profile)
+    {
+        const string source = """
+            public static class UnixHelperJitSubject
+            {
+                public static int Value() => 7;
+            }
+            """;
+
+        var inputPath = CoreServicesTestSupport.CompileLibrary(_dir, $"UnixJit_{profile}", source);
+        var outputPath = Path.Combine(_dir, $"UnixJit_{profile}.obf.dll");
+
+        var settings = CoreServicesTestSupport.AllOff();
+        settings.RuntimeProfile = profile;
+        settings.Protection.AntiDebug = true;
+
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var processor = container.Resolve<IAssemblyProcessor>();
+        var pipeline = container.Resolve<IObfuscationPipeline>();
+        var context = await processor.LoadAsync(inputPath, settings);
+        var result = await pipeline.ExecuteAsync(context);
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+
+        // Clear <Module>..cctor so preparing/invoking helpers never triggers <AntiDebug>.Check() in-process.
+        var moduleCctor = context.Module!.GlobalType.FindStaticConstructor();
+        moduleCctor.ShouldNotBeNull();
+        moduleCctor!.Body.ExceptionHandlers.Clear();
+        moduleCctor.Body.Variables.Clear();
+        moduleCctor.Body.Instructions.Clear();
+        moduleCctor.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        moduleCctor.Body.UpdateInstructionOffsets();
+
+        await processor.SaveAsync(context, outputPath);
+
+        var alc = new AssemblyLoadContext($"w7-unix-jit-{Guid.NewGuid():N}", isCollectible: true);
+        try
+        {
+            using var ms = new MemoryStream(await File.ReadAllBytesAsync(outputPath), writable: false);
+            var asm = alc.LoadFromStream(ms);
+            var antiDebugType = asm.GetType("Obfy.Runtime.<AntiDebug>", throwOnError: true)!;
+
+            var isUnixTraced = antiDebugType.GetMethod("IsUnixTraced", BindingFlags.NonPublic | BindingFlags.Static);
+            isUnixTraced.ShouldNotBeNull();
+            RuntimeHelpers.PrepareMethod(isUnixTraced!.MethodHandle);
+
+            var isMacOsTraced = antiDebugType.GetMethod("IsMacOsTraced", BindingFlags.NonPublic | BindingFlags.Static);
+            if (profile == RuntimeProfile.Default)
+            {
+                isMacOsTraced.ShouldNotBeNull();
+                RuntimeHelpers.PrepareMethod(isMacOsTraced!.MethodHandle);
+            }
+            else
+            {
+                isMacOsTraced.ShouldBeNull();
+            }
+
+            var traced = isUnixTraced.Invoke(null, null);
+            traced.ShouldBeOfType<bool>();
+            if (OperatingSystem.IsWindows() || CanSafelyExecuteAntiDebugInProcess())
+            {
+                ((bool)traced!).ShouldBeFalse();
+            }
+        }
+        finally
+        {
+            alc.Unload();
+        }
     }
 
     #endregion

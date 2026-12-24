@@ -797,7 +797,10 @@ public class Wave2IntegrityAndMetadataTests : IDisposable
 
         var (okExit, okOut, okErr) = RunProcessCapture(outputPath, string.Empty);
         okExit.ShouldBe(0, okErr);
-        okOut.ShouldContain("LOC=" + outputPath);
+        var actualLoc = okOut
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Single(l => l.StartsWith("LOC=", StringComparison.Ordinal))["LOC=".Length..];
+        PathIdentity.SameFile(actualLoc, outputPath).ShouldBeTrue($"Expected {actualLoc} to match {outputPath}");
         okOut.ShouldContain("BOOT_STR=OBFY-BOOT-CCTOR-STRING-9941");
         okOut.ShouldContain("BOOT_CONST=135792468");
 

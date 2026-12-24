@@ -152,6 +152,13 @@ public class Wave12CNativeOffloadTests : IDisposable
         method.Body.Instructions.Any(static i =>
             i.OpCode.Code is Code.Div or Code.Rem or Code.Div_Un or Code.Rem_Un);
 
+    private static void AssertUnsupportedArchitectureInvoke(MethodInfo method, object?[]? args)
+    {
+        var ex = Should.Throw<TargetInvocationException>(() => method.Invoke(null, args));
+        var typeInit = ex.InnerException.ShouldBeOfType<TypeInitializationException>();
+        typeInit.InnerException.ShouldBeOfType<PlatformNotSupportedException>();
+    }
+
     #region Settings, Schema, Gating, ProtectedInputGuard
 
     [Fact]
@@ -502,142 +509,149 @@ public class Wave12CNativeOffloadTests : IDisposable
             var oType = origAsm.GetType("LeafSuite")!;
             var nType = obfAsm.GetType("LeafSuite")!;
 
-            void AssertSame(string name, params object[] args)
+            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
             {
-                var oMethod = oType.GetMethod(name, BindingFlags.Public | BindingFlags.Static)!;
-                var nMethod = nType.GetMethod(name, BindingFlags.Public | BindingFlags.Static)!;
-                var expected = oMethod.Invoke(null, args);
-                var actual = nMethod.Invoke(null, args);
-                actual.ShouldBe(expected, $"Mismatch on {name}({string.Join(", ", args)})");
-            }
-
-            // Boundary checks across all supported types and ops.
-            foreach (var v in new[] { 0, 1, -1, 42, -42, int.MinValue + 1, int.MaxValue })
-            {
-                AssertSame("NegInt", v);
-                AssertSame("NotInt", v);
-                AssertSame("UninitLocals", v);
-            }
-
-            foreach (var v in new[] { 0L, 1L, -1L, long.MinValue + 1, long.MaxValue, 0x0123456789ABCDEFL })
-            {
-                AssertSame("NegLong", v);
-                AssertSame("NotLong", v);
-            }
-
-            AssertSame("AddSubMulInt", int.MinValue, int.MaxValue, -7);
-            AssertSame("AddSubMulLong", long.MinValue, long.MaxValue, -13L);
-            AssertSame("DivRemSignedInt", -12345, 7);
-            AssertSame("DivRemSignedInt", int.MinValue + 1, -3);
-            AssertSame("DivRemUnsignedInt", uint.MaxValue, 7u);
-            AssertSame("DivRemSignedLong", -98765432101L, 97L);
-            AssertSame("DivRemUnsignedLong", ulong.MaxValue, 97UL);
-            AssertSame("BitwiseShiftsInt", -123456789, 31);
-            AssertSame("BitwiseShiftsLong", unchecked((long)0xFEDCBA9876543210UL), 13);
-
-            AssertSame("ComparisonsInt", -1, 1);
-            AssertSame("ComparisonsInt", 5, 5);
-            AssertSame("ComparisonsInt", int.MinValue, int.MaxValue);
-            AssertSame("ComparisonsLong", -1L, 1L);
-            AssertSame("ComparisonsLong", 5L, 5L);
-            AssertSame("ComparisonsLong", long.MinValue, long.MaxValue);
-
-            foreach (var a in new[] { false, true })
-                foreach (var b in new[] { false, true })
-                    foreach (var c in new[] { false, true })
-                        AssertSame("BoolOps", a, b, c);
-
-            AssertSame("SByteOp", sbyte.MinValue, (sbyte)1);
-            AssertSame("ByteOp", byte.MaxValue, (byte)17);
-            AssertSame("ShortOp", short.MinValue, (short)123);
-            AssertSame("UShortOp", ushort.MaxValue, (ushort)0x1234);
-            AssertSame("CharOp", 'A', 25);
-            AssertSame("NIntOp", unchecked((nint)(-1234567890123L)), (nint)99999);
-            AssertSame("NUIntOp", unchecked((nuint)0xDEADBEEFCAFEBABEUL), (nuint)0x12345678UL);
-            nType.GetMethod("VoidSink")!.Invoke(null, [123]);
-
-            AssertSame("Conversions", -1, uint.MaxValue, (sbyte)-5, (byte)250, (short)-300, (ushort)65000);
-            AssertSame("FiveArgs", 1, -2, 3, -4, 5);
-            AssertSame("SixArgs", 10000000000L, -7, 999999999L, (byte)200, -55555555555L, (short)-321);
-            AssertSame("SevenArgs", 11, 22, 33, -44, 55, 66, -77);
-            AssertSame("EightArgs", 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L);
-
-            for (var s = -2; s <= 8; s++)
-                AssertSame("SwitchDispatch", s);
-
-            AssertSame("Fnv1a64", 0xCAFEBABEDEADBEEFUL, 64);
-            AssertSame("XteaEncryptLow", 0x11223344u, 0x55667788u, 0x01020304u, 0x05060708u, 0x090A0B0Cu, 0x0D0E0F10u);
-            AssertSame("Crc32Step", 0xFFFFFFFFu, (byte)0xA5);
-            AssertSame("Fibonacci", 30);
-            AssertSame("Gcd", -1071, 462);
-
-            // Proof of strict W^X on the live mapped function pointer in <NativeOffload>._fns[0].
-            if (OperatingSystem.IsWindows())
-            {
-                var helperType = obfAsm.GetType("Obfy.Runtime.<NativeOffload>")!;
-                var fnsField = helperType.GetField("_fns", BindingFlags.NonPublic | BindingFlags.Static)!;
-                var fns = (IntPtr[])fnsField.GetValue(null)!;
-                fns.Length.ShouldBeGreaterThan(0);
-                var querySize = (UIntPtr)Marshal.SizeOf<MemoryBasicInformation>();
-                VirtualQuery(fns[0], out var mbi, querySize).ShouldNotBe(UIntPtr.Zero);
-                mbi.Protect.ShouldBe(0x20u); // PAGE_EXECUTE_READ (strict W^X, NOT 0x40 PAGE_EXECUTE_READWRITE)
-            }
-
-            // 1,000-iteration deterministic PRNG fuzzing.
-            var rng = new Random(0x0BF7_12C);
-            var oAdd = oType.GetMethod("AddSubMulInt")!.CreateDelegate<Func<int, int, int, int>>();
-            var nAdd = nType.GetMethod("AddSubMulInt")!.CreateDelegate<Func<int, int, int, int>>();
-            var oEight = oType.GetMethod("EightArgs")!.CreateDelegate<Func<long, long, long, long, long, long, long, long, long>>();
-            var nEight = nType.GetMethod("EightArgs")!.CreateDelegate<Func<long, long, long, long, long, long, long, long, long>>();
-            var oXtea = oType.GetMethod("XteaEncryptLow")!.CreateDelegate<Func<uint, uint, uint, uint, uint, uint, uint>>();
-            var nXtea = nType.GetMethod("XteaEncryptLow")!.CreateDelegate<Func<uint, uint, uint, uint, uint, uint, uint>>();
-            var oSwitch = oType.GetMethod("SwitchDispatch")!.CreateDelegate<Func<int, int>>();
-            var nSwitch = nType.GetMethod("SwitchDispatch")!.CreateDelegate<Func<int, int>>();
-            var oDivU = oType.GetMethod("DivRemUnsignedLong")!.CreateDelegate<Func<ulong, ulong, ulong>>();
-            var nDivU = nType.GetMethod("DivRemUnsignedLong")!.CreateDelegate<Func<ulong, ulong, ulong>>();
-
-            for (var i = 0; i < 1000; i++)
-            {
-                var a = rng.Next(int.MinValue, int.MaxValue);
-                var b = rng.Next(int.MinValue, int.MaxValue);
-                var c = rng.Next(int.MinValue, int.MaxValue);
-                nAdd(a, b, c).ShouldBe(oAdd(a, b, c));
-
-                var l0 = rng.NextInt64();
-                var l1 = rng.NextInt64();
-                var l2 = rng.NextInt64();
-                var l3 = rng.NextInt64();
-                var l4 = rng.NextInt64();
-                var l5 = rng.NextInt64();
-                var l6 = rng.NextInt64();
-                var l7 = rng.NextInt64();
-                nEight(l0, l1, l2, l3, l4, l5, l6, l7).ShouldBe(oEight(l0, l1, l2, l3, l4, l5, l6, l7));
-
-                var u0 = unchecked((uint)rng.NextInt64());
-                var u1 = unchecked((uint)rng.NextInt64());
-                nXtea(u0, u1, unchecked((uint)a), unchecked((uint)b), unchecked((uint)c), unchecked((uint)i))
-                    .ShouldBe(oXtea(u0, u1, unchecked((uint)a), unchecked((uint)b), unchecked((uint)c), unchecked((uint)i)));
-
-                var sw = rng.Next(-5, 12);
-                nSwitch(sw).ShouldBe(oSwitch(sw));
-
-                var den = (ulong)rng.Next(1, 10_000);
-                var num = unchecked((ulong)l0);
-                nDivU(num, den).ShouldBe(oDivU(num, den));
-            }
-
-            // 8-thread concurrent stress test.
-            Parallel.For(0, 8, new ParallelOptions { MaxDegreeOfParallelism = 8 }, threadId =>
-            {
-                for (var iter = 0; iter < 200; iter++)
+                void AssertSame(string name, params object[] args)
                 {
-                    var x = (uint)(threadId * 1000 + iter);
-                    nXtea(x, x ^ 0x12345678u, 1u, 2u, 3u, 4u)
-                        .ShouldBe(oXtea(x, x ^ 0x12345678u, 1u, 2u, 3u, 4u));
-                    nAdd(threadId, iter, iter - threadId)
-                        .ShouldBe(oAdd(threadId, iter, iter - threadId));
+                    var oMethod = oType.GetMethod(name, BindingFlags.Public | BindingFlags.Static)!;
+                    var nMethod = nType.GetMethod(name, BindingFlags.Public | BindingFlags.Static)!;
+                    var expected = oMethod.Invoke(null, args);
+                    var actual = nMethod.Invoke(null, args);
+                    actual.ShouldBe(expected, $"Mismatch on {name}({string.Join(", ", args)})");
                 }
-            });
+
+                // Boundary checks across all supported types and ops.
+                foreach (var v in new[] { 0, 1, -1, 42, -42, int.MinValue + 1, int.MaxValue })
+                {
+                    AssertSame("NegInt", v);
+                    AssertSame("NotInt", v);
+                    AssertSame("UninitLocals", v);
+                }
+
+                foreach (var v in new[] { 0L, 1L, -1L, long.MinValue + 1, long.MaxValue, 0x0123456789ABCDEFL })
+                {
+                    AssertSame("NegLong", v);
+                    AssertSame("NotLong", v);
+                }
+
+                AssertSame("AddSubMulInt", int.MinValue, int.MaxValue, -7);
+                AssertSame("AddSubMulLong", long.MinValue, long.MaxValue, -13L);
+                AssertSame("DivRemSignedInt", -12345, 7);
+                AssertSame("DivRemSignedInt", int.MinValue + 1, -3);
+                AssertSame("DivRemUnsignedInt", uint.MaxValue, 7u);
+                AssertSame("DivRemSignedLong", -98765432101L, 97L);
+                AssertSame("DivRemUnsignedLong", ulong.MaxValue, 97UL);
+                AssertSame("BitwiseShiftsInt", -123456789, 31);
+                AssertSame("BitwiseShiftsLong", unchecked((long)0xFEDCBA9876543210UL), 13);
+
+                AssertSame("ComparisonsInt", -1, 1);
+                AssertSame("ComparisonsInt", 5, 5);
+                AssertSame("ComparisonsInt", int.MinValue, int.MaxValue);
+                AssertSame("ComparisonsLong", -1L, 1L);
+                AssertSame("ComparisonsLong", 5L, 5L);
+                AssertSame("ComparisonsLong", long.MinValue, long.MaxValue);
+
+                foreach (var a in new[] { false, true })
+                    foreach (var b in new[] { false, true })
+                        foreach (var c in new[] { false, true })
+                            AssertSame("BoolOps", a, b, c);
+
+                AssertSame("SByteOp", sbyte.MinValue, (sbyte)1);
+                AssertSame("ByteOp", byte.MaxValue, (byte)17);
+                AssertSame("ShortOp", short.MinValue, (short)123);
+                AssertSame("UShortOp", ushort.MaxValue, (ushort)0x1234);
+                AssertSame("CharOp", 'A', 25);
+                AssertSame("NIntOp", unchecked((nint)(-1234567890123L)), (nint)99999);
+                AssertSame("NUIntOp", unchecked((nuint)0xDEADBEEFCAFEBABEUL), (nuint)0x12345678UL);
+                nType.GetMethod("VoidSink")!.Invoke(null, [123]);
+
+                AssertSame("Conversions", -1, uint.MaxValue, (sbyte)-5, (byte)250, (short)-300, (ushort)65000);
+                AssertSame("FiveArgs", 1, -2, 3, -4, 5);
+                AssertSame("SixArgs", 10000000000L, -7, 999999999L, (byte)200, -55555555555L, (short)-321);
+                AssertSame("SevenArgs", 11, 22, 33, -44, 55, 66, -77);
+                AssertSame("EightArgs", 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L);
+
+                for (var s = -2; s <= 8; s++)
+                    AssertSame("SwitchDispatch", s);
+
+                AssertSame("Fnv1a64", 0xCAFEBABEDEADBEEFUL, 64);
+                AssertSame("XteaEncryptLow", 0x11223344u, 0x55667788u, 0x01020304u, 0x05060708u, 0x090A0B0Cu, 0x0D0E0F10u);
+                AssertSame("Crc32Step", 0xFFFFFFFFu, (byte)0xA5);
+                AssertSame("Fibonacci", 30);
+                AssertSame("Gcd", -1071, 462);
+
+                // Proof of strict W^X on the live mapped function pointer in <NativeOffload>._fns[0].
+                if (OperatingSystem.IsWindows())
+                {
+                    var helperType = obfAsm.GetType("Obfy.Runtime.<NativeOffload>")!;
+                    var fnsField = helperType.GetField("_fns", BindingFlags.NonPublic | BindingFlags.Static)!;
+                    var fns = (IntPtr[])fnsField.GetValue(null)!;
+                    fns.Length.ShouldBeGreaterThan(0);
+                    var querySize = (UIntPtr)Marshal.SizeOf<MemoryBasicInformation>();
+                    VirtualQuery(fns[0], out var mbi, querySize).ShouldNotBe(UIntPtr.Zero);
+                    mbi.Protect.ShouldBe(0x20u); // PAGE_EXECUTE_READ (strict W^X, NOT 0x40 PAGE_EXECUTE_READWRITE)
+                }
+
+                // 1,000-iteration deterministic PRNG fuzzing.
+                var rng = new Random(0x0BF7_12C);
+                var oAdd = oType.GetMethod("AddSubMulInt")!.CreateDelegate<Func<int, int, int, int>>();
+                var nAdd = nType.GetMethod("AddSubMulInt")!.CreateDelegate<Func<int, int, int, int>>();
+                var oEight = oType.GetMethod("EightArgs")!.CreateDelegate<Func<long, long, long, long, long, long, long, long, long>>();
+                var nEight = nType.GetMethod("EightArgs")!.CreateDelegate<Func<long, long, long, long, long, long, long, long, long>>();
+                var oXtea = oType.GetMethod("XteaEncryptLow")!.CreateDelegate<Func<uint, uint, uint, uint, uint, uint, uint>>();
+                var nXtea = nType.GetMethod("XteaEncryptLow")!.CreateDelegate<Func<uint, uint, uint, uint, uint, uint, uint>>();
+                var oSwitch = oType.GetMethod("SwitchDispatch")!.CreateDelegate<Func<int, int>>();
+                var nSwitch = nType.GetMethod("SwitchDispatch")!.CreateDelegate<Func<int, int>>();
+                var oDivU = oType.GetMethod("DivRemUnsignedLong")!.CreateDelegate<Func<ulong, ulong, ulong>>();
+                var nDivU = nType.GetMethod("DivRemUnsignedLong")!.CreateDelegate<Func<ulong, ulong, ulong>>();
+
+                for (var i = 0; i < 1000; i++)
+                {
+                    var a = rng.Next(int.MinValue, int.MaxValue);
+                    var b = rng.Next(int.MinValue, int.MaxValue);
+                    var c = rng.Next(int.MinValue, int.MaxValue);
+                    nAdd(a, b, c).ShouldBe(oAdd(a, b, c));
+
+                    var l0 = rng.NextInt64();
+                    var l1 = rng.NextInt64();
+                    var l2 = rng.NextInt64();
+                    var l3 = rng.NextInt64();
+                    var l4 = rng.NextInt64();
+                    var l5 = rng.NextInt64();
+                    var l6 = rng.NextInt64();
+                    var l7 = rng.NextInt64();
+                    nEight(l0, l1, l2, l3, l4, l5, l6, l7).ShouldBe(oEight(l0, l1, l2, l3, l4, l5, l6, l7));
+
+                    var u0 = unchecked((uint)rng.NextInt64());
+                    var u1 = unchecked((uint)rng.NextInt64());
+                    nXtea(u0, u1, unchecked((uint)a), unchecked((uint)b), unchecked((uint)c), unchecked((uint)i))
+                        .ShouldBe(oXtea(u0, u1, unchecked((uint)a), unchecked((uint)b), unchecked((uint)c), unchecked((uint)i)));
+
+                    var sw = rng.Next(-5, 12);
+                    nSwitch(sw).ShouldBe(oSwitch(sw));
+
+                    var den = (ulong)rng.Next(1, 10_000);
+                    var num = unchecked((ulong)l0);
+                    nDivU(num, den).ShouldBe(oDivU(num, den));
+                }
+
+                // 8-thread concurrent stress test.
+                Parallel.For(0, 8, new ParallelOptions { MaxDegreeOfParallelism = 8 }, threadId =>
+                {
+                    for (var iter = 0; iter < 200; iter++)
+                    {
+                        var x = (uint)(threadId * 1000 + iter);
+                        nXtea(x, x ^ 0x12345678u, 1u, 2u, 3u, 4u)
+                            .ShouldBe(oXtea(x, x ^ 0x12345678u, 1u, 2u, 3u, 4u));
+                        nAdd(threadId, iter, iter - threadId)
+                            .ShouldBe(oAdd(threadId, iter, iter - threadId));
+                    }
+                });
+            }
+            else
+            {
+                AssertUnsupportedArchitectureInvoke(nType.GetMethod("NegInt", BindingFlags.Public | BindingFlags.Static)!, [42]);
+            }
         }
         finally
         {
@@ -699,12 +713,19 @@ public class Wave12CNativeOffloadTests : IDisposable
         WithStreamLoadedAssembly(output, asm =>
         {
             var t = asm.GetType("Mixed")!;
-            t.GetMethod("EligibleLeaf")!.Invoke(null, [4, 7]).ShouldBe(29);
+            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            {
+                t.GetMethod("EligibleLeaf")!.Invoke(null, [4, 7]).ShouldBe(29);
+                t.GetMethod("CallsHelper")!.Invoke(null, [5]).ShouldBe(15);
+            }
+            else
+            {
+                AssertUnsupportedArchitectureInvoke(t.GetMethod("EligibleLeaf")!, [4, 7]);
+            }
             t.GetMethod("ReturnsString")!.Invoke(null, [9]).ShouldBe("v=9");
             t.GetMethod("FloatMath")!.Invoke(null, [1.5f, 2.0f]).ShouldBe(5.5f);
             t.GetMethod("DoubleMath")!.Invoke(null, [1.5d, 2.0d]).ShouldBe(5.5d);
             t.GetMethod("WithEh")!.Invoke(null, [0]).ShouldBe(-1);
-            t.GetMethod("CallsHelper")!.Invoke(null, [5]).ShouldBe(15);
             t.GetMethod("NineArgs")!.Invoke(null, [1, 2, 3, 4, 5, 6, 7, 8, 9]).ShouldBe(45);
             return 0;
         });
@@ -740,7 +761,9 @@ public class Wave12CNativeOffloadTests : IDisposable
             """;
 
         var input = CoreServicesTestSupport.CompileExe(_dir, "Wave12CApp", code);
-        var output = Path.Combine(_dir, "Wave12CApp.obf.dll");
+        var outDir = Path.Combine(_dir, "out");
+        Directory.CreateDirectory(outDir);
+        var output = Path.Combine(outDir, "Wave12CApp.obf.dll");
 
         var settings = CoreServicesTestSupport.AllOff();
         settings.Protection.NativeOffload = true;
@@ -753,7 +776,7 @@ public class Wave12CNativeOffloadTests : IDisposable
         settings.ControlFlow.Enabled = true;
         settings.ControlFlow.Mode = ControlFlowMode.Combined;
         settings.Virtualization.Enabled = true;
-        settings.Protection.MethodEncryption = true;
+        settings.Protection.MethodEncryption = OperatingSystem.IsWindows();
         settings.SymbolRenaming.Enabled = true;
         settings.SymbolRenaming.Mode = NamingMode.Sequential;
 
@@ -770,8 +793,16 @@ public class Wave12CNativeOffloadTests : IDisposable
         }
 
         var (exitCode, stdout, stderr) = RunDotNetCapture(output);
-        exitCode.ShouldBe(0, $"stdout={stdout}\nstderr={stderr}");
-        stdout.Trim().ShouldBe("80|369600|wave12c-native-ok");
+        if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+        {
+            exitCode.ShouldBe(0, $"stdout={stdout}\nstderr={stderr}");
+            stdout.Trim().ShouldBe("80|369600|wave12c-native-ok");
+        }
+        else
+        {
+            exitCode.ShouldNotBe(0, $"Expected PlatformNotSupportedException on non-x64.\nstdout={stdout}\nstderr={stderr}");
+            stderr.ShouldContain("PlatformNotSupportedException");
+        }
     }
 
     [Fact]
@@ -822,44 +853,53 @@ public class Wave12CNativeOffloadTests : IDisposable
         {
             var t = asm.GetType("DivRemSuite")!;
             var safeDiv = t.GetMethod("SafeDiv")!.CreateDelegate<Func<int, int, int>>();
-            var safeRem = t.GetMethod("SafeRem")!.CreateDelegate<Func<int, int, int>>();
-            var safeDivU = t.GetMethod("SafeDivU")!.CreateDelegate<Func<uint, uint, uint>>();
-            var safeRemU = t.GetMethod("SafeRemU")!.CreateDelegate<Func<uint, uint, uint>>();
-            var safeDiv64 = t.GetMethod("SafeDiv64")!.CreateDelegate<Func<long, long, long>>();
-            var safeRem64 = t.GetMethod("SafeRem64")!.CreateDelegate<Func<long, long, long>>();
-            var safeDivU64 = t.GetMethod("SafeDivU64")!.CreateDelegate<Func<ulong, ulong, ulong>>();
-            var safeRemU64 = t.GetMethod("SafeRemU64")!.CreateDelegate<Func<ulong, ulong, ulong>>();
-            var voidDiv = t.GetMethod("VoidDiv")!.CreateDelegate<Action<int, int>>();
-            var sevenArgDiv = t.GetMethod("SevenArgDiv")!.CreateDelegate<Func<int, int, int, int, int, int, int, int>>();
             var eightArgDiv = t.GetMethod("EightArgDiv")!.CreateDelegate<Func<int, int, int, int, int, int, int, int, int>>();
-
-            safeDiv(int.MinValue, 1).ShouldBe(int.MinValue);
-            safeDiv(42, -7).ShouldBe(-6);
-            safeRem(-43, 7).ShouldBe(-1);
-            safeDivU(uint.MaxValue, uint.MaxValue).ShouldBe(1u);
-            safeRemU(25u, 4u).ShouldBe(1u);
-            safeDiv64(long.MinValue, 1L).ShouldBe(long.MinValue);
-            safeRem64(-100L, 9L).ShouldBe(-1L);
-            safeDivU64(ulong.MaxValue, 1UL).ShouldBe(ulong.MaxValue);
-            safeRemU64(100UL, 7UL).ShouldBe(2UL);
-            voidDiv(10, 2);
-            sevenArgDiv(1, 2, 3, 4, 5, 6, 7).ShouldBe(3);
             eightArgDiv(1, 2, 3, 4, 5, 6, 7, 7).ShouldBe(4);
 
-            Should.Throw<DivideByZeroException>(() => safeDiv(1, 0));
-            Should.Throw<DivideByZeroException>(() => safeDivU(1u, 0u));
-            Should.Throw<DivideByZeroException>(() => safeRemU(1u, 0u));
-            Should.Throw<DivideByZeroException>(() => safeRem64(1L, 0L));
-            Should.Throw<DivideByZeroException>(() => safeDivU64(1UL, 0UL));
-            Should.Throw<DivideByZeroException>(() => safeRemU64(1UL, 0UL));
-            Should.Throw<DivideByZeroException>(() => voidDiv(1, 0));
-            Should.Throw<DivideByZeroException>(() => sevenArgDiv(1, 2, 3, 4, 5, 6, 0));
+            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            {
+                var safeRem = t.GetMethod("SafeRem")!.CreateDelegate<Func<int, int, int>>();
+                var safeDivU = t.GetMethod("SafeDivU")!.CreateDelegate<Func<uint, uint, uint>>();
+                var safeRemU = t.GetMethod("SafeRemU")!.CreateDelegate<Func<uint, uint, uint>>();
+                var safeDiv64 = t.GetMethod("SafeDiv64")!.CreateDelegate<Func<long, long, long>>();
+                var safeRem64 = t.GetMethod("SafeRem64")!.CreateDelegate<Func<long, long, long>>();
+                var safeDivU64 = t.GetMethod("SafeDivU64")!.CreateDelegate<Func<ulong, ulong, ulong>>();
+                var safeRemU64 = t.GetMethod("SafeRemU64")!.CreateDelegate<Func<ulong, ulong, ulong>>();
+                var voidDiv = t.GetMethod("VoidDiv")!.CreateDelegate<Action<int, int>>();
+                var sevenArgDiv = t.GetMethod("SevenArgDiv")!.CreateDelegate<Func<int, int, int, int, int, int, int, int>>();
 
-            Should.Throw<OverflowException>(() => safeDiv(int.MinValue, -1));
-            Should.Throw<OverflowException>(() => safeRem(int.MinValue, -1));
-            Should.Throw<OverflowException>(() => safeDiv64(long.MinValue, -1L));
-            Should.Throw<OverflowException>(() => safeRem64(long.MinValue, -1L));
-            Should.Throw<OverflowException>(() => voidDiv(int.MinValue, -1));
+                safeDiv(int.MinValue, 1).ShouldBe(int.MinValue);
+                safeDiv(42, -7).ShouldBe(-6);
+                safeRem(-43, 7).ShouldBe(-1);
+                safeDivU(uint.MaxValue, uint.MaxValue).ShouldBe(1u);
+                safeRemU(25u, 4u).ShouldBe(1u);
+                safeDiv64(long.MinValue, 1L).ShouldBe(long.MinValue);
+                safeRem64(-100L, 9L).ShouldBe(-1L);
+                safeDivU64(ulong.MaxValue, 1UL).ShouldBe(ulong.MaxValue);
+                safeRemU64(100UL, 7UL).ShouldBe(2UL);
+                voidDiv(10, 2);
+                sevenArgDiv(1, 2, 3, 4, 5, 6, 7).ShouldBe(3);
+
+                Should.Throw<DivideByZeroException>(() => safeDiv(1, 0));
+                Should.Throw<DivideByZeroException>(() => safeDivU(1u, 0u));
+                Should.Throw<DivideByZeroException>(() => safeRemU(1u, 0u));
+                Should.Throw<DivideByZeroException>(() => safeRem64(1L, 0L));
+                Should.Throw<DivideByZeroException>(() => safeDivU64(1UL, 0UL));
+                Should.Throw<DivideByZeroException>(() => safeRemU64(1UL, 0UL));
+                Should.Throw<DivideByZeroException>(() => voidDiv(1, 0));
+                Should.Throw<DivideByZeroException>(() => sevenArgDiv(1, 2, 3, 4, 5, 6, 0));
+
+                Should.Throw<OverflowException>(() => safeDiv(int.MinValue, -1));
+                Should.Throw<OverflowException>(() => safeRem(int.MinValue, -1));
+                Should.Throw<OverflowException>(() => safeDiv64(long.MinValue, -1L));
+                Should.Throw<OverflowException>(() => safeRem64(long.MinValue, -1L));
+                Should.Throw<OverflowException>(() => voidDiv(int.MinValue, -1));
+            }
+            else
+            {
+                var typeInit = Should.Throw<TypeInitializationException>(() => safeDiv(42, -7));
+                typeInit.InnerException.ShouldBeOfType<PlatformNotSupportedException>();
+            }
             return 0;
         });
     }
@@ -984,39 +1024,46 @@ public class Wave12CNativeOffloadTests : IDisposable
             var obfAsm = obfAlc.LoadFromStream(obfMs);
             var obfType = obfAsm.GetType("EdgeOps")!;
 
-            // Invoke raw native pointers with dirty upper bits (0x100 / 0x101 / 0x102) in ECX/EDI.
-            var helperType = obfAsm.GetType("Obfy.Runtime.<NativeOffload>")!;
-            var fns = (IntPtr[])helperType.GetField("_fns", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
-            var rawBoolId = Marshal.GetDelegateForFunctionPointer<RawBoolFn>(fns[boolIdIndex]);
-            var rawBoolNot = Marshal.GetDelegateForFunctionPointer<RawBoolFn>(fns[boolNotIndex]);
-
-            rawBoolId(0x100).ShouldBe((byte)0);
-            rawBoolId(0x101).ShouldBe((byte)1);
-            rawBoolId(0x102).ShouldBe((byte)1);
-            rawBoolNot(0x100).ShouldBe((byte)1);
-            rawBoolNot(0x101).ShouldBe((byte)0);
-
-            void AssertSame(string name, params object[] args)
+            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
             {
-                var expected = origType.GetMethod(name)!.Invoke(null, args);
-                var actual = obfType.GetMethod(name)!.Invoke(null, args);
-                actual.ShouldBe(expected, $"Mismatch on {name}({string.Join(", ", args)})");
+                // Invoke raw native pointers with dirty upper bits (0x100 / 0x101 / 0x102) in ECX/EDI.
+                var helperType = obfAsm.GetType("Obfy.Runtime.<NativeOffload>")!;
+                var fns = (IntPtr[])helperType.GetField("_fns", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
+                var rawBoolId = Marshal.GetDelegateForFunctionPointer<RawBoolFn>(fns[boolIdIndex]);
+                var rawBoolNot = Marshal.GetDelegateForFunctionPointer<RawBoolFn>(fns[boolNotIndex]);
+
+                rawBoolId(0x100).ShouldBe((byte)0);
+                rawBoolId(0x101).ShouldBe((byte)1);
+                rawBoolId(0x102).ShouldBe((byte)1);
+                rawBoolNot(0x100).ShouldBe((byte)1);
+                rawBoolNot(0x101).ShouldBe((byte)0);
+
+                void AssertSame(string name, params object[] args)
+                {
+                    var expected = origType.GetMethod(name)!.Invoke(null, args);
+                    var actual = obfType.GetMethod(name)!.Invoke(null, args);
+                    actual.ShouldBe(expected, $"Mismatch on {name}({string.Join(", ", args)})");
+                }
+
+                AssertSame("CharAdd", '\u4E2D', 0);
+                AssertSame("CharAdd", '\uFFFF', 0);
+                AssertSame("CharAdd", '\uFFFF', 1);
+
+                foreach (var v in new[] { 0L, 1L, -1L, 0x1_0000_0000L, -0x1_0000_0000L, long.MinValue })
+                {
+                    AssertSame("I8Brfalse", v);
+                    AssertSame("I8Brtrue", v);
+                }
+
+                foreach (var v in new[] { 0, 1, -1, int.MinValue, int.MaxValue })
+                {
+                    AssertSame("NegI4ConvI", v);
+                    AssertSame("NegI4ConvU", v);
+                }
             }
-
-            AssertSame("CharAdd", '\u4E2D', 0);
-            AssertSame("CharAdd", '\uFFFF', 0);
-            AssertSame("CharAdd", '\uFFFF', 1);
-
-            foreach (var v in new[] { 0L, 1L, -1L, 0x1_0000_0000L, -0x1_0000_0000L, long.MinValue })
+            else
             {
-                AssertSame("I8Brfalse", v);
-                AssertSame("I8Brtrue", v);
-            }
-
-            foreach (var v in new[] { 0, 1, -1, int.MinValue, int.MaxValue })
-            {
-                AssertSame("NegI4ConvI", v);
-                AssertSame("NegI4ConvU", v);
+                AssertUnsupportedArchitectureInvoke(obfType.GetMethod("BoolIdentity")!, [true]);
             }
         }
         finally
@@ -1074,17 +1121,26 @@ public class Wave12CNativeOffloadTests : IDisposable
             var origType = origAlc.LoadFromStream(origMs).GetType("LeafSuite")!;
             var obfType = obfAlc.LoadFromStream(obfMs).GetType("LeafSuite")!;
 
-            var origXtea = origType.GetMethod("XteaEncryptLow")!.Invoke(null, [0x11223344u, 0x55667788u, 1u, 2u, 3u, 4u]);
-            var obfXtea = obfType.GetMethod("XteaEncryptLow")!.Invoke(null, [0x11223344u, 0x55667788u, 1u, 2u, 3u, 4u]);
-            obfXtea.ShouldBe(origXtea);
+            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            {
+                var origXtea = origType.GetMethod("XteaEncryptLow")!.Invoke(null, [0x11223344u, 0x55667788u, 1u, 2u, 3u, 4u]);
+                var obfXtea = obfType.GetMethod("XteaEncryptLow")!.Invoke(null, [0x11223344u, 0x55667788u, 1u, 2u, 3u, 4u]);
+                obfXtea.ShouldBe(origXtea);
 
-            var origFnv = origType.GetMethod("Fnv1a64")!.Invoke(null, [0xCAFEBABEDEADBEEFUL, 64]);
-            var obfFnv = obfType.GetMethod("Fnv1a64")!.Invoke(null, [0xCAFEBABEDEADBEEFUL, 64]);
-            obfFnv.ShouldBe(origFnv);
+                var origFnv = origType.GetMethod("Fnv1a64")!.Invoke(null, [0xCAFEBABEDEADBEEFUL, 64]);
+                var obfFnv = obfType.GetMethod("Fnv1a64")!.Invoke(null, [0xCAFEBABEDEADBEEFUL, 64]);
+                obfFnv.ShouldBe(origFnv);
 
-            var origCrc = origType.GetMethod("Crc32Step")!.Invoke(null, [0xFFFFFFFFu, (byte)0xA5]);
-            var obfCrc = obfType.GetMethod("Crc32Step")!.Invoke(null, [0xFFFFFFFFu, (byte)0xA5]);
-            obfCrc.ShouldBe(origCrc);
+                var origCrc = origType.GetMethod("Crc32Step")!.Invoke(null, [0xFFFFFFFFu, (byte)0xA5]);
+                var obfCrc = obfType.GetMethod("Crc32Step")!.Invoke(null, [0xFFFFFFFFu, (byte)0xA5]);
+                obfCrc.ShouldBe(origCrc);
+            }
+            else
+            {
+                AssertUnsupportedArchitectureInvoke(
+                    obfType.GetMethod("XteaEncryptLow")!,
+                    [0x11223344u, 0x55667788u, 1u, 2u, 3u, 4u]);
+            }
         }
         finally
         {

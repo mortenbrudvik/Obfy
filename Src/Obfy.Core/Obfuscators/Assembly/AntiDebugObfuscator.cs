@@ -666,7 +666,6 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Leave, retResult));
 
         body.Instructions.Add(advance);
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, posLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, posLocal));

@@ -267,11 +267,10 @@ public class Wave4AntiReSelfProtectionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(false, 1043)]
-    [InlineData(true, -1)]
+    [InlineData(false)]
+    [InlineData(true)]
     public async Task AntiTamper_VerifyInMemoryIl_DetectsSingleByteIlPatch_OnLoadFromStreamAssembly(
-        bool verifyInMemoryIl,
-        int expectedPatchedExitCode)
+        bool verifyInMemoryIl)
     {
         const string source = """
             public static class IlTamperSubject
@@ -292,7 +291,9 @@ public class Wave4AntiReSelfProtectionTests : IDisposable
                     var bytes = File.ReadAllBytes(args[0]);
                     var alc = new AssemblyLoadContext("w4-stream-tamper", isCollectible: true);
                     var asm = alc.LoadFromStream(new MemoryStream(bytes));
-                    return (int)asm.GetType("IlTamperSubject")!.GetMethod("Compute")!.Invoke(null, null)!;
+                    var val = (int)asm.GetType("IlTamperSubject")!.GetMethod("Compute")!.Invoke(null, null)!;
+                    Console.WriteLine("RESULT=" + val);
+                    return 0;
                 }
             }
             """;
@@ -313,13 +314,14 @@ public class Wave4AntiReSelfProtectionTests : IDisposable
         var result = await container.Resolve<IObfuscationService>().ObfuscateAsync(inputPath, outputPath, settings);
         result.Success.ShouldBeTrue(result.ErrorMessage);
 
-        // Baseline LoadFromStream succeeds and returns 1042.
-        var (okExit, _, okErr) = RunProcessCleanEnv(runnerPath, $"\"{outputPath}\"");
-        okExit.ShouldBe(1042, okErr);
+        // Baseline LoadFromStream succeeds and prints RESULT=1042 (exit 0 to avoid POSIX 8-bit exit truncation).
+        var (okExit, okOut, okErr) = RunProcessCleanEnv(runnerPath, $"\"{outputPath}\"");
+        okExit.ShouldBe(0, okErr);
+        okOut.ShouldContain("RESULT=1042");
 
         // Patch a single byte of the monitored method's IL (`ldc.i4 1042` -> `ldc.i4 1043`)
         // without corrupting metadata headers. On LoadFromStream (Assembly.Location == ""),
-        // disk-only AntiTamper skips verification and returns 1043, whereas VerifyInMemoryIl FailFasts.
+        // disk-only AntiTamper skips verification and prints RESULT=1043, whereas VerifyInMemoryIl FailFasts.
         var bytes = await File.ReadAllBytesAsync(outputPath);
         using (var module = ModuleDefMD.Load(bytes))
         {
@@ -332,18 +334,19 @@ public class Wave4AntiReSelfProtectionTests : IDisposable
         }
 
         await File.WriteAllBytesAsync(tamperedPath, bytes);
-        var (tamperExit, _, tamperErr) = RunProcessCleanEnv(runnerPath, $"\"{tamperedPath}\"");
+        var (tamperExit, tamperOut, tamperErr) = RunProcessCleanEnv(runnerPath, $"\"{tamperedPath}\"");
 
         if (verifyInMemoryIl)
         {
             tamperExit.ShouldNotBe(0);
-            tamperExit.ShouldNotBe(1042);
-            tamperExit.ShouldNotBe(1043);
+            tamperOut.ShouldNotContain("RESULT=1042");
+            tamperOut.ShouldNotContain("RESULT=1043");
             tamperErr.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
         }
         else
         {
-            tamperExit.ShouldBe(expectedPatchedExitCode, tamperErr);
+            tamperExit.ShouldBe(0, tamperErr);
+            tamperOut.ShouldContain("RESULT=1043");
         }
     }
 
@@ -410,9 +413,13 @@ public class Wave4AntiReSelfProtectionTests : IDisposable
 
         await processor.SaveAsync(context, outputPath);
 
-        // Disk execution works cleanly (3 * 10 + 10 + 2 = 42).
-        var (diskExit, _, diskErr) = RunProcessCleanEnv(runnerPath, $"disk \"{outputPath}\"");
-        diskExit.ShouldBe(42, diskErr);
+        if (OperatingSystem.IsWindows())
+        {
+            // Disk execution works cleanly (3 * 10 + 10 + 2 = 42).
+            // MethodEncryption relies on kernel32!VirtualProtect and is Windows-only.
+            var (diskExit, _, diskErr) = RunProcessCleanEnv(runnerPath, $"disk \"{outputPath}\"");
+            diskExit.ShouldBe(42, diskErr);
+        }
 
         // Patch 1 byte in <AntiDebug>.Check (500 -> 501 throttle constant) and load via LoadFromStream
         // (where disk AntiTamper is skipped, but VerifyInMemoryIl catches the helper IL mutation).

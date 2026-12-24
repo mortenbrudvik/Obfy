@@ -1005,15 +1005,17 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
                 var deepCheckedField = antiRuntime.GetField("_deepChecked", BindingFlags.NonPublic | BindingFlags.Static)!;
                 var lastDeepCheckField = antiRuntime.GetField("_lastDeepCheck", BindingFlags.NonPublic | BindingFlags.Static)!;
                 var nativeProbeField = antiRuntime.GetField("_nativeProbe", BindingFlags.NonPublic | BindingFlags.Static)!;
+                var unixProbeField = antiRuntime.GetField("_unixProbe", BindingFlags.NonPublic | BindingFlags.Static)!;
 
                 // First call runs deep checks immediately in <Module>.cctor.
                 step(0).ShouldBe(1);
                 ((int)deepCheckedField.GetValue(null)!).ShouldBe(1);
-                var initialThrows = OperatingSystem.IsWindows() ? 1 : 0;
+                var initialThrows = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? 1 : 0;
                 dllNotFoundCount.ShouldBe(initialThrows);
 
-                // Reset _nativeProbe = 0 (keeping throttle timestamp current): 10,000 tight-loop calls stay on fast path.
+                // Reset _nativeProbe and _unixProbe = 0 (keeping throttle timestamp current): 10,000 tight-loop calls stay on fast path.
                 nativeProbeField.SetValue(null, 0);
+                unixProbeField.SetValue(null, 0);
                 var sw = Stopwatch.StartNew();
                 var acc = 0;
                 for (var i = 0; i < 10_000; i++)
@@ -1026,7 +1028,7 @@ public class Wave2ControlFlowAndAntiReHardeningTests : IDisposable
                 // Simulate >= 500ms elapsed: next call runs deep checks again.
                 lastDeepCheckField.SetValue(null, unchecked(Environment.TickCount - 600));
                 step(10).ShouldBe(11);
-                dllNotFoundCount.ShouldBe(OperatingSystem.IsWindows() ? 2 : 0);
+                dllNotFoundCount.ShouldBe(OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? 2 : 0);
             }
             finally
             {

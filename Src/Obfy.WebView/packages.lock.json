@@ -68,7 +68,7 @@
       "logging.core": {
         "type": "Project",
         "dependencies": {
-          "Autofac": "[9.3.4, )",
+          "Autofac": "[9.3.5, )",
           "Microsoft.Extensions.Logging": "[10.0.12, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.12, )",
           "NLog": "[6.2.2, )",
@@ -90,7 +90,7 @@
       "obfy.core": {
         "type": "Project",
         "dependencies": {
-          "Autofac": "[9.3.4, )",
+          "Autofac": "[9.3.5, )",
           "ICSharpCode.Decompiler": "[11.2.0.10050, )",
           "ILRepack.Lib": "[2.0.48, )",
           "Microsoft.CodeAnalysis.CSharp": "[5.12.0, )",
@@ -108,9 +108,9 @@
       },
       "Autofac": {
         "type": "CentralTransitive",
-        "requested": "[9.3.4, )",
-        "resolved": "9.3.4",
-        "contentHash": "sKldkrIDjhic/BtE6KBl50VjwnuVVOXMnJgh9CsG5uHa8IsGR1BkvjyF6UifPfXPfnkauPqJrAF0QF+JhhRTsw=="
+        "requested": "[9.3.5, )",
+        "resolved": "9.3.5",
+        "contentHash": "4CyvRSCZPlaA+82m4fJfow3VI1EknbiYT2IWj6QC9wypWBo7n4SPFFxOrNWVbI8JUzFfy/S0K1FjA/5yuGawXw=="
       },
       "dnlib": {
         "type": "CentralTransitive",

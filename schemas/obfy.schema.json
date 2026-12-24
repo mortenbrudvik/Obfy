@@ -132,7 +132,7 @@
         "antiDump": {
           "type": "boolean",
           "default": false,
-          "description": "Wipe PE headers in memory at load and in-process first-byte 0xC3 patch of dbghelp!MiniDumpWriteDump (Windows X86/X64; ARM64 skipped). External dumpers are unaffected. Gated off NativeAot / UnityIl2Cpp / BlazorWasm."
+          "description": "Wipe PE headers in memory at load and atomically patch dbghelp!MiniDumpWriteDump and already-loaded dbgcore!MiniDumpWriteDump on Windows X86/X64/ARM64. External dumpers are unaffected. Gated off NativeAot / UnityIl2Cpp / BlazorWasm."
         },
         "referenceProxy": { "type": "boolean", "default": false },
         "proxyExternalCalls": {
@@ -140,7 +140,11 @@
           "default": false,
           "description": "Proxy selected out-of-module calls (BCL and third-party). Ignored unless referenceProxy is true. Skips compiler and interop types (including nested types), pointers, by-refs, generics, varargs and constructors. A known value-type instance call is proxied by reference; an unknown receiver or callvirt on a value type stays direct."
         },
-        "methodEncryption": { "type": "boolean", "default": false },
+        "methodEncryption": {
+          "type": "boolean",
+          "default": false,
+          "description": "Encrypt method IL bodies and metadata in the PE using a CSPRNG ARX stream cipher and decrypt them at runtime via VirtualProtect (optional lazyMethodEncryption per-type decryption or jitHookMethodEncryption on-demand native win-x64 JIT hook). Default runtime profile only (Windows)."
+        },
         "lazyMethodEncryption": {
           "type": "boolean",
           "default": false,
@@ -384,7 +388,7 @@
     },
     "virtualization": {
       "type": "object",
-      "description": "Replace eligible instance and static methods with a bytecode interpreter (objects, non-generic calls, fields, newobj, ldstr; i4/i8/r4/r8). Skips EH, generic methods/types/calls, byref, custom structs/Nullable<T>, switch, constructors, typeof (ldtoken), interpolators that allocate DefaultInterpolatedStringHandler, and using / enumerator-struct foreach (array foreach can be encoded). Per-build opcode permutation and XOR. Uses reflection-free static IL dispatch on NativeAOT / IL2CPP / Blazor WASM (restricting targets to statically dispatchable members); off in every preset. Deterrent, not confidentiality.",
+      "description": "Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch (supports catch/finally/fault EH, closed generics, custom structs, byref/ref/out, and switch; skips filter EH, open generics, Nullable<T>, IntPtr/UIntPtr, ref struct, byref returns, and constructors). Per-build opcode permutation and encrypted pools; off in every preset. Deterrent, not confidentiality.",
       "additionalProperties": false,
       "properties": {
         "$comment": { "type": "string" },
@@ -434,7 +438,7 @@
     },
     "runtimeProfile": {
       "type": "string",
-      "description": "Target runtime. NativeAot, UnityIl2Cpp, and BlazorWasm disable methodEncryption, antiDump, antiTamper, dependencyEmbedding, and packing. Virtualization uses reflection-free static IL dispatch on those profiles, and anti-debug stays on without kernel32 P/Invoke.",
+      "description": "Target runtime. NativeAot, UnityIl2Cpp, and BlazorWasm disable unmanagedStrings, methodEncryption (including lazyMethodEncryption), jitHookMethodEncryption, antiDump, antiMetadataAnalysis, nativeOffload, antiTamper, dependencyEmbedding, and packing (including selfContained); antiDebug (and antiDebugStealth when enabled) stays on without kernel32 P/Invoke, and virtualization stays enabled via reflection-free static IL dispatch. UnityIl2Cpp and BlazorWasm also disable rewriteXaml (NativeAot warns that .xbf is not rewritten).",
       "enum": [
         "Default",
         "default",

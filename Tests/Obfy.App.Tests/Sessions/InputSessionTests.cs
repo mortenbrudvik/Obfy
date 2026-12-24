@@ -62,9 +62,9 @@ public sealed class InputSessionTests : IDisposable
     // A zero delay saves at once, so a test sees the save the change caused; 15s probe avoids false timeouts under parallel solution load.
     private InputSession Create(
         ISettingsService? settings = null, ISolutionAnalyzer? analyzer = null, IEventPublisher? events = null,
-        TimeSpan? delay = null) =>
+        TimeSpan? delay = null, TimeProvider? timeProvider = null) =>
         new(settings ?? _settings, analyzer, _shell, events, NullLogger<InputSession>.Instance,
-            delay ?? TimeSpan.Zero, new BoundedPathProbe(TimeSpan.FromSeconds(15)));
+            delay ?? TimeSpan.Zero, new BoundedPathProbe(TimeSpan.FromSeconds(15)), timeProvider);
 
     private InputIntake Intake(InputSession input, ProtectionSession? protection = null)
     {
@@ -1242,7 +1242,10 @@ public sealed class InputSessionTests : IDisposable
     [Fact]
     public async Task PreferenceSaves_AreDebounced()
     {
-        var session = Create(delay: TimeSpan.FromMilliseconds(500));
+        var time = new ManualTimeProvider();
+        var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var settings = new SignalingSettings(_settings, () => saved.TrySetResult());
+        using var session = Create(settings: settings, delay: TimeSpan.FromMilliseconds(500), timeProvider: time);
         var one = Rooted("One");
         var two = Rooted("Two");
 
@@ -1250,13 +1253,143 @@ public sealed class InputSessionTests : IDisposable
         session.SetOutputFolder(two);
         session.SetWriteSymbolMap(true);
 
+        time.Advance(TimeSpan.FromMilliseconds(499));
         Volatile.Read(ref _settings.Saves).ShouldBe(0);
-        var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        while (Volatile.Read(ref _settings.Saves) == 0 && elapsed.Elapsed < TimeSpan.FromSeconds(5))
-            await Task.Delay(25);
+
+        time.Advance(TimeSpan.FromMilliseconds(1));
+        await saved.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Volatile.Read(ref _settings.Saves).ShouldBe(1);
         _settings.LastOutputDirectory.ShouldBe(two);
         _settings.GenerateSymbolMap.ShouldBeTrue();
+    }
+
+    private sealed class SignalingSettings(FakeSettings inner, Action onSave) : ISettingsService
+    {
+        public string? LastOutputDirectory { get => inner.LastOutputDirectory; set => inner.LastOutputDirectory = value; }
+        public bool GenerateSymbolMap { get => inner.GenerateSymbolMap; set => inner.GenerateSymbolMap = value; }
+        public Task LoadPreferencesAsync() => inner.LoadPreferencesAsync();
+        public Task SaveSettingsAsync(ObfySettings settings, string filePath) => inner.SaveSettingsAsync(settings, filePath);
+        public Task<ObfySettings?> LoadSettingsAsync(string filePath) => inner.LoadSettingsAsync(filePath);
+        public Task SavePreferencesAsync()
+        {
+            var task = inner.SavePreferencesAsync();
+            onSave();
+            return task;
+        }
+    }
+
+    private sealed class ManualTimeProvider : TimeProvider
+    {
+        private readonly object _gate = new();
+        private readonly List<ScheduledTimer> _timers = [];
+        private DateTimeOffset _now = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (_gate)
+                return _now;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = new ScheduledTimer(this, callback, state);
+            timer.Change(dueTime, period);
+            return timer;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            if (delta < TimeSpan.Zero)
+                throw new ArgumentOutOfRangeException(nameof(delta));
+
+            while (true)
+            {
+                List<(TimerCallback Callback, object? State)> due = [];
+                lock (_gate)
+                {
+                    _now += delta;
+                    delta = TimeSpan.Zero;
+                    foreach (var timer in _timers.ToArray())
+                    {
+                        if (timer.TryFire(_now, out var callback, out var state))
+                            due.Add((callback, state));
+                    }
+                }
+
+                if (due.Count == 0)
+                    return;
+
+                foreach (var (callback, state) in due)
+                    callback(state);
+            }
+        }
+
+        private sealed class ScheduledTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
+        {
+            private DateTimeOffset? _dueAt;
+            private TimeSpan _period = Timeout.InfiniteTimeSpan;
+            private bool _disposed;
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (owner._gate)
+                {
+                    if (_disposed)
+                        return false;
+
+                    _period = period;
+                    if (dueTime == Timeout.InfiniteTimeSpan)
+                    {
+                        _dueAt = null;
+                        owner._timers.Remove(this);
+                    }
+                    else
+                    {
+                        _dueAt = owner._now + dueTime;
+                        if (!owner._timers.Contains(this))
+                            owner._timers.Add(this);
+                    }
+
+                    return true;
+                }
+            }
+
+            public bool TryFire(DateTimeOffset now, out TimerCallback cb, out object? st)
+            {
+                cb = callback;
+                st = state;
+                if (_disposed || _dueAt is null || _dueAt > now)
+                    return false;
+
+                if (_period == Timeout.InfiniteTimeSpan || _period <= TimeSpan.Zero)
+                {
+                    _dueAt = null;
+                    owner._timers.Remove(this);
+                }
+                else
+                {
+                    _dueAt = now + _period;
+                }
+
+                return true;
+            }
+
+            public void Dispose()
+            {
+                lock (owner._gate)
+                {
+                    _disposed = true;
+                    _dueAt = null;
+                    owner._timers.Remove(this);
+                }
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 
     [Fact]

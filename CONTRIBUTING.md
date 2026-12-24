@@ -67,7 +67,7 @@ Obfy/
 │   ├── Obfy.UI/            # WPF shell (ShellWindow) hosting WebView2
 │   ├── WebApp/             # React + Vite + TypeScript page (tests: npm run test:run)
 │   ├── Obfy.VmRuntime/     # netstandard2.0 bytecode interpreter imported into protected assemblies by Virtualization
-│   ├── Obfy.NativeHost/    # Prebuilt win-x64 CLR-host stub (not in Obfy.sln)
+│   ├── Obfy.NativeHost/    # Multi-RID CLR-host stubs (host_core.{h,c}, host.c, host_posix.c; build.ps1 -Rid all, build.sh; not in Obfy.sln)
 │   ├── Obfy.PackedBootstrap/ # Managed bootstrap loaded by the native host
 │   ├── Obfy.VSCode/        # VS Code stub (schema + problem matcher)
 │   └── Logging.Core/       # Logging infrastructure

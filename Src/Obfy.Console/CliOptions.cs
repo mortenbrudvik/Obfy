@@ -160,7 +160,7 @@ internal sealed record CliOptions(
         },
         VirtualizeOption: new Option<bool>("--virtualize")
         {
-            Description = "Enable IL virtualization of eligible methods (no EH/generics/byref/custom structs/ctors; gated off NativeAOT / IL2CPP / Blazor WASM)"
+            Description = "Enable Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch (skips filter EH, open generics, Nullable<T>, IntPtr/UIntPtr, ref struct, byref returns, and constructors)"
         },
         IncrementalOption: new Option<bool>("--incremental")
         {

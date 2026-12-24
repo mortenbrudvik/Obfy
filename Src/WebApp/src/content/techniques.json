@@ -279,7 +279,7 @@
       "summary": "Runs selected methods in a small interpreter",
       "what": "Translates eligible methods into instructions for a small interpreter that ships with the output. The instruction set is shuffled and masked differently on every build.",
       "good": [
-        "Only some methods can be translated. Methods with exception handling, generics, by-reference parameters, constructors, switch statements or typeof are left as they are.",
+        "Supports catch/finally/fault exception handling, closed generics, custom structs, byref/ref/out parameters and switch statements across all runtime profiles via reflection-free static IL dispatch. Skips filter EH clauses, open generics, Nullable<T>, IntPtr/UIntPtr, ref structs, byref returns and constructors.",
         "Translated methods run slower. Use it on a few sensitive methods, not on hot paths.",
         "It is off at every level. Turning it on moves you to Custom.",
         "A deterrent that raises the effort for a reader. It does not keep anything confidential."
@@ -341,9 +341,9 @@
       "group": "Runtime checks",
       "name": "Memory image guard",
       "summary": "Makes in-process memory snapshots less useful",
-      "what": "Wipes the file headers from the running program's memory, and patches the Windows function that writes a memory dump so it does nothing inside your own process.",
+      "what": "Wipes the file headers from the running program's memory, and atomically patches dbghelp!MiniDumpWriteDump and already-loaded dbgcore!MiniDumpWriteDump so in-process dump calls return 0.",
       "good": [
-        "It works on x86 and x64. It is skipped on ARM64.",
+        "It works on Windows x86, x64 and ARM64.",
         "Tools that dump the process from outside are not affected, so this raises the effort only a little."
       ],
       "windowsOnly": true,

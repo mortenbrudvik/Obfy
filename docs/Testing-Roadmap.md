@@ -6,7 +6,7 @@ How to run the current suite: [Testing.md](Testing.md).
 
 ---
 
-## Current position (2026-09)
+## Current position (2026-12)
 
 Seven .NET test projects plus the `Src/WebApp` Vitest suite; layout and commands live in [Testing.md](Testing.md). That volume is real. What it proves is narrower than a raw count implies.
 
@@ -180,7 +180,7 @@ dotnet test Obfy.sln -c Release --filter "Category!=UI&Category!=Platform"
 |-----|--------|------|
 | Default (every PR) | exclude `UI`, `Platform` | Always (`ci.yml` `build`) |
 | Coverage | same as default | Always (80% *warning*, not a hard fail; PR comment is best-effort) |
-| Linux / macOS CLI | `Obfy.Console.Tests`; `Obfy.App.Tests` & `Obfy.Tests` (`Category!=WindowsOnly&Category!=UI&Category!=Platform`) | Always (`ci.yml` `linux-cli` on `ubuntu-latest`, `macos-cli` on `macos-latest`) |
+| Linux / macOS CLI | Builds POSIX native hosts (`build.sh --rid linux-x64` / `osx-arm64`), then `Obfy.Console.Tests`; `Obfy.App.Tests` & `Obfy.Tests` (`Category!=WindowsOnly&Category!=UI&Category!=Platform`) on Linux | Always (`ci.yml` `linux-cli` on `ubuntu-latest`, `macos-cli` on `macos-latest`) |
 | UI | `Category=UI` | Windows `ci.yml` `build` job, after the default suite |
 | Platform | `Category=Platform` | `platform.yml`: NativeAOT on pull requests; full set weekly and on `workflow_dispatch`. A skipped test fails the job |
 
@@ -193,7 +193,6 @@ dotnet test Obfy.sln -c Release --filter "Category!=UI&Category!=Platform"
 - Replacing dnlib unit tests with SDK projects
 - Combinatorial TFM matrix (`net48` × `net8` × `net10`) without a demonstrated bug
 - Automating ProcDump / external anti-dump (PF-19)
-- Remaining VM surface tests (EH/generics/byref, Approach B) before that work exists
 - Growing FlaUI page-object coverage of every settings toggle
 - Claiming Unity / MAUI / Blazor / AOT support from wizard-default tests alone
 
@@ -206,7 +205,7 @@ dotnet test Obfy.sln -c Release --filter "Category!=UI&Category!=Platform"
 | 0 | `main` CI green; coverage artifact + step summary + 80% warning run; same-repo PR comment is best-effort |
 | 1 | At least one WPF solution and two examples compile → obfuscate → run on CI |
 | 2 | Console+lib and MSBuild AfterBuild on CI; merge success asserted |
-| 3 | Each claimed platform has one compile → obfuscate → run job (possibly nightly) |
+| 3 | NativeAOT runs on PRs; full platform suite (NativeAOT, Blazor WASM, MAUI Windows) runs weekly and on `workflow_dispatch`; Unity stub runs in default CI |
 | 4 | Dropped with the Visual Studio and Rider extensions; the desktop UI path is TR-42 |
 | 5 | Virtualization skip/encode, `IncrementalCache.TryHit`, and two-file source rename all on the default CI filter |
 

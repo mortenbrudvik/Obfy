@@ -7,8 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Completed the `OBF-001`..`OBF-045` obfuscation roadmap (Waves 1–12c):
+  - Multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64` via `host_core.{h,c}`, `host.c`, `host_posix.c`, `build.ps1 -Rid all`, and `build.sh`) plus self-contained bundled runtime resolution (`packing.selfContained` / `packing.runtimeRoot`) (`OBF-041` Pillars 1–2)
+  - On-demand native `ICorJitCompiler::compileMethod` JIT hook (`protection.jitHookMethodEncryption`) for `win-x64` packed apps (`OBF-040`), and lazy per-type `.cctor` decryption (`protection.lazyMethodEncryption`) (`OBF-027`)
+  - Experimental opt-in pre-JIT IL-to-x64 native offloading (`protection.nativeOffload`) compiling pure static primitive leaf methods into encrypted Win64/SysV AMD64 blobs mapped into strict `W^X` memory (`OBF-041` Pillar 3)
+  - Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch, supporting `catch`/`finally`/`fault` EH, closed generics, custom structs, `byref`/`ref`/`out`, `switch`, encrypted constant/string pools, superoperators, and VM integrity binding (skips `filter` EH, open generics, `Nullable<T>`, `IntPtr`/`UIntPtr`, `ref struct`, `byref` returns, and constructors) (`OBF-038`)
+  - Full XAML/BAML resource rewriting (`symbolRenaming.rewriteXaml`) updating compiled `*.g.resources` BAML, embedded `.xaml`, and matching `DependencyProperty`/`EventManager`/`PropertyChanged` IL literals (`OBF-039`)
+  - Unmanaged RVA pointer string decryption (`stringEncryption.unmanagedStrings`), distributed inline `char[]` string decoders (`inlineStrings`), and cacheless salted string decryption (`cacheStrings: false`) (`OBF-020`, `OBF-042`)
+  - Control flow method outlining (`controlFlow.outlineMethods`), EH/branchless CFG hardening, and verifiable 32-bit Mixed Boolean-Arithmetic expressions (`constantEncryption.enableMbaExpressions`) (`OBF-021`, `OBF-035`)
+  - Overload induction (`symbolRenaming.overloadInduction`), entry-point renaming (`renameEntryPoint`), cohesive internal virtual renaming (`renameInternalVirtuals`), and generic-parameter renaming (`OBF-015`, `OBF-025`)
+  - Anti-metadata PE/CLI hardening (`protection.antiMetadataAnalysis`), stealth tainting Anti-Debug response (`antiDebugStealth`), macOS Anti-Debug checks, in-memory IL tamper verification (`antiTamper.verifyInMemoryIl`), and atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` Anti-Dump patching across Windows X86/X64/ARM64 (`OBF-023`, `OBF-042`, `OBF-044`)
+  - Metadata stripping and pruning (`stripAssemblyMetadata`, `stripParameterNames`, `pruneUnusedMetadata`, `stripNullabilityAttributes`), steganographic HMAC-SHA256 watermarking (`watermark.steganographic`), compressed ALC dependency embedding and `ManagedLauncherPacker`, native Blazor Webcil (`.wasm`) container support, and Unity `link.xml` generation (`OBF-012`, `OBF-017`, `OBF-028`, `OBF-037`, `OBF-043`)
+  - `.csproj`-aware Roslyn source obfuscation loading and 6-pass source obfuscation parity suite (`OBF-018`, `OBF-045`)
+- Added launch splash screen and About dialog to the desktop UI
+
 ### Changed
 - The NuGet publish job (`.github/workflows/publish.yml`) now runs in the `nuget-publish` GitHub Environment: a reviewer must approve each publish before the job starts, and only `main` and `v*` tags can deploy to it (`B-31`)
+- Updated `System.CommandLine` from `2.0.12` to `3.0.0`, refreshed non-breaking NuGet/npm packages and `win-x64` lock files, and bumped `actions/setup-node` from `6.5.0` to `7.1.0`
+- Architectural cleanup and contract alignment: removed unused `Settings.Core`, decoupled `Obfy.Interop` from WPF, introduced the multi-module phased closed-set pipeline and transactional packing, unified CLI config/path layers, unified the frontend app store with typed IPC errors and C#–TS contract tests, and synced docs, CLI help, JSON schema, and WebApp copy with `OBF-001`..`OBF-045`
+
+### Fixed
+- Resolved Wave 1 and Wave 9 obfuscation bugs and cross-pass holes (`OBF-002`, `OBF-006`, `OBF-008`, `OBF-010`, `OBF-011`, `OBF-014`, `OBF-019`, `OBF-022`), live `AntiDecompiler` IL emission, `RunCoordinator` lock I/O, `PreservePublicApi` / preset loading, and `InstalledRuntimes` discovery
+- Forward-declared `struct hostfxr_dotnet_environment_info;` in `Src/Obfy.NativeHost/host_posix.c` to fix `-Wvisibility` under `-std=c11 -Wall -Wextra -Werror` on `linux-cli` and `macos-cli`, and regenerated `Src/Obfy.NativeHost/dist/sources.sha256`
+- Made `InputSessionTests.PreferenceSaves_AreDebounced` deterministic under heavy CI load by injecting an optional `TimeProvider` into `InputSession`, and stabilized `BoundedPathProbe` deduplication tests
+
+### Security
+- Upgraded `MethodEncryption` to a CSPRNG ARX stream cipher (v2) with integrity-bound keys, structural input guard, and `Obfy.NativeHost` v3 AES-256-GCM overlay and encrypted bootstrap with host-digest forwarding (`OBF-016`, `OBF-027`, `OBF-029`, `OBF-030`, `OBF-031`)
+- Hardened `AntiTamper` PE bounds, `W^X` native-offload memory hygiene, and `CoreWebView2` origin guard
+- Updated `cross-spawn` to `7.1.2` for `CVE-2026-137199`
 
 ## [2.0.0] - 2026-12-02
 

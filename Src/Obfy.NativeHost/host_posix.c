@@ -33,6 +33,7 @@
 
 #include <nethost.h>
 #include <coreclr_delegates.h>
+struct hostfxr_dotnet_environment_info;
 #include <hostfxr.h>
 
 #include "host_core.h"

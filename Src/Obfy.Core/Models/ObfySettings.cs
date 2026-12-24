@@ -75,8 +75,10 @@ public class ObfySettings
     public VirtualizationSettings Virtualization { get; init; } = new();
 
     /// <summary>
-    /// After save, emit a native win-x64 host that replaces the managed PE (default
-    /// <c>packing.rid</c>), or a portable sibling <c>{name}.launcher.exe</c>. Requires an entry point.
+    /// After save, emit a native CLR-host stub (<c>win-x64</c>, <c>win-arm64</c>, <c>linux-x64</c>,
+    /// or <c>osx-arm64</c>) with an AES-256-GCM encrypted overlay (framework-dependent or
+    /// <c>selfContained</c>), or a <c>portable</c> sibling <c>{name}.launcher.exe</c>.
+    /// Requires an entry point.
     /// </summary>
     public PackingSettings Packing { get; init; } = new();
 
@@ -99,11 +101,14 @@ public class ObfySettings
     public bool PostBuildEnabled { get; set; } = false;
 
     /// <summary>
-    /// Target runtime. NativeAOT, Unity IL2CPP, and Blazor WASM disable method IL encryption
-    /// (<c>methodEncryption</c>), anti-dump (<c>antiDump</c>), anti-tamper (<c>antiTamper</c>),
-    /// dependency embedding (<c>dependencyEmbedding</c>), and native packing (<c>packing</c>).
-    /// Virtualization (<c>virtualization</c>) uses reflection-free static IL dispatch on those profiles,
-    /// and anti-debug stays on without kernel32 P/Invoke.
+    /// Target runtime. NativeAOT, Unity IL2CPP, and Blazor WASM disable
+    /// <c>unmanagedStrings</c>, <c>methodEncryption</c> (including <c>lazyMethodEncryption</c>),
+    /// <c>jitHookMethodEncryption</c>, <c>antiDump</c>, <c>antiMetadataAnalysis</c>,
+    /// <c>nativeOffload</c>, <c>antiTamper</c>, <c>dependencyEmbedding</c>, and <c>packing</c>
+    /// (including <c>selfContained</c>). <c>antiDebug</c> (and <c>antiDebugStealth</c> when enabled)
+    /// stays on without kernel32 P/Invoke, and <c>virtualization</c> stays enabled via
+    /// reflection-free static IL dispatch. Unity IL2CPP and Blazor WASM also disable
+    /// <c>rewriteXaml</c> (NativeAOT warns that <c>.xbf</c> is not rewritten).
     /// The pipeline emits report warnings when it turns features off.
     /// </summary>
     public RuntimeProfile RuntimeProfile { get; set; } = RuntimeProfile.Default;
@@ -703,9 +708,9 @@ public class ProtectionSettings
     public AntiDecompilerSettings AntiDecompiler { get; set; } = new();
 
     /// <summary>
-    /// Whether to inject anti-dump protection (in-memory PE header wipe and in-process
-    /// first-byte <c>0xC3</c> patch of <c>dbghelp!MiniDumpWriteDump</c> on Windows X86/X64;
-    /// ARM64 is skipped). External dumpers are unaffected. Gated off for
+    /// Whether to inject anti-dump protection (in-memory PE header wipe and atomic return-0 patch of
+    /// <c>dbghelp!MiniDumpWriteDump</c> and already-loaded <c>dbgcore!MiniDumpWriteDump</c> on
+    /// Windows X86/X64/ARM64). External dumpers are unaffected. Gated off for
     /// NativeAOT / Unity IL2CPP / Blazor WASM.
     /// </summary>
     public bool AntiDump { get; set; } = false;
@@ -725,7 +730,9 @@ public class ProtectionSettings
     public bool ProxyExternalCalls { get; set; } = false;
 
     /// <summary>
-    /// Whether to XOR-encrypt method IL in the PE and decrypt it at module load (Windows).
+    /// Whether to encrypt method IL and metadata in the PE using a CSPRNG ARX stream cipher and
+    /// decrypt them at runtime via <c>VirtualProtect</c> (Windows). Supports optional
+    /// <see cref="LazyMethodEncryption"/> and <see cref="JitHookMethodEncryption"/>.
     /// </summary>
     public bool MethodEncryption { get; set; } = false;
 
@@ -986,11 +993,14 @@ public class InclusionRules
 }
 
 /// <summary>
-/// Runtime the obfuscated assembly will run on. NativeAOT, Unity IL2CPP, and Blazor WASM
-/// disable method encryption (<c>methodEncryption</c>), anti-dump (<c>antiDump</c>),
-/// anti-tamper (<c>antiTamper</c>), dependency embedding (<c>dependencyEmbedding</c>), and
-/// native packing (<c>packing</c>); virtualization (<c>virtualization</c>) uses reflection-free
-/// static IL dispatch, and anti-debug stays on without kernel32 P/Invoke.
+/// Runtime the obfuscated assembly will run on. NativeAOT, Unity IL2CPP, and Blazor WASM disable
+/// <c>unmanagedStrings</c>, <c>methodEncryption</c> (including <c>lazyMethodEncryption</c>),
+/// <c>jitHookMethodEncryption</c>, <c>antiDump</c>, <c>antiMetadataAnalysis</c>,
+/// <c>nativeOffload</c>, <c>antiTamper</c>, <c>dependencyEmbedding</c>, and <c>packing</c>
+/// (including <c>selfContained</c>); <c>antiDebug</c> (and <c>antiDebugStealth</c> when enabled)
+/// stays on without kernel32 P/Invoke, and <c>virtualization</c> stays enabled via reflection-free
+/// static IL dispatch. Unity IL2CPP and Blazor WASM also disable <c>rewriteXaml</c> (NativeAOT
+/// warns that <c>.xbf</c> is not rewritten).
 /// </summary>
 public enum RuntimeProfile
 {
@@ -1101,12 +1111,12 @@ public class IncrementalSettings
 }
 
 /// <summary>
-/// Selective IL virtualization of eligible instance and static methods
-/// (no EH, generic methods/types/calls, byref, custom structs, Nullable{T},
-/// or constructors). Uses reflection-free static IL dispatch on Default,
-/// NativeAOT, Unity IL2CPP, and Blazor WASM.
-/// Per-build opcode permutation and XOR. Off in every preset.
-/// Deterrent, not confidentiality.
+/// Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static
+/// IL dispatch (supports <c>catch</c>/<c>finally</c>/<c>fault</c> EH, closed generics, custom
+/// structs, <c>byref</c>/<c>ref</c>/<c>out</c>, and <c>switch</c>; skips <c>filter</c> EH, open
+/// generics, <c>Nullable{T}</c>, <c>IntPtr</c>/<c>UIntPtr</c>, <c>ref struct</c>, <c>byref</c>
+/// returns, and constructors). Per-build opcode permutation and encrypted pools. Off in every
+/// preset. Deterrent, not confidentiality.
 /// </summary>
 public class VirtualizationSettings
 {

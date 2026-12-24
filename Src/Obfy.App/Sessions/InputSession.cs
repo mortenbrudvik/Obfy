@@ -43,6 +43,7 @@ public sealed class InputSession : IDisposable
     private readonly IEventPublisher? _events;
     private readonly ILogger<InputSession>? _logger;
     private readonly TimeSpan _preferenceDelay;
+    private readonly TimeProvider _timeProvider;
     private readonly IPathProbe _probe;
 
     private string _outputFolder = string.Empty;
@@ -64,6 +65,7 @@ public sealed class InputSession : IDisposable
     /// <param name="events">Where <c>files.changed</c> goes after every change; null for a session nobody listens to.</param>
     /// <param name="preferenceDelay">How long a preference change waits for the next one before it is saved. Default 300 ms; zero saves at once.</param>
     /// <param name="pathProbe">Asks whether a folder or file is there; the real file system, with a time limit, when null.</param>
+    /// <param name="timeProvider">Clock and timer source for debouncing preference saves; <see cref="TimeProvider.System"/> when null.</param>
     public InputSession(
         ISettingsService settings,
         ISolutionAnalyzer? analyzer = null,
@@ -71,7 +73,8 @@ public sealed class InputSession : IDisposable
         IEventPublisher? events = null,
         ILogger<InputSession>? logger = null,
         TimeSpan? preferenceDelay = null,
-        IPathProbe? pathProbe = null)
+        IPathProbe? pathProbe = null,
+        TimeProvider? timeProvider = null)
     {
         _settings = settings;
         _analyzer = analyzer;
@@ -79,6 +82,7 @@ public sealed class InputSession : IDisposable
         _events = events;
         _logger = logger;
         _preferenceDelay = preferenceDelay ?? TimeSpan.FromMilliseconds(300);
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _probe = pathProbe ?? new BoundedPathProbe();
         ReadPreferences();
     }
@@ -218,7 +222,7 @@ public sealed class InputSession : IDisposable
     {
         try
         {
-            await Task.Delay(_preferenceDelay, cancel).ConfigureAwait(false);
+            await Task.Delay(_preferenceDelay, _timeProvider, cancel).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {

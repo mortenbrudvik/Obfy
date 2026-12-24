@@ -72,6 +72,18 @@ public class PipelineContext
     public MethodEncryptionMetadata? MethodEncryptionMetadata { get; set; }
 
     /// <summary>
+    /// Per-build randomized magic, table nonces, and 32-byte key mask used by non-JIT-hook
+    /// <see cref="MethodEncryptionObfuscator"/> runs and forwarded to packers.
+    /// </summary>
+    internal MethodEncryptionBuildParams? MethodEncryptionParams { get; set; }
+
+    /// <summary>
+    /// Per-build 16-byte marker preceding the 32-byte pinned host binding hash slot inside
+    /// <c>&lt;AntiTamperBlob&gt;._hostBlob</c> when native-packed anti-tamper is active.
+    /// </summary>
+    internal byte[]? AntiTamperHostDigestMarker { get; set; }
+
+    /// <summary>
     /// Original Webcil WASM container metadata when the input assembly was unwrapped from a <c>.wasm</c>
     /// container. When non-null, <see cref="Services.AssemblyProcessor"/> wraps the saved PE back into Webcil <c>.wasm</c>.
     /// </summary>

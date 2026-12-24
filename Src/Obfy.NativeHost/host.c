@@ -51,12 +51,16 @@ typedef int32_t (__stdcall *obfy_compile_method_fn)(
     uint32_t *native_size_of_code);
 
 static ObfyJitMethodEntry *g_jit_entries = NULL;
+static size_t g_jit_alloc_bytes = 0u;
 static uint32_t g_jit_entry_count = 0u;
 static uint32_t g_min_il_size = 0u;
 static uint32_t g_max_il_size = 0u;
 static uint8_t g_masked_key[OBFY_KEY_SIZE];
 static uint8_t g_key_pad[OBFY_KEY_SIZE];
 static obfy_compile_method_fn g_orig_compile_method = NULL;
+static void **g_jit_vtable = NULL;
+static uint32_t g_host_flags = 0u;
+static volatile LONG g_jit_compile_hits = 0;
 static int g_hook_installed = 0;
 #endif
 typedef NTSTATUS (NTAPI *obfy_nt_query_info_process_fn)(
@@ -92,29 +96,52 @@ static void emit_error(const char *message)
     /* GUI apps have no console. Do not MessageBox when stderr is redirected (tests, pipes). */
     if (!stderr_is_captured() && GetConsoleWindow() == NULL)
     {
+        static const uint16_t enc_caption[11] = {
+            0x2447u, 0x2535u, 0x26F2u, 0x27A5u, 0x296Eu, 0x2A2Cu, 0x2BA5u, 0x2CAAu,
+            0x2D90u, 0x2F4Fu, 0x300Du
+        };
+        wchar_t caption[12];
         wchar_t wmsg[1024];
+        obfy_decode_wstr(caption, enc_caption, 11u, 0x2417u, 0x013Du);
         if (MultiByteToWideChar(CP_UTF8, 0, message, -1, wmsg, 1024) > 0)
-            MessageBoxW(NULL, wmsg, L"Packed host", MB_OK | MB_ICONERROR);
+            MessageBoxW(NULL, wmsg, caption, MB_OK | MB_ICONERROR);
+        obfy_secure_zero(caption, sizeof(caption));
     }
+}
+
+static int host_failed_enc(const uint8_t *enc, size_t len, uint8_t mask, uint8_t step)
+{
+    char buf[128];
+    if (len >= sizeof(buf))
+        return 1;
+    obfy_decode_astr(buf, enc, len, mask, step);
+    emit_error(buf);
+    obfy_secure_zero(buf, sizeof(buf));
+    return 1;
+}
+
+static int host_failed_rc_enc(const uint8_t *enc, size_t len, uint8_t mask, uint8_t step, int32_t rc)
+{
+    char fmt[128];
+    char buf[512];
+    if (len >= sizeof(fmt))
+        return 1;
+    obfy_decode_astr(fmt, enc, len, mask, step);
+    snprintf(buf, sizeof(buf), fmt, (int)rc);
+    obfy_secure_zero(fmt, sizeof(fmt));
+    emit_error(buf);
+    obfy_secure_zero(buf, sizeof(buf));
+    return 1;
 }
 
 static int invalid_payload(void)
 {
-    emit_error("Packed host: invalid payload.");
-    return 1;
-}
-
-static int host_failed(const char *message)
-{
-    emit_error(message);
-    return 1;
-}
-
-static int host_failed_rc(const char *fmt, int32_t rc)
-{
-    char buf[512];
-    snprintf(buf, sizeof(buf), fmt, (int)rc);
-    return host_failed(buf);
+    static const uint8_t enc_invalid_payload[29] = {
+        0x6Au, 0x32u, 0x0Fu, 0xEEu, 0xFBu, 0xD3u, 0xF0u, 0x81u, 0x6Du, 0x68u, 0x40u, 0x77u,
+        0x46u, 0x16u, 0xF6u, 0xC7u, 0xABu, 0x8Fu, 0x95u, 0x71u, 0x0Eu, 0x37u, 0x01u, 0x00u,
+        0xFEu, 0xC4u, 0xA5u, 0xB9u, 0xD8u
+    };
+    return host_failed_enc(enc_invalid_payload, sizeof(enc_invalid_payload), 0x3Au, 0x19u);
 }
 
 #if defined(_M_X64)
@@ -131,6 +158,14 @@ static int compare_jit_entries(const void *lhs, const void *rhs)
     return 0;
 }
 
+static int jit_table_magic_valid(uint32_t magic)
+{
+    /* Avoid emitting contiguous "OJT1" bytes in .text under /O2. */
+    volatile uint32_t mask = 0xA55A3C71u;
+    volatile uint32_t masked_expected = 0x940E763Eu; /* 0x31544A4Fu ^ 0xA55A3C71u */
+    return (magic ^ mask) == masked_expected ? 1 : 0;
+}
+
 static void cleanup_jit_hook(void)
 {
     if (g_hook_installed != 0)
@@ -138,13 +173,18 @@ static void cleanup_jit_hook(void)
 
     if (g_jit_entries != NULL)
     {
-        SecureZeroMemory(g_jit_entries, (size_t)g_jit_entry_count * sizeof(ObfyJitMethodEntry));
-        HeapFree(GetProcessHeap(), 0, g_jit_entries);
+        DWORD old_prot = 0;
+        if (VirtualProtect(g_jit_entries, g_jit_alloc_bytes, PAGE_READWRITE, &old_prot))
+            SecureZeroMemory(g_jit_entries, g_jit_alloc_bytes);
+        (void)VirtualFree(g_jit_entries, 0, MEM_RELEASE);
         g_jit_entries = NULL;
     }
+    g_jit_alloc_bytes = 0u;
     g_jit_entry_count = 0u;
     g_min_il_size = 0u;
     g_max_il_size = 0u;
+    g_jit_vtable = NULL;
+    g_host_flags = 0u;
     SecureZeroMemory(g_masked_key, sizeof(g_masked_key));
     SecureZeroMemory(g_key_pad, sizeof(g_key_pad));
 }
@@ -164,7 +204,7 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
         return 0;
 
     memcpy(&hdr, plain, sizeof(hdr));
-    if (hdr.magic != OBFY_JIT_TABLE_MAGIC || hdr.version != OBFY_JIT_TABLE_VERSION)
+    if (!jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
     {
         SecureZeroMemory(&hdr, sizeof(hdr));
         return 0;
@@ -188,7 +228,12 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
     if (hdr.entry_count > 0u)
     {
         size_t alloc_bytes = (size_t)hdr.entry_count * sizeof(ObfyJitMethodEntry);
-        ObfyJitMethodEntry *entries = (ObfyJitMethodEntry *)HeapAlloc(GetProcessHeap(), 0, alloc_bytes);
+        DWORD old_prot = 0;
+        ObfyJitMethodEntry *entries = (ObfyJitMethodEntry *)VirtualAlloc(
+            NULL,
+            alloc_bytes,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_READWRITE);
         if (entries == NULL)
         {
             SecureZeroMemory(&hdr, sizeof(hdr));
@@ -201,7 +246,7 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
             if (entries[i].il_size == 0u || entries[i].flags != 0u)
             {
                 SecureZeroMemory(entries, alloc_bytes);
-                HeapFree(GetProcessHeap(), 0, entries);
+                (void)VirtualFree(entries, 0, MEM_RELEASE);
                 SecureZeroMemory(&hdr, sizeof(hdr));
                 return 0;
             }
@@ -211,10 +256,19 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
         if (!sorted)
             qsort(entries, (size_t)hdr.entry_count, sizeof(ObfyJitMethodEntry), compare_jit_entries);
 
-        if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, g_key_pad, OBFY_KEY_SIZE, BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+        if (!VirtualProtect(entries, alloc_bytes, PAGE_READONLY, &old_prot))
         {
             SecureZeroMemory(entries, alloc_bytes);
-            HeapFree(GetProcessHeap(), 0, entries);
+            (void)VirtualFree(entries, 0, MEM_RELEASE);
+            SecureZeroMemory(&hdr, sizeof(hdr));
+            return 0;
+        }
+
+        if (!BCRYPT_SUCCESS(BCryptGenRandom(NULL, g_key_pad, OBFY_KEY_SIZE, BCRYPT_USE_SYSTEM_PREFERRED_RNG)))
+        {
+            if (VirtualProtect(entries, alloc_bytes, PAGE_READWRITE, &old_prot))
+                SecureZeroMemory(entries, alloc_bytes);
+            (void)VirtualFree(entries, 0, MEM_RELEASE);
             SecureZeroMemory(&hdr, sizeof(hdr));
             return 0;
         }
@@ -223,6 +277,7 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
             g_masked_key[i] = (uint8_t)(hdr.master_key[i] ^ g_key_pad[i]);
 
         g_jit_entries = entries;
+        g_jit_alloc_bytes = alloc_bytes;
         g_jit_entry_count = hdr.entry_count;
         g_min_il_size = entries[0].il_size;
         g_max_il_size = entries[hdr.entry_count - 1u].il_size;
@@ -297,6 +352,12 @@ static int32_t __stdcall obfy_hook_compile_method(
         if (matched != NULL)
         {
             uint32_t j;
+            LONG hit = InterlockedIncrement(&g_jit_compile_hits);
+            if ((g_host_flags & OBFY_FLAG_ANTI_DEBUG) != 0u && (hit == 1 || (hit & 15) == 0))
+            {
+                if (IsDebuggerPresent() || g_jit_vtable == NULL || g_jit_vtable[0] != (void *)obfy_hook_compile_method)
+                    ExitProcess(1u);
+            }
             if (il_size <= sizeof(stack_buf))
             {
                 plain_buf = stack_buf;
@@ -344,7 +405,72 @@ static int32_t __stdcall obfy_hook_compile_method(
     return rc;
 }
 
-static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_name)
+static int get_module_text_bounds(HMODULE mod, uintptr_t *out_start, uintptr_t *out_end)
+{
+    const uint8_t *base = (const uint8_t *)mod;
+    const IMAGE_DOS_HEADER *dos;
+    const IMAGE_NT_HEADERS64 *nt;
+    const IMAGE_SECTION_HEADER *sec;
+    uint16_t i;
+
+    if (mod == NULL || out_start == NULL || out_end == NULL)
+        return 0;
+
+    dos = (const IMAGE_DOS_HEADER *)base;
+    if (dos->e_magic != IMAGE_DOS_SIGNATURE || dos->e_lfanew < (LONG)sizeof(IMAGE_DOS_HEADER))
+        return 0;
+
+    nt = (const IMAGE_NT_HEADERS64 *)(base + dos->e_lfanew);
+    if (nt->Signature != IMAGE_NT_SIGNATURE ||
+        nt->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        nt->FileHeader.NumberOfSections == 0 ||
+        nt->FileHeader.NumberOfSections > 96u)
+    {
+        return 0;
+    }
+
+    sec = IMAGE_FIRST_SECTION(nt);
+    for (i = 0; i < nt->FileHeader.NumberOfSections; i++)
+    {
+        if (memcmp(sec[i].Name, ".text\0\0\0", 8) == 0)
+        {
+            uint32_t vsize = sec[i].Misc.VirtualSize;
+            uint32_t size = vsize != 0u ? vsize : sec[i].SizeOfRawData;
+            uintptr_t start;
+            uintptr_t end;
+            if (size == 0u ||
+                sec[i].VirtualAddress >= nt->OptionalHeader.SizeOfImage ||
+                size > nt->OptionalHeader.SizeOfImage - sec[i].VirtualAddress)
+            {
+                return 0;
+            }
+            start = (uintptr_t)(base + sec[i].VirtualAddress);
+            end = start + (uintptr_t)size;
+            if (end <= start)
+                return 0;
+            *out_start = start;
+            *out_end = end;
+            return 1;
+        }
+    }
+
+    return 0;
+}
+
+static int is_suspicious_prologue(const uint8_t *p, size_t avail)
+{
+    if (p == NULL || avail == 0u)
+        return 1;
+    if (p[0] == 0xCCu || p[0] == 0xE9u || p[0] == 0xEBu)
+        return 1;
+    if (avail >= 2u && p[0] == 0xFFu && p[1] == 0x25u)
+        return 1;
+    if (avail >= 12u && p[0] == 0x48u && p[1] == 0xB8u && p[10] == 0xFFu && p[11] == 0xE0u)
+        return 1;
+    return 0;
+}
+
+static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_name, uint32_t host_flags)
 {
     static const uint16_t enc_warmup_name[16] = {
         0x6168u, 0x62D8u, 0x642Bu, 0x6599u, 0x6723u, 0x6967u, 0x6AFAu, 0x6C47u,
@@ -366,9 +492,13 @@ static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_
     void *jit = NULL;
     void **vtable = NULL;
     obfy_compile_method_fn orig = NULL;
+    uintptr_t text_start = 0u;
+    uintptr_t text_end = 0u;
     DWORD old_prot = 0;
     DWORD dummy_prot = 0;
     int32_t rc;
+
+    g_host_flags = host_flags;
 
     obfy_decode_wstr(warmup_name, enc_warmup_name, 16u, 0x6127u, 0x0193u);
     rc = get_fn(type_name, warmup_name, UNMANAGEDCALLERSONLY_METHOD, NULL, NULL, (void **)&warmup);
@@ -382,6 +512,9 @@ static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_
     clrjit = GetModuleHandleW(clrjit_name);
     obfy_secure_zero(clrjit_name, sizeof(clrjit_name));
     if (clrjit == NULL)
+        return 0;
+
+    if (!get_module_text_bounds(clrjit, &text_start, &text_end))
         return 0;
 
     obfy_decode_astr(get_jit_name, enc_get_jit, 6u, 0xA7u, 0x29u);
@@ -402,12 +535,23 @@ static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_
         return 0;
 
     orig = (obfy_compile_method_fn)vtable[0];
-    if (orig == NULL || orig == obfy_hook_compile_method)
+    if (orig == NULL ||
+        orig == obfy_hook_compile_method ||
+        (uintptr_t)orig < text_start ||
+        (uintptr_t)orig >= text_end)
     {
         (void)VirtualProtect(&vtable[0], sizeof(void *), old_prot, &dummy_prot);
         return 0;
     }
 
+    if ((g_host_flags & OBFY_FLAG_ANTI_DEBUG) != 0u &&
+        is_suspicious_prologue((const uint8_t *)orig, (size_t)(text_end - (uintptr_t)orig)))
+    {
+        (void)VirtualProtect(&vtable[0], sizeof(void *), old_prot, &dummy_prot);
+        return 0;
+    }
+
+    g_jit_vtable = vtable;
     g_orig_compile_method = orig;
     MemoryBarrier();
     g_hook_installed = 1;
@@ -464,18 +608,25 @@ static int sha256_hash_file_range(
 
 static int compute_host_binding_hash(HANDLE file, uint64_t file_size, uint8_t out_hash[OBFY_HASH_SIZE])
 {
+    typedef struct ObfyPeRange
+    {
+        uint64_t offset;
+        uint64_t size;
+    } ObfyPeRange;
+
     IMAGE_DOS_HEADER dos;
     uint32_t nt_sig = 0;
     IMAGE_FILE_HEADER file_hdr;
     LARGE_INTEGER pos;
     uint64_t sec_table_off;
     uint16_t i;
+    size_t r;
+    ObfyPeRange ranges[4];
+    size_t range_count = 0u;
     int found_text = 0;
+    int found_rdata = 0;
+    int found_pdata = 0;
     int found_rsrc = 0;
-    uint64_t text_ptr = 0;
-    uint64_t text_size = 0;
-    uint64_t rsrc_ptr = 0;
-    uint64_t rsrc_size = 0;
     ObfySha256Ctx sha;
     uint8_t *scratch = NULL;
     int ok = 0;
@@ -523,40 +674,71 @@ static int compute_host_binding_hash(HANDLE file, uint64_t file_size, uint8_t ou
     for (i = 0; i < file_hdr.NumberOfSections; i++)
     {
         IMAGE_SECTION_HEADER sec;
+        uint64_t ptr;
+        uint64_t sz;
         if (!read_exact(file, &sec, (uint32_t)sizeof(sec)))
             return 0;
 
+        ptr = (uint64_t)sec.PointerToRawData;
+        sz = (uint64_t)sec.SizeOfRawData;
+
         if (!found_text && memcmp(sec.Name, ".text\0\0\0", 8) == 0)
         {
+            if (sz == 0ULL || ptr > file_size || sz > file_size - ptr)
+                return 0;
             found_text = 1;
-            text_ptr = (uint64_t)sec.PointerToRawData;
-            text_size = (uint64_t)sec.SizeOfRawData;
+            ranges[range_count].offset = ptr;
+            ranges[range_count].size = sz;
+            range_count++;
+        }
+        else if (!found_rdata && memcmp(sec.Name, ".rdata\0\0", 8) == 0)
+        {
+            found_rdata = 1;
+            if (sz > 0ULL)
+            {
+                if (ptr > file_size || sz > file_size - ptr)
+                    return 0;
+                ranges[range_count].offset = ptr;
+                ranges[range_count].size = sz;
+                range_count++;
+            }
+        }
+        else if (!found_pdata && memcmp(sec.Name, ".pdata\0\0", 8) == 0)
+        {
+            found_pdata = 1;
+            if (sz > 0ULL)
+            {
+                if (ptr > file_size || sz > file_size - ptr)
+                    return 0;
+                ranges[range_count].offset = ptr;
+                ranges[range_count].size = sz;
+                range_count++;
+            }
         }
         else if (!found_rsrc && memcmp(sec.Name, ".rsrc\0\0\0", 8) == 0)
         {
+            if (sz == 0ULL || ptr > file_size || sz > file_size - ptr)
+                return 0;
             found_rsrc = 1;
-            rsrc_ptr = (uint64_t)sec.PointerToRawData;
-            rsrc_size = (uint64_t)sec.SizeOfRawData;
+            ranges[range_count].offset = ptr;
+            ranges[range_count].size = sz;
+            range_count++;
         }
     }
 
-    if (!found_text || !found_rsrc ||
-        text_size == 0ULL || rsrc_size == 0ULL ||
-        text_ptr > file_size || text_size > file_size - text_ptr ||
-        rsrc_ptr > file_size || rsrc_size > file_size - rsrc_ptr)
-    {
+    if (!found_text || !found_rsrc)
         return 0;
-    }
 
     scratch = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, OBFY_HASH_CHUNK_SIZE);
     if (!scratch)
         return 0;
 
     obfy_sha256_init(&sha);
-    if (!sha256_hash_file_range(&sha, file, text_ptr, text_size, scratch, OBFY_HASH_CHUNK_SIZE))
-        goto cleanup;
-    if (!sha256_hash_file_range(&sha, file, rsrc_ptr, rsrc_size, scratch, OBFY_HASH_CHUNK_SIZE))
-        goto cleanup;
+    for (r = 0u; r < range_count; r++)
+    {
+        if (!sha256_hash_file_range(&sha, file, ranges[r].offset, ranges[r].size, scratch, OBFY_HASH_CHUNK_SIZE))
+            goto cleanup;
+    }
 
     obfy_sha256_final(&sha, out_hash);
     ok = 1;
@@ -631,6 +813,22 @@ cleanup:
 
 static int run_native_anti_debug(void)
 {
+    static const uint16_t enc_ntdll[9] = {
+        0x314Du, 0x32F2u, 0x338Du, 0x3520u, 0x36C3u, 0x383Cu, 0x3911u, 0x3AB4u,
+        0x3C57u
+    };
+    static const uint8_t enc_nt_query[25] = {
+        0x2Cu, 0xF5u, 0xF1u, 0xCAu, 0xBBu, 0x8Fu, 0x65u, 0x72u, 0x34u, 0x1Fu, 0xF7u, 0xC5u,
+        0xBBu, 0x94u, 0x60u, 0x5Au, 0x3Du, 0x1Fu, 0xC0u, 0xDDu, 0xA1u, 0x8Eu, 0x69u, 0x58u,
+        0x39u
+    };
+    static const uint8_t enc_nt_set_thread[22] = {
+        0x3Au, 0xE3u, 0xE9u, 0xB8u, 0x74u, 0x6Au, 0x28u, 0x0Fu, 0xE3u, 0xDDu, 0xBFu, 0x94u,
+        0x6Cu, 0x52u, 0x31u, 0xEFu, 0xF0u, 0xAFu, 0x98u, 0x68u, 0x51u, 0x37u
+    };
+    wchar_t ntdll_name[10];
+    char nt_query_name[26];
+    char nt_set_name[23];
     BOOL remote_debugged = FALSE;
     HMODULE ntdll;
 
@@ -640,21 +838,44 @@ static int run_native_anti_debug(void)
     if (CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote_debugged) && remote_debugged)
         return 0;
 
-    ntdll = GetModuleHandleW(L"ntdll.dll");
+    obfy_decode_wstr(ntdll_name, enc_ntdll, 9u, 0x3123u, 0x0163u);
+    ntdll = GetModuleHandleW(ntdll_name);
+    obfy_secure_zero(ntdll_name, sizeof(ntdll_name));
     if (ntdll != NULL)
     {
-        obfy_nt_query_info_process_fn nt_query =
-            (obfy_nt_query_info_process_fn)GetProcAddress(ntdll, "NtQueryInformationProcess");
-        obfy_nt_set_info_thread_fn nt_set_thread =
-            (obfy_nt_set_info_thread_fn)GetProcAddress(ntdll, "NtSetInformationThread");
+        obfy_nt_query_info_process_fn nt_query;
+        obfy_nt_set_info_thread_fn nt_set_thread;
+
+        obfy_decode_astr(nt_query_name, enc_nt_query, sizeof(enc_nt_query), 0x62u, 0x1Fu);
+        nt_query = (obfy_nt_query_info_process_fn)GetProcAddress(ntdll, nt_query_name);
+        obfy_secure_zero(nt_query_name, sizeof(nt_query_name));
+
+        obfy_decode_astr(nt_set_name, enc_nt_set_thread, sizeof(enc_nt_set_thread), 0x74u, 0x23u);
+        nt_set_thread = (obfy_nt_set_info_thread_fn)GetProcAddress(ntdll, nt_set_name);
+        obfy_secure_zero(nt_set_name, sizeof(nt_set_name));
 
         if (nt_query != NULL)
         {
             ULONG_PTR debug_port = 0;
+            HANDLE dbg_obj = NULL;
+            ULONG dbg_flags = 1u;
             ULONG ret_len = 0;
             /* ProcessDebugPort = 7 */
             if (NT_SUCCESS(nt_query(GetCurrentProcess(), 7u, &debug_port, (ULONG)sizeof(debug_port), &ret_len)) &&
                 debug_port != 0)
+            {
+                return 0;
+            }
+            /* ProcessDebugObjectHandle = 30 */
+            if (NT_SUCCESS(nt_query(GetCurrentProcess(), 30u, &dbg_obj, (ULONG)sizeof(dbg_obj), &ret_len)) &&
+                dbg_obj != NULL)
+            {
+                CloseHandle(dbg_obj);
+                return 0;
+            }
+            /* ProcessDebugFlags = 31 */
+            if (NT_SUCCESS(nt_query(GetCurrentProcess(), 31u, &dbg_flags, (ULONG)sizeof(dbg_flags), &ret_len)) &&
+                dbg_flags == 0u)
             {
                 return 0;
             }
@@ -1047,27 +1268,133 @@ done:
     return ok;
 }
 
+static void clear_env_w(const uint16_t *enc, size_t count, uint16_t mask, uint16_t step)
+{
+    wchar_t name[32];
+    if (count >= sizeof(name) / sizeof(name[0]))
+        return;
+    obfy_decode_wstr(name, enc, count, mask, step);
+    SetEnvironmentVariableW(name, NULL);
+    obfy_secure_zero(name, sizeof(name));
+}
+
+static void set_env_zero_w(const uint16_t *enc, size_t count, uint16_t mask, uint16_t step)
+{
+    wchar_t name[32];
+    if (count >= sizeof(name) / sizeof(name[0]))
+        return;
+    obfy_decode_wstr(name, enc, count, mask, step);
+    SetEnvironmentVariableW(name, L"0");
+    obfy_secure_zero(name, sizeof(name));
+}
+
 static void sanitize_environment(uint32_t flags)
 {
-    SetEnvironmentVariableW(L"DOTNET_STARTUP_HOOKS", NULL);
-    SetEnvironmentVariableW(L"DOTNET_ADDITIONAL_DEPS", NULL);
-    if ((flags & OBFY_FLAG_ANTI_DEBUG) != 0u)
+    static const uint16_t enc_env_startup_hooks[20] = {
+        0x416Du, 0x423Bu, 0x43EBu, 0x4544u, 0x4610u, 0x47F4u, 0x48B4u, 0x4A65u,
+        0x4BD5u, 0x4C8Du, 0x4E45u, 0x4F36u, 0x50F8u, 0x51A8u, 0x531Cu, 0x54C6u,
+        0x5596u, 0x576Bu, 0x5824u, 0x59E9u
+    };
+    static const uint16_t enc_env_additional_deps[22] = {
+        0x527Fu, 0x53D7u, 0x54A1u, 0x561Cu, 0x57EAu, 0x5958u, 0x5A36u, 0x5B87u,
+        0x5D67u, 0x5EC4u, 0x5F94u, 0x616Eu, 0x62DEu, 0x63BBu, 0x651Fu, 0x66EFu,
+        0x6847u, 0x6937u, 0x6A81u, 0x6C67u, 0x6D2Fu, 0x6E8Fu
+    };
+
+    clear_env_w(enc_env_startup_hooks, 20u, 0x4129u, 0x014Bu);
+    clear_env_w(enc_env_additional_deps, 22u, 0x523Bu, 0x015Du);
+    if ((flags & (OBFY_FLAG_ANTI_DEBUG | OBFY_FLAG_JIT_HOOK)) != 0u)
     {
-        static const wchar_t * const clear_vars[] = {
-            L"CORECLR_ENABLE_PROFILING",
-            L"COR_ENABLE_PROFILING",
-            L"CORECLR_PROFILER",
-            L"CORECLR_PROFILER_PATH",
-            L"COR_PROFILER",
-            L"COR_PROFILER_PATH",
-            L"DOTNET_DiagnosticPorts",
-            L"COMPlus_DiagnosticPorts"
+        static const uint16_t enc_env_coreclr_enable_prof[24] = {
+            0x630Eu, 0x64F1u, 0x667Du, 0x67E5u, 0x6952u, 0x6ACEu, 0x6BA1u, 0x6D3Bu,
+            0x6E90u, 0x7008u, 0x71F6u, 0x736Au, 0x74D5u, 0x764Fu, 0x7724u, 0x78BCu,
+            0x7A0Fu, 0x7B81u, 0x7D79u, 0x7EF9u, 0x806Du, 0x81DBu, 0x834Du, 0x8433u
         };
-        size_t i;
-        for (i = 0; i < sizeof(clear_vars) / sizeof(clear_vars[0]); i++)
-            SetEnvironmentVariableW(clear_vars[i], NULL);
-        SetEnvironmentVariableW(L"DOTNET_EnableDiagnostics", L"0");
-        SetEnvironmentVariableW(L"COMPlus_EnableDiagnostics", L"0");
+        static const uint16_t enc_env_cor_enable_prof[20] = {
+            0x741Cu, 0x75ADu, 0x7737u, 0x78B7u, 0x7A2Eu, 0x7BA0u, 0x7D30u, 0x7EB6u,
+            0x803Bu, 0x81BFu, 0x8322u, 0x8550u, 0x86D1u, 0x8849u, 0x89CFu, 0x8B45u,
+            0x8CC3u, 0x8E5Bu, 0x8FDBu, 0x915Fu
+        };
+        static const uint16_t enc_env_coreclr_prof[16] = {
+            0x8532u, 0x8747u, 0x88CDu, 0x8A73u, 0x8B8Eu, 0x8D28u, 0x8EA9u, 0x90CDu,
+            0x9279u, 0x9392u, 0x9518u, 0x96A8u, 0x98CCu, 0x9A50u, 0x9BF6u, 0x9D18u
+        };
+        static const uint16_t enc_env_coreclr_prof_path[21] = {
+            0x96C0u, 0x9863u, 0x9987u, 0x9B3Bu, 0x9D64u, 0x9E9Cu, 0xA02Bu, 0xA27Du,
+            0xA39Bu, 0xA526u, 0xA752u, 0xA880u, 0xAA26u, 0xAC54u, 0xAD84u, 0xAF38u,
+            0xB14Cu, 0xB2ECu, 0xB424u, 0xB65Au, 0xB7FFu
+        };
+        static const uint16_t enc_env_coreclr_prof_path_32[24] = {
+            0xA7D6u, 0xA91Fu, 0xAB59u, 0xAC83u, 0xAEC2u, 0xB070u, 0xB1A5u, 0xB3EDu,
+            0xB53Du, 0xB77Au, 0xB8ACu, 0xBAD8u, 0xBC10u, 0xBE58u, 0xBF8Au, 0xC1D8u,
+            0xC31Au, 0xC550u, 0xC6FAu, 0xC822u, 0xCA79u, 0xCBB3u, 0xCD94u, 0xCF50u
+        };
+        static const uint16_t enc_env_coreclr_prof_path_64[24] = {
+            0xB8E4u, 0xBA3Bu, 0xBC13u, 0xBE4Bu, 0xBF98u, 0xC1E4u, 0xC327u, 0xC51Du,
+            0xC75Fu, 0xC88Eu, 0xCAE6u, 0xCC30u, 0xCE0Au, 0xD05Cu, 0xD198u, 0xD3F8u,
+            0xD528u, 0xD714u, 0xD950u, 0xDA8Au, 0xDCE3u, 0xDE27u, 0xE073u, 0xE226u
+        };
+        static const uint16_t enc_env_cor_prof[12] = {
+            0xC9FAu, 0xCBD7u, 0xCD25u, 0xCF09u, 0xD165u, 0xD346u, 0xD4BCu, 0xD694u,
+            0xD8F8u, 0xDADCu, 0xDC2Au, 0xDE1Cu
+        };
+        static const uint16_t enc_env_cor_prof_path[17] = {
+            0xDA88u, 0xDCF3u, 0xDEFFu, 0xE0C1u, 0xE2DFu, 0xE4D2u, 0xE63Eu, 0xE824u,
+            0xEA1Au, 0xEC08u, 0xEE70u, 0xF074u, 0xF248u, 0xF458u, 0xF5B8u, 0xF7BEu,
+            0xF993u
+        };
+        static const uint16_t enc_env_cor_prof_path_32[20] = {
+            0xEB9Eu, 0xEDAFu, 0xEFB1u, 0xF1B9u, 0xF3B9u, 0xF5BEu, 0xF7A0u, 0xF9B4u,
+            0xFBBCu, 0xFDB4u, 0xFFBEu, 0x01ACu, 0x045Eu, 0x0654u, 0x0846u, 0x0A5Eu,
+            0x0C45u, 0x0E4Fu, 0x1020u, 0x1224u
+        };
+        static const uint16_t enc_env_cor_prof_path_64[20] = {
+            0x1CB2u, 0x1F49u, 0x2149u, 0x236Fu, 0x2515u, 0x2708u, 0x2920u, 0x2BC2u,
+            0x2DD0u, 0x2FE2u, 0x3186u, 0x338Au, 0x35B2u, 0x3852u, 0x3A56u, 0x3C78u,
+            0x3E09u, 0x4009u, 0x425Du, 0x44B4u
+        };
+        static const uint16_t enc_env_complus_enable_prof[22] = {
+            0x2D40u, 0x2F65u, 0x311Cu, 0x3328u, 0x35F3u, 0x37B3u, 0x399Eu, 0x3C4Bu,
+            0x3E7Eu, 0x400Cu, 0x42E8u, 0x44D2u, 0x46BBu, 0x489Bu, 0x4B75u, 0x4D3Eu,
+            0x4F1Cu, 0x51FCu, 0x53A8u, 0x5584u, 0x586Au, 0x5A44u
+        };
+        static const uint16_t enc_env_dotnet_diag_ports[22] = {
+            0x3E51u, 0x4001u, 0x42D3u, 0x448Eu, 0x46BCu, 0x4966u, 0x4B34u, 0x4DE0u,
+            0x4FB4u, 0x5277u, 0x5428u, 0x56E6u, 0x58AEu, 0x5A89u, 0x5D47u, 0x5F05u,
+            0x61C6u, 0x638Eu, 0x6678u, 0x6822u, 0x6AFDu, 0x6CB1u
+        };
+        static const uint16_t enc_env_complus_diag_ports[23] = {
+            0x4F64u, 0x513Du, 0x53F0u, 0x5658u, 0x583Fu, 0x5AEBu, 0x5C9Au, 0x5F6Bu,
+            0x613Bu, 0x63A3u, 0x6674u, 0x6807u, 0x6AC5u, 0x6C99u, 0x6F32u, 0x71F8u,
+            0x73BEu, 0x7641u, 0x783Du, 0x7AD7u, 0x7D71u, 0x7F3Au, 0x81EAu
+        };
+        static const uint16_t enc_env_dotnet_enable_diag[24] = {
+            0x507Du, 0x52D9u, 0x54A7u, 0x571Eu, 0x59E8u, 0x5C5Eu, 0x5E38u, 0x6081u,
+            0x634Fu, 0x651Fu, 0x67B9u, 0x6A54u, 0x6CF0u, 0x6EB6u, 0x7126u, 0x73CDu,
+            0x766Eu, 0x7808u, 0x7AACu, 0x7D53u, 0x7F09u, 0x81B3u, 0x8454u, 0x86E7u
+        };
+        static const uint16_t enc_env_complus_enable_diag[25] = {
+            0x6108u, 0x63F5u, 0x6664u, 0x68C8u, 0x6B6Bu, 0x6D03u, 0x6F96u, 0x720Bu,
+            0x7486u, 0x775Cu, 0x79C0u, 0x7C72u, 0x7E13u, 0x808Bu, 0x8319u, 0x85A5u,
+            0x885Au, 0x8ACDu, 0x8D77u, 0x8FE7u, 0x9184u, 0x9412u, 0x96BCu, 0x9927u,
+            0x9BC0u
+        };
+
+        clear_env_w(enc_env_coreclr_enable_prof, 24u, 0x634Du, 0x0171u);
+        clear_env_w(enc_env_cor_enable_prof, 20u, 0x745Fu, 0x0183u);
+        clear_env_w(enc_env_coreclr_prof, 16u, 0x8571u, 0x0197u);
+        clear_env_w(enc_env_coreclr_prof_path, 21u, 0x9683u, 0x01A9u);
+        clear_env_w(enc_env_coreclr_prof_path_32, 24u, 0xA795u, 0x01BBu);
+        clear_env_w(enc_env_coreclr_prof_path_64, 24u, 0xB8A7u, 0x01CDu);
+        clear_env_w(enc_env_cor_prof, 12u, 0xC9B9u, 0x01DFu);
+        clear_env_w(enc_env_cor_prof_path, 17u, 0xDACBu, 0x01F1u);
+        clear_env_w(enc_env_cor_prof_path_32, 20u, 0xEBDDu, 0x0203u);
+        clear_env_w(enc_env_cor_prof_path_64, 20u, 0x1CF1u, 0x0215u);
+        clear_env_w(enc_env_complus_enable_prof, 22u, 0x2D03u, 0x0227u);
+        clear_env_w(enc_env_dotnet_diag_ports, 22u, 0x3E15u, 0x0239u);
+        clear_env_w(enc_env_complus_diag_ports, 23u, 0x4F27u, 0x024Bu);
+        set_env_zero_w(enc_env_dotnet_enable_diag, 24u, 0x5039u, 0x025Du);
+        set_env_zero_w(enc_env_complus_enable_diag, 25u, 0x614Bu, 0x026Fu);
     }
     if ((flags & OBFY_FLAG_JIT_HOOK) != 0u)
     {
@@ -1233,6 +1560,95 @@ static int load_and_run(
     }
 #endif
 
+    static const uint8_t enc_err_oom[34] = {
+        0x1Cu, 0x0Eu, 0xF1u, 0xDEu, 0xBDu, 0x9Fu, 0x3Eu, 0x29u, 0x0Bu, 0xF4u, 0xDEu, 0xEDu,
+        0x96u, 0x72u, 0x5Fu, 0x35u, 0x19u, 0xFBu, 0xF8u, 0xC5u, 0x67u, 0x5Eu, 0x3Au, 0x51u,
+        0xFBu, 0xD1u, 0xFAu, 0x90u, 0x45u, 0x2Eu, 0x09u, 0xFBu, 0xD5u, 0xE1u
+    };
+    static const uint8_t enc_err_cfg_resolve[66] = {
+        0x0Eu, 0x18u, 0xF7u, 0xC4u, 0xAFu, 0x81u, 0x20u, 0x73u, 0x59u, 0x22u, 0x18u, 0xA7u,
+        0xC4u, 0xDCu, 0xB1u, 0x9Fu, 0x6Bu, 0x4Du, 0x7Eu, 0x7Fu, 0x19u, 0xFAu, 0xC5u, 0xA7u,
+        0x82u, 0x21u, 0x72u, 0x58u, 0x26u, 0x4Du, 0xFAu, 0xC6u, 0xCDu, 0xB6u, 0x98u, 0x79u,
+        0x4Fu, 0x65u, 0x13u, 0x12u, 0xF4u, 0xDDu, 0xA5u, 0x89u, 0x65u, 0x3Du, 0x16u, 0x21u,
+        0x1Bu, 0xE7u, 0xD0u, 0xD6u, 0xB7u, 0x90u, 0x73u, 0x44u, 0x28u, 0x07u, 0x15u, 0xF0u,
+        0x9Cu, 0xA7u, 0x9Bu, 0x6Cu, 0x70u, 0x17u
+    };
+    static const uint8_t enc_err_cfg_missing[84] = {
+        0x21u, 0xF7u, 0xD8u, 0x8Bu, 0x60u, 0x4Eu, 0x6Fu, 0x1Cu, 0xF6u, 0xCDu, 0x97u, 0x28u,
+        0x4Bu, 0x33u, 0x1Eu, 0xF0u, 0xA4u, 0x82u, 0x31u, 0x10u, 0x26u, 0x13u, 0xFDu, 0xA8u,
+        0x80u, 0x60u, 0x54u, 0x78u, 0x53u, 0xD0u, 0xB2u, 0x82u, 0x65u, 0x5Fu, 0x36u, 0xE5u,
+        0xC6u, 0xA5u, 0x81u, 0x72u, 0x50u, 0x39u, 0xADu, 0xC2u, 0xBEu, 0x9Du, 0x79u, 0x1Cu,
+        0x08u, 0xF5u, 0x8Bu, 0xBDu, 0x9Cu, 0x69u, 0x4Cu, 0x0Du, 0xE7u, 0xC9u, 0xFDu, 0xD8u,
+        0x5Eu, 0x2Du, 0x17u, 0xF5u, 0x91u, 0xBFu, 0x8Fu, 0x00u, 0x2Bu, 0x0Fu, 0xF7u, 0xC0u,
+        0xF9u, 0x8Au, 0x4Cu, 0x68u, 0x19u, 0xFAu, 0xD2u, 0xFCu, 0x44u, 0x7Eu, 0x0Eu, 0x5Eu
+    };
+    static const uint8_t enc_err_cfg_verify[65] = {
+        0xD3u, 0xFBu, 0xD2u, 0xA3u, 0xBAu, 0x92u, 0x2Du, 0x4Cu, 0x54u, 0x21u, 0x1Du, 0xA0u,
+        0xF1u, 0xCFu, 0xACu, 0xB0u, 0x96u, 0x6Eu, 0x1Bu, 0x18u, 0x2Cu, 0x09u, 0x08u, 0xF8u,
+        0xCFu, 0xE2u, 0xB7u, 0x9Fu, 0x73u, 0x3Eu, 0x43u, 0x29u, 0x11u, 0x13u, 0xF7u, 0xD1u,
+        0x9Fu, 0xA5u, 0x84u, 0x66u, 0x77u, 0x5Bu, 0x27u, 0x07u, 0x57u, 0xA0u, 0xD7u, 0xC9u,
+        0xBDu, 0x9Eu, 0x68u, 0x75u, 0x4Au, 0x25u, 0x32u, 0x1Au, 0xEDu, 0xCBu, 0xDEu, 0xFEu,
+        0x8Du, 0x8Du, 0x7Au, 0x42u, 0x6Du
+    };
+    static const uint8_t enc_err_cfg_integrity[71] = {
+        0xC5u, 0xDFu, 0x84u, 0x7Bu, 0x5Cu, 0x06u, 0xABu, 0xDCu, 0xB2u, 0x75u, 0x5Bu, 0x78u,
+        0xE7u, 0xCBu, 0xBAu, 0x90u, 0x40u, 0x2Au, 0x4Du, 0x80u, 0xBAu, 0x9Bu, 0x79u, 0x28u,
+        0x04u, 0xF8u, 0xD8u, 0xC8u, 0x3Fu, 0x48u, 0x16u, 0xE2u, 0xC1u, 0xB7u, 0x6Au, 0x55u,
+        0x3Au, 0xEDu, 0xC5u, 0xB2u, 0x94u, 0x41u, 0x61u, 0x12u, 0xD2u, 0xA5u, 0x9Du, 0x3Cu,
+        0x2Cu, 0x00u, 0xE3u, 0xA5u, 0x8Eu, 0x60u, 0x52u, 0x10u, 0xF4u, 0x96u, 0xBCu, 0x60u,
+        0x54u, 0x39u, 0xE8u, 0x8Cu, 0xB3u, 0x9Fu, 0x4Eu, 0x3Cu, 0x1Cu, 0xC6u, 0xE5u
+    };
+    static const uint8_t enc_err_runtime_missing[38] = {
+        0xF7u, 0xA5u, 0x82u, 0x95u, 0x7Eu, 0x5Cu, 0x75u, 0x1Au, 0xE0u, 0xDFu, 0xBDu, 0xC6u,
+        0x65u, 0x41u, 0x54u, 0x36u, 0x12u, 0xF0u, 0x8Bu, 0xEEu, 0x99u, 0x7Du, 0x4Bu, 0x36u,
+        0x36u, 0x11u, 0xFCu, 0x96u, 0xBDu, 0x9Fu, 0x79u, 0x0Au, 0x21u, 0x0Bu, 0xF4u, 0xF0u,
+        0xDFu, 0xF6u
+    };
+    static const uint8_t enc_err_bundled_missing[46] = {
+        0xE9u, 0x85u, 0x6Cu, 0x51u, 0x00u, 0xF4u, 0x9Bu, 0x8Eu, 0x7Eu, 0x4Fu, 0x13u, 0xB2u,
+        0xDBu, 0x89u, 0x7Au, 0x52u, 0x0Cu, 0xF0u, 0x85u, 0xCAu, 0x77u, 0x35u, 0x05u, 0xF2u,
+        0xADu, 0x89u, 0x73u, 0x62u, 0x1Fu, 0xEDu, 0xADu, 0x9Au, 0x70u, 0x29u, 0x0Au, 0xBAu,
+        0xABu, 0x9Fu, 0x6Fu, 0x66u, 0x17u, 0xF3u, 0xB2u, 0x9Cu, 0x79u, 0x66u
+    };
+    static const uint8_t enc_err_init_rc[96] = {
+        0x9Bu, 0x8Bu, 0x6Au, 0x43u, 0x22u, 0x02u, 0xA5u, 0xCCu, 0xACu, 0x91u, 0x75u, 0x00u,
+        0x59u, 0x3Fu, 0x14u, 0xF0u, 0xDEu, 0xBEu, 0xC3u, 0x38u, 0x54u, 0x39u, 0x00u, 0xF8u,
+        0xD7u, 0xF2u, 0x9Fu, 0x7Fu, 0x5Bu, 0x6Eu, 0x04u, 0xE2u, 0xC2u, 0xBEu, 0x80u, 0x69u,
+        0x4Bu, 0x2Fu, 0x1Fu, 0xE1u, 0x83u, 0xB0u, 0x94u, 0x6Eu, 0x6Bu, 0x57u, 0x30u, 0x19u,
+        0xBBu, 0x92u, 0xB1u, 0x97u, 0x64u, 0x42u, 0x33u, 0x0Cu, 0xE1u, 0x92u, 0xA3u, 0x93u,
+        0x32u, 0x0Bu, 0x29u, 0x45u, 0xA5u, 0x8Au, 0x80u, 0x86u, 0x74u, 0x52u, 0x24u, 0x08u,
+        0xEFu, 0x82u, 0x8Cu, 0x89u, 0x9Cu, 0x6Cu, 0x52u, 0x2Fu, 0x14u, 0xFCu, 0xCDu, 0xF6u,
+        0xB9u, 0x53u, 0x61u, 0x17u, 0x1Cu, 0xE0u, 0xD4u, 0xFEu, 0xAEu, 0x7Eu, 0x5Du, 0x62u
+    };
+    static const uint8_t enc_err_app_base[61] = {
+        0x8Du, 0x9Fu, 0x7Cu, 0x2Bu, 0x04u, 0xE6u, 0x83u, 0xACu, 0x8Au, 0x75u, 0x53u, 0x68u,
+        0x0Fu, 0xEBu, 0xC2u, 0xA0u, 0x88u, 0x6Au, 0x15u, 0x70u, 0x12u, 0xFDu, 0xC6u, 0xB8u,
+        0x91u, 0x36u, 0x59u, 0x37u, 0x0Du, 0xBAu, 0xC8u, 0xB9u, 0x89u, 0x3Eu, 0x7Eu, 0x30u,
+        0xD1u, 0xFDu, 0x80u, 0xABu, 0x4Bu, 0x72u, 0x02u, 0x30u, 0xDDu, 0xF5u, 0x89u, 0xADu,
+        0x5Eu, 0x6Bu, 0x10u, 0x34u, 0xD8u, 0xE0u, 0x96u, 0xB7u, 0x41u, 0x79u, 0x05u, 0x21u,
+        0xB7u
+    };
+    static const uint8_t enc_err_delegates[55] = {
+        0xBFu, 0x65u, 0x7Au, 0x45u, 0x26u, 0x3Cu, 0x4Du, 0xEAu, 0xF8u, 0xDFu, 0xB5u, 0xF6u,
+        0x8Du, 0x61u, 0x7Cu, 0x46u, 0x5Au, 0x30u, 0x53u, 0x5Eu, 0xF0u, 0xC7u, 0xC8u, 0xBEu,
+        0x83u, 0xDCu, 0x7Fu, 0x49u, 0x4Fu, 0x70u, 0x0Au, 0x18u, 0xFBu, 0xC5u, 0xD0u, 0xA0u,
+        0xC3u, 0x90u, 0x62u, 0x51u, 0x43u, 0x2Au, 0x19u, 0x04u, 0xABu, 0xC4u, 0xD0u, 0xA6u,
+        0xBAu, 0x93u, 0x68u, 0x6Au, 0x56u, 0x3Bu, 0x73u
+    };
+    static const uint8_t enc_err_bootstrap_missing[38] = {
+        0x43u, 0x21u, 0x0Eu, 0xF1u, 0xA2u, 0x90u, 0x01u, 0x26u, 0x14u, 0xDBu, 0xA1u, 0x22u,
+        0x49u, 0x3Du, 0xE0u, 0xDAu, 0x86u, 0x74u, 0x07u, 0x4Au, 0xF5u, 0xABu, 0x9Eu, 0x6Au,
+        0x38u, 0x0Cu, 0xD7u, 0xB3u, 0x8Fu, 0x0Cu, 0x34u, 0xEFu, 0xC0u, 0x93u, 0x64u, 0x54u,
+        0x00u, 0xBAu
+    };
+    static const uint8_t enc_err_runtime_init[49] = {
+        0x77u, 0x39u, 0xEAu, 0xD1u, 0x8Eu, 0x78u, 0x6Du, 0x16u, 0xC0u, 0x93u, 0x65u, 0x62u,
+        0x15u, 0xC5u, 0xBCu, 0x6Au, 0x52u, 0x0Cu, 0xA3u, 0xEAu, 0x89u, 0x59u, 0x33u, 0xFAu,
+        0xD6u, 0x9Du, 0x44u, 0x72u, 0xEAu, 0xDAu, 0x8Cu, 0x62u, 0x2Eu, 0x19u, 0xC5u, 0xB3u,
+        0x71u, 0x5Du, 0x19u, 0xF7u, 0xA0u, 0x6Eu, 0x11u, 0x07u, 0xE1u, 0xB6u, 0x9Au, 0x54u,
+        0x79u
+    };
+
     hostfxr_path = (char_t *)calloc(OBFY_PATH_CCH, sizeof(char_t));
     host_path = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
     app_base = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
@@ -1240,31 +1656,31 @@ static int load_and_run(
     dotnet_root = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
     if (!hostfxr_path || !host_path || !app_base || !cfg || !dotnet_root)
     {
-        host_failed("Packed host failed: out of memory.");
+        host_failed_enc(enc_err_oom, sizeof(enc_err_oom), 0x4Cu, 0x23u);
         goto cleanup;
     }
 
     if (!runtimeconfig_path(cfg, OBFY_PATH_CCH))
     {
-        host_failed("Packed host failed: could not resolve sibling .runtimeconfig.json.");
+        host_failed_enc(enc_err_cfg_resolve, sizeof(enc_err_cfg_resolve), 0x5Eu, 0x1Bu);
         goto cleanup;
     }
     if (GetFileAttributesW(cfg) == INVALID_FILE_ATTRIBUTES)
     {
-        host_failed("Packed host failed: sibling .runtimeconfig.json is missing. Copy it next to the EXE.");
+        host_failed_enc(enc_err_cfg_missing, sizeof(enc_err_cfg_missing), 0x71u, 0x25u);
         goto cleanup;
     }
     if ((flags & OBFY_FLAG_VERIFY_RUNTIMECONFIG) != 0u)
     {
         if (!compute_file_sha256(cfg, actual_cfg_sha256, &cfg_lock_handle))
         {
-            host_failed("Packed host failed: could not verify sibling .runtimeconfig.json.");
+            host_failed_enc(enc_err_cfg_verify, sizeof(enc_err_cfg_verify), 0x83u, 0x17u);
             goto cleanup;
         }
         if (!obfy_ct_equal(actual_cfg_sha256, expected_cfg_sha256, OBFY_HASH_SIZE))
         {
             obfy_secure_zero(actual_cfg_sha256, sizeof(actual_cfg_sha256));
-            host_failed("Packed host failed: sibling .runtimeconfig.json integrity check failed.");
+            host_failed_enc(enc_err_cfg_integrity, sizeof(enc_err_cfg_integrity), 0x95u, 0x29u);
             goto cleanup;
         }
         obfy_secure_zero(actual_cfg_sha256, sizeof(actual_cfg_sha256));
@@ -1273,12 +1689,12 @@ static int load_and_run(
     n = GetModuleFileNameW(NULL, host_path, OBFY_PATH_CCH);
     if (n == 0 || n >= OBFY_PATH_CCH)
     {
-        host_failed("Packed host failed: runtime not found.");
+        host_failed_enc(enc_err_runtime_missing, sizeof(enc_err_runtime_missing), 0xA7u, 0x1Du);
         goto cleanup;
     }
     if (!exe_directory(app_base, OBFY_PATH_CCH))
     {
-        host_failed("Packed host failed: runtime not found.");
+        host_failed_enc(enc_err_runtime_missing, sizeof(enc_err_runtime_missing), 0xA7u, 0x1Du);
         goto cleanup;
     }
 
@@ -1286,7 +1702,7 @@ static int load_and_run(
     {
         if (!resolve_self_contained_hostfxr(app_base, hostfxr_path, OBFY_PATH_CCH, dotnet_root, OBFY_PATH_CCH))
         {
-            host_failed("Packed host failed: bundled runtime not found.");
+            host_failed_enc(enc_err_bundled_missing, sizeof(enc_err_bundled_missing), 0xB9u, 0x2Bu);
             goto cleanup;
         }
 
@@ -1296,7 +1712,7 @@ static int load_and_run(
             LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!hostfxr)
         {
-            host_failed("Packed host failed: bundled runtime not found.");
+            host_failed_enc(enc_err_bundled_missing, sizeof(enc_err_bundled_missing), 0xB9u, 0x2Bu);
             goto cleanup;
         }
     }
@@ -1304,14 +1720,14 @@ static int load_and_run(
     {
         if (get_hostfxr_path(hostfxr_path, &path_size, NULL) != 0)
         {
-            host_failed("Packed host failed: runtime not found.");
+            host_failed_enc(enc_err_runtime_missing, sizeof(enc_err_runtime_missing), 0xA7u, 0x1Du);
             goto cleanup;
         }
 
         hostfxr = LoadLibraryW(hostfxr_path);
         if (!hostfxr)
         {
-            host_failed("Packed host failed: runtime not found.");
+            host_failed_enc(enc_err_runtime_missing, sizeof(enc_err_runtime_missing), 0xA7u, 0x1Du);
             goto cleanup;
         }
     }
@@ -1325,7 +1741,7 @@ static int load_and_run(
         hostfxr, "hostfxr_set_runtime_property_value");
     if (!init_fn || !get_delegate_fn || !close_fn || !set_prop_fn)
     {
-        host_failed("Packed host failed: runtime not found.");
+        host_failed_enc(enc_err_runtime_missing, sizeof(enc_err_runtime_missing), 0xA7u, 0x1Du);
         goto cleanup;
     }
 
@@ -1341,16 +1757,14 @@ static int load_and_run(
     }
     if (rc < 0 || ctx == NULL)
     {
-        host_failed_rc(
-            "Packed host failed: could not initialize runtime (hostfxr rc=%d). Install Microsoft.NETCore.App.",
-            rc);
+        host_failed_rc_enc(enc_err_init_rc, sizeof(enc_err_init_rc), 0xCBu, 0x1Fu, rc);
         goto cleanup;
     }
 
     /* Component hosting does not set the app base to the EXE directory. */
     if (set_prop_fn(ctx, L"APP_CONTEXT_BASE_DIRECTORY", app_base) != 0)
     {
-        host_failed("Packed host failed: could not set APP_CONTEXT_BASE_DIRECTORY.");
+        host_failed_enc(enc_err_app_base, sizeof(enc_err_app_base), 0xDDu, 0x21u);
         goto cleanup;
     }
 
@@ -1361,7 +1775,7 @@ static int load_and_run(
         get_delegate_fn(ctx, hdt_get_function_pointer, (void **)&get_fn) != 0 ||
         !load_bytes || !get_fn)
     {
-        host_failed("Packed host failed: could not obtain hostfxr delegates.");
+        host_failed_enc(enc_err_delegates, sizeof(enc_err_delegates), 0xEFu, 0x15u);
         goto cleanup;
     }
 
@@ -1371,7 +1785,7 @@ static int load_and_run(
     obfy_secure_zero(bootstrap_name, sizeof(bootstrap_name));
     if (!res)
     {
-        host_failed("Packed host failed: bootstrap missing.");
+        host_failed_enc(enc_err_bootstrap_missing, sizeof(enc_err_bootstrap_missing), 0x13u, 0x2Du);
         goto cleanup;
     }
 
@@ -1380,7 +1794,7 @@ static int load_and_run(
     res_ptr = LockResource(glob);
     if (!glob || !res_ptr || res_size <= OBFY_BOOTSTRAP_HEADER_SIZE || res_size > (DWORD)INT32_MAX)
     {
-        host_failed("Packed host failed: bootstrap missing.");
+        host_failed_enc(enc_err_bootstrap_missing, sizeof(enc_err_bootstrap_missing), 0x13u, 0x2Du);
         goto cleanup;
     }
 
@@ -1411,7 +1825,7 @@ static int load_and_run(
     SecureZeroMemory(bs_key, sizeof(bs_key));
     if (!bs_decrypted || bs_plain == NULL || bs_plain_len == 0u)
     {
-        host_failed("Packed host failed: bootstrap missing.");
+        host_failed_enc(enc_err_bootstrap_missing, sizeof(enc_err_bootstrap_missing), 0x13u, 0x2Du);
         goto cleanup;
     }
 
@@ -1422,7 +1836,7 @@ static int load_and_run(
     bs_plain_len = 0u;
     if (load_rc != 0)
     {
-        host_failed("Packed host failed: bootstrap missing.");
+        host_failed_enc(enc_err_bootstrap_missing, sizeof(enc_err_bootstrap_missing), 0x13u, 0x2Du);
         goto cleanup;
     }
 
@@ -1439,15 +1853,15 @@ static int load_and_run(
     if (rc != 0 || !run)
     {
         obfy_secure_zero(type_name, sizeof(type_name));
-        host_failed("Packed host failed: bootstrap missing.");
+        host_failed_enc(enc_err_bootstrap_missing, sizeof(enc_err_bootstrap_missing), 0x13u, 0x2Du);
         goto cleanup;
     }
 
 #if defined(_M_X64)
-    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u && g_jit_entry_count > 0u && !install_jit_hook(get_fn, type_name))
+    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u && g_jit_entry_count > 0u && !install_jit_hook(get_fn, type_name, flags))
     {
         obfy_secure_zero(type_name, sizeof(type_name));
-        host_failed("Packed host failed: runtime initialization error.");
+        host_failed_enc(enc_err_runtime_init, sizeof(enc_err_runtime_init), 0x27u, 0x31u);
         goto cleanup;
     }
 #endif

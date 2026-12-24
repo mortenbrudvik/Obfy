@@ -46,14 +46,17 @@ public static class PackingApplicator
         string? reportedAssemblyPath,
         MethodEncryptionMetadata? methodEncryption,
         bool deferRuntimeStaging,
-        out NativePacker.SelfContainedRuntimeInfo? deferredRuntime)
+        out NativePacker.SelfContainedRuntimeInfo? deferredRuntime,
+        MethodEncryptionBuildParams? methodEncryptionParams = null,
+        byte[]? hostDigestMarker = null)
     {
         deferredRuntime = null;
+        var effectiveMethodCryptParams = methodEncryptionParams ?? methodEncryption?.BuildParams;
         string packed;
         if (settings.Packing.IsPortable)
         {
             var signingKey = AssemblySigner.TryLoadKey(settings.Signing);
-            packed = ManagedLauncherPacker.Pack(assemblyPath, runtimeConfigSourcePath, signingKey);
+            packed = ManagedLauncherPacker.Pack(assemblyPath, runtimeConfigSourcePath, signingKey, effectiveMethodCryptParams);
         }
         else
         {
@@ -67,7 +70,9 @@ public static class PackingApplicator
                 methodEncryption,
                 outputDir,
                 deferRuntimeStaging,
-                out deferredRuntime);
+                out deferredRuntime,
+                effectiveMethodCryptParams,
+                hostDigestMarker);
         }
 
         var reportAssembly = reportedAssemblyPath ?? assemblyPath;

@@ -355,6 +355,9 @@ public static class NativePacker
         var other => throw new InvalidOperationException($"Unsupported native packing RID '{other}'.")
     };
 
+    private const int MethodCryptEnvelopeSize = 60;
+    private static ReadOnlySpan<byte> MethodCryptEnvelopeTag => [0x4F, 0x4D, 0x33, 0x01]; // "OM3\x01"
+
     public static string Pack(string assemblyPath, ObfySettings settings, string runtimeConfigSourcePath) =>
         Pack(assemblyPath, settings, runtimeConfigSourcePath, methodEncryption: null);
 
@@ -370,7 +373,9 @@ public static class NativePacker
             methodEncryption,
             selfContainedOutputDirectory: null,
             deferRuntimeStaging: false,
-            out _);
+            out _,
+            methodEncryptionParams: methodEncryption?.BuildParams,
+            hostDigestMarker: null);
 
     internal static string Pack(
         string assemblyPath,
@@ -379,7 +384,9 @@ public static class NativePacker
         MethodEncryptionMetadata? methodEncryption,
         string? selfContainedOutputDirectory,
         bool deferRuntimeStaging,
-        out SelfContainedRuntimeInfo? deferredRuntime)
+        out SelfContainedRuntimeInfo? deferredRuntime,
+        MethodEncryptionBuildParams? methodEncryptionParams = null,
+        byte[]? hostDigestMarker = null)
     {
         deferredRuntime = null;
         var rid = NormalizeRid(settings?.Packing?.Rid);
@@ -387,6 +394,7 @@ public static class NativePacker
         var selfContained = settings?.Packing?.SelfContained == true;
         var runtimeRoot = settings?.Packing?.RuntimeRoot;
         var isJitHook = methodEncryption is { IsJitHook: true };
+        var effectiveMethodCryptParams = methodEncryptionParams ?? methodEncryption?.BuildParams;
         try
         {
             if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
@@ -449,18 +457,27 @@ public static class NativePacker
                             (isJitHook ? OverlayHeader.FlagJitHook : 0u) |
                             (selfContained ? OverlayHeader.FlagSelfContained : 0u);
 
-                var overlayPlaintext = managed;
-                if (isJitHook)
-                {
-                    combinedPlaintext = BuildJitTablePayload(managed, methodEncryption!);
-                    overlayPlaintext = combinedPlaintext;
-                }
-
                 byte[] header;
                 byte[] ciphertext;
+                byte[] overlayPlaintext;
                 var bindingHash = ComputeHostBindingHash(stub);
                 try
                 {
+                    if (hostDigestMarker is not null)
+                        StampHostDigest(managed, hostDigestMarker, bindingHash);
+
+                    overlayPlaintext = managed;
+                    if (isJitHook)
+                    {
+                        combinedPlaintext = BuildJitTablePayload(managed, methodEncryption!);
+                        overlayPlaintext = combinedPlaintext;
+                    }
+                    else if (effectiveMethodCryptParams is not null)
+                    {
+                        combinedPlaintext = BuildMethodCryptEnvelopePayload(managed, effectiveMethodCryptParams);
+                        overlayPlaintext = combinedPlaintext;
+                    }
+
                     EncryptOverlay(overlayPlaintext, tfmMajor, bindingHash, runtimeConfigSha256, flags, out header, out ciphertext);
                 }
                 finally
@@ -527,6 +544,7 @@ public static class NativePacker
             {
                 if (combinedPlaintext is not null)
                     CryptographicOperations.ZeroMemory(combinedPlaintext);
+                CryptographicOperations.ZeroMemory(managed);
             }
         }
         finally
@@ -534,6 +552,58 @@ public static class NativePacker
             if (isJitHook)
                 methodEncryption!.ClearMasterKey();
         }
+    }
+
+    internal static byte[] BuildMethodCryptEnvelopePayload(
+        ReadOnlySpan<byte> managed,
+        MethodEncryptionBuildParams buildParams)
+    {
+        var totalSize = (long)MethodCryptEnvelopeSize + managed.Length;
+        if (totalSize > int.MaxValue)
+            throw new InvalidOperationException("Method-encryption envelope payload exceeds supported size.");
+
+        var payload = new byte[(int)totalSize];
+        try
+        {
+            MethodCryptEnvelopeTag.CopyTo(payload.AsSpan(0, 4));
+            buildParams.Magic.CopyTo(payload.AsSpan(4, MethodEncryptionMetadata.MagicLength));
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(20, 4), buildParams.TableNonceLo);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(24, 4), buildParams.TableNonceHi);
+            buildParams.KeyMask.CopyTo(payload.AsSpan(28, MethodEncryptionMetadata.MasterKeySize));
+            managed.CopyTo(payload.AsSpan(MethodCryptEnvelopeSize));
+            return payload;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(payload);
+            throw;
+        }
+    }
+
+    private static void StampHostDigest(byte[] managed, byte[] marker, byte[] bindingHash)
+    {
+        if (marker.Length != AntiTamperMetadata.MagicSize)
+            throw new ArgumentException($"Host digest marker must be {AntiTamperMetadata.MagicSize} bytes.", nameof(marker));
+        if (bindingHash.Length != OverlayHeader.HashSize)
+            throw new ArgumentException($"Host binding hash must be {OverlayHeader.HashSize} bytes.", nameof(bindingHash));
+
+        var foundAt = -1;
+        var maxStart = managed.Length - AntiTamperMetadata.HostBlobSize;
+        for (var i = 0; i <= maxStart; i++)
+        {
+            if (!managed.AsSpan(i, marker.Length).SequenceEqual(marker))
+                continue;
+
+            if (foundAt >= 0)
+                throw new InvalidOperationException("Anti-tamper host digest marker appeared more than once; cannot pin host digest.");
+
+            foundAt = i;
+        }
+
+        if (foundAt < 0)
+            throw new InvalidOperationException("Anti-tamper host digest blob was not found; cannot pin host digest.");
+
+        bindingHash.AsSpan().CopyTo(managed.AsSpan(foundAt + AntiTamperMetadata.MagicSize, OverlayHeader.HashSize));
     }
 
     internal static byte[] BuildJitTablePayload(ReadOnlySpan<byte> managed, MethodEncryptionMetadata metadata)
@@ -997,10 +1067,12 @@ public static class NativePacker
             throw new InvalidOperationException("The native host section table is out of bounds.");
         }
 
-        var textOffset = -1;
-        var textSize = 0;
-        var rsrcOffset = -1;
-        var rsrcSize = 0;
+        var foundText = false;
+        var foundRdata = false;
+        var foundPdata = false;
+        var foundRsrc = false;
+        Span<(int Offset, int Size)> ranges = stackalloc (int, int)[4];
+        var rangeCount = 0;
 
         for (var i = 0; i < numberOfSections; i++)
         {
@@ -1009,28 +1081,48 @@ public static class NativePacker
             var rawSize = BinaryPrimitives.ReadUInt32LittleEndian(pe[(s + 16)..]);
             var rawPtr = BinaryPrimitives.ReadUInt32LittleEndian(pe[(s + 20)..]);
 
-            if (name.SequenceEqual(".text\0\0\0"u8) && textOffset < 0)
+            if (name.SequenceEqual(".text\0\0\0"u8) && !foundText)
             {
                 if (rawSize == 0 || (ulong)rawPtr + rawSize > (ulong)pe.Length || rawPtr > int.MaxValue || rawSize > int.MaxValue)
                     throw new InvalidOperationException("The native host .text section is invalid.");
-                textOffset = (int)rawPtr;
-                textSize = (int)rawSize;
+                foundText = true;
+                ranges[rangeCount++] = ((int)rawPtr, (int)rawSize);
             }
-            else if (name.SequenceEqual(".rsrc\0\0\0"u8) && rsrcOffset < 0)
+            else if (name.SequenceEqual(".rdata\0\0"u8) && !foundRdata)
+            {
+                foundRdata = true;
+                if (rawSize > 0)
+                {
+                    if ((ulong)rawPtr + rawSize > (ulong)pe.Length || rawPtr > int.MaxValue || rawSize > int.MaxValue)
+                        throw new InvalidOperationException("The native host .rdata section is invalid.");
+                    ranges[rangeCount++] = ((int)rawPtr, (int)rawSize);
+                }
+            }
+            else if (name.SequenceEqual(".pdata\0\0"u8) && !foundPdata)
+            {
+                foundPdata = true;
+                if (rawSize > 0)
+                {
+                    if ((ulong)rawPtr + rawSize > (ulong)pe.Length || rawPtr > int.MaxValue || rawSize > int.MaxValue)
+                        throw new InvalidOperationException("The native host .pdata section is invalid.");
+                    ranges[rangeCount++] = ((int)rawPtr, (int)rawSize);
+                }
+            }
+            else if (name.SequenceEqual(".rsrc\0\0\0"u8) && !foundRsrc)
             {
                 if (rawSize == 0 || (ulong)rawPtr + rawSize > (ulong)pe.Length || rawPtr > int.MaxValue || rawSize > int.MaxValue)
                     throw new InvalidOperationException("The native host .rsrc section is invalid.");
-                rsrcOffset = (int)rawPtr;
-                rsrcSize = (int)rawSize;
+                foundRsrc = true;
+                ranges[rangeCount++] = ((int)rawPtr, (int)rawSize);
             }
         }
 
-        if (textOffset < 0 || rsrcOffset < 0)
+        if (!foundText || !foundRsrc)
             throw new InvalidOperationException("The native host is missing required .text or .rsrc sections.");
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        sha.AppendData(pe.Slice(textOffset, textSize));
-        sha.AppendData(pe.Slice(rsrcOffset, rsrcSize));
+        for (var r = 0; r < rangeCount; r++)
+            sha.AppendData(pe.Slice(ranges[r].Offset, ranges[r].Size));
         return sha.GetHashAndReset();
     }
 
@@ -1064,8 +1156,12 @@ public static class NativePacker
         }
 
         var strTab = elf.Slice((int)strTabOff, (int)strTabSize);
-        int textOffset = -1, textSize = 0;
-        int rodataOffset = -1, rodataSize = 0;
+        var foundText = false;
+        var foundRodata = false;
+        var foundDataRelRo = false;
+        var foundInitArray = false;
+        Span<(int Offset, int Size)> ranges = stackalloc (int, int)[4];
+        var rangeCount = 0;
 
         for (var i = 0; i < shNum; i++)
         {
@@ -1084,34 +1180,60 @@ public static class NativePacker
                 continue;
 
             var name = tail[..nul];
-            if (textOffset < 0 && name.SequenceEqual(".text"u8))
+            if (!foundText && name.SequenceEqual(".text"u8))
             {
                 if (secSize == 0 || secOff > (ulong)elf.Length || secSize > (ulong)elf.Length - secOff ||
                     secOff > int.MaxValue || secSize > int.MaxValue)
                 {
                     throw new InvalidOperationException("The native host ELF64 .text section is invalid.");
                 }
-                textOffset = (int)secOff;
-                textSize = (int)secSize;
+                foundText = true;
+                ranges[rangeCount++] = ((int)secOff, (int)secSize);
             }
-            else if (rodataOffset < 0 && name.SequenceEqual(".rodata"u8))
+            else if (!foundRodata && name.SequenceEqual(".rodata"u8))
             {
                 if (secSize == 0 || secOff > (ulong)elf.Length || secSize > (ulong)elf.Length - secOff ||
                     secOff > int.MaxValue || secSize > int.MaxValue)
                 {
                     throw new InvalidOperationException("The native host ELF64 .rodata section is invalid.");
                 }
-                rodataOffset = (int)secOff;
-                rodataSize = (int)secSize;
+                foundRodata = true;
+                ranges[rangeCount++] = ((int)secOff, (int)secSize);
+            }
+            else if (!foundDataRelRo && name.SequenceEqual(".data.rel.ro"u8))
+            {
+                foundDataRelRo = true;
+                if (secSize > 0)
+                {
+                    if (secOff > (ulong)elf.Length || secSize > (ulong)elf.Length - secOff ||
+                        secOff > int.MaxValue || secSize > int.MaxValue)
+                    {
+                        throw new InvalidOperationException("The native host ELF64 .data.rel.ro section is invalid.");
+                    }
+                    ranges[rangeCount++] = ((int)secOff, (int)secSize);
+                }
+            }
+            else if (!foundInitArray && name.SequenceEqual(".init_array"u8))
+            {
+                foundInitArray = true;
+                if (secSize > 0)
+                {
+                    if (secOff > (ulong)elf.Length || secSize > (ulong)elf.Length - secOff ||
+                        secOff > int.MaxValue || secSize > int.MaxValue)
+                    {
+                        throw new InvalidOperationException("The native host ELF64 .init_array section is invalid.");
+                    }
+                    ranges[rangeCount++] = ((int)secOff, (int)secSize);
+                }
             }
         }
 
-        if (textOffset < 0 || rodataOffset < 0)
+        if (!foundText || !foundRodata)
             throw new InvalidOperationException("The native host ELF64 binary is missing required .text or .rodata sections.");
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        sha.AppendData(elf.Slice(textOffset, textSize));
-        sha.AppendData(elf.Slice(rodataOffset, rodataSize));
+        for (var r = 0; r < rangeCount; r++)
+            sha.AppendData(elf.Slice(ranges[r].Offset, ranges[r].Size));
         return sha.GetHashAndReset();
     }
 
@@ -1126,8 +1248,12 @@ public static class NativePacker
             throw new InvalidOperationException("The native host Mach-O load commands are out of bounds.");
 
         var consumed = 0u;
-        int textOffset = -1, textSize = 0;
-        int constOffset = -1, constSize = 0;
+        var foundText = false;
+        var foundTextConst = false;
+        var foundDataConst = false;
+        var foundModInitFunc = false;
+        Span<(int Offset, int Size)> ranges = stackalloc (int, int)[4];
+        var rangeCount = 0;
 
         for (uint i = 0; i < ncmds; i++)
         {
@@ -1157,25 +1283,64 @@ public static class NativePacker
                         var secSize = BinaryPrimitives.ReadUInt64LittleEndian(macho[(secOff + 40)..]);
                         var secFileOff = BinaryPrimitives.ReadUInt32LittleEndian(macho[(secOff + 48)..]);
 
-                        if (textOffset < 0 && MachONameEquals(macho.Slice(secOff, 16), "__text"u8))
+                        if (!foundText && MachONameEquals(macho.Slice(secOff, 16), "__text"u8))
                         {
                             if (secSize == 0 || secFileOff > (ulong)macho.Length || secSize > (ulong)macho.Length - secFileOff ||
                                 secFileOff > int.MaxValue || secSize > int.MaxValue)
                             {
                                 throw new InvalidOperationException("The native host Mach-O __TEXT,__text section is invalid.");
                             }
-                            textOffset = (int)secFileOff;
-                            textSize = (int)secSize;
+                            foundText = true;
+                            ranges[rangeCount++] = ((int)secFileOff, (int)secSize);
                         }
-                        else if (constOffset < 0 && MachONameEquals(macho.Slice(secOff, 16), "__const"u8))
+                        else if (!foundTextConst && MachONameEquals(macho.Slice(secOff, 16), "__const"u8))
                         {
-                            if (secSize == 0 || secFileOff > (ulong)macho.Length || secSize > (ulong)macho.Length - secFileOff ||
-                                secFileOff > int.MaxValue || secSize > int.MaxValue)
+                            foundTextConst = true;
+                            if (secSize > 0)
                             {
-                                throw new InvalidOperationException("The native host Mach-O __TEXT,__const section is invalid.");
+                                if (secFileOff > (ulong)macho.Length || secSize > (ulong)macho.Length - secFileOff ||
+                                    secFileOff > int.MaxValue || secSize > int.MaxValue)
+                                {
+                                    throw new InvalidOperationException("The native host Mach-O __TEXT,__const section is invalid.");
+                                }
+                                ranges[rangeCount++] = ((int)secFileOff, (int)secSize);
                             }
-                            constOffset = (int)secFileOff;
-                            constSize = (int)secSize;
+                        }
+                    }
+                }
+                else if (MachONameEquals(macho.Slice(cmdOff + 8, 16), "__DATA_CONST"u8))
+                {
+                    for (uint s = 0; s < nsects; s++)
+                    {
+                        var secOff = cmdOff + 72 + (int)(s * 80u);
+                        var secSize = BinaryPrimitives.ReadUInt64LittleEndian(macho[(secOff + 40)..]);
+                        var secFileOff = BinaryPrimitives.ReadUInt32LittleEndian(macho[(secOff + 48)..]);
+
+                        if (!foundDataConst && MachONameEquals(macho.Slice(secOff, 16), "__const"u8))
+                        {
+                            foundDataConst = true;
+                            if (secSize > 0)
+                            {
+                                if (secFileOff > (ulong)macho.Length || secSize > (ulong)macho.Length - secFileOff ||
+                                    secFileOff > int.MaxValue || secSize > int.MaxValue)
+                                {
+                                    throw new InvalidOperationException("The native host Mach-O __DATA_CONST,__const section is invalid.");
+                                }
+                                ranges[rangeCount++] = ((int)secFileOff, (int)secSize);
+                            }
+                        }
+                        else if (!foundModInitFunc && MachONameEquals(macho.Slice(secOff, 16), "__mod_init_func"u8))
+                        {
+                            foundModInitFunc = true;
+                            if (secSize > 0)
+                            {
+                                if (secFileOff > (ulong)macho.Length || secSize > (ulong)macho.Length - secFileOff ||
+                                    secFileOff > int.MaxValue || secSize > int.MaxValue)
+                                {
+                                    throw new InvalidOperationException("The native host Mach-O __DATA_CONST,__mod_init_func section is invalid.");
+                                }
+                                ranges[rangeCount++] = ((int)secFileOff, (int)secSize);
+                            }
                         }
                     }
                 }
@@ -1184,13 +1349,12 @@ public static class NativePacker
             consumed += cmdSize;
         }
 
-        if (textOffset < 0)
+        if (!foundText)
             throw new InvalidOperationException("The native host Mach-O binary is missing the required __TEXT,__text section.");
 
         using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        sha.AppendData(macho.Slice(textOffset, textSize));
-        if (constOffset >= 0)
-            sha.AppendData(macho.Slice(constOffset, constSize));
+        for (var r = 0; r < rangeCount; r++)
+            sha.AppendData(macho.Slice(ranges[r].Offset, ranges[r].Size));
         return sha.GetHashAndReset();
     }
 

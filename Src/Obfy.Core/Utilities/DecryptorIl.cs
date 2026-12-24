@@ -716,7 +716,18 @@ internal static class DecryptorIl
     public static void EmitEncodedKey(CilBody body, ModuleDef module, FieldDef keyField, byte[] key)
     {
         ArgumentNullException.ThrowIfNull(key);
+        EmitEncodedKeyCore(body, module, key);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, keyField));
+    }
 
+    public static void EmitEncodedKeyToLocal(CilBody body, ModuleDef module, Local destination, ReadOnlySpan<byte> key)
+    {
+        EmitEncodedKeyCore(body, module, key);
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, destination));
+    }
+
+    private static void EmitEncodedKeyCore(CilBody body, ModuleDef module, ReadOnlySpan<byte> key)
+    {
         var paramsBytes = RandomNumberGenerator.GetBytes(3);
         var mask = paramsBytes[0];
         var addend = paramsBytes[1];
@@ -748,8 +759,6 @@ internal static class DecryptorIl
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
             body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
         }
-
-        body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, keyField));
     }
 
     internal static byte[] MaskKey(byte[] key, byte[]? bridgeSecret)

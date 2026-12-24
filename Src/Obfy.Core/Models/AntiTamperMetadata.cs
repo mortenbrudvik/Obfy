@@ -14,6 +14,10 @@ public sealed class AntiTamperMetadata
     public const int IlMagicSize = 16;
     public const int IlHashSize = 32;
     public const int IlBlobSize = IlMagicSize + IlHashSize;
+    public const int IlBridgeOffset = IlMagicSize + IlHashSize;
+    public const int IlBridgeBlobSize = IlBridgeOffset + 32;
+    public const int HostDigestSize = 32;
+    public const int HostBlobSize = MagicSize + HostDigestSize;
 
     internal AntiTamperMetadata(
         FieldDef? blobField,

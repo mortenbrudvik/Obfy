@@ -190,10 +190,11 @@ public class EndToEndObfuscationTests
         try { Directory.Delete(dir, true); } catch { /* ignore */ }
     }
 
-    private static List<ulong> ReadMethodEncryptionBlobKeys(string pePath)
+    private static List<ulong> ReadMethodEncryptionBlobKeys(string pePath, MethodEncryptionBuildParams buildParams)
     {
         var pe = File.ReadAllBytes(pePath);
-        var magic = MethodEncryptionMetadata.Magic;
+        var magic = buildParams.Magic;
+        var keyMask = buildParams.KeyMask;
         var max = pe.Length - (magic.Length + MethodEncryptionMetadata.HeaderBytes);
         for (var i = 0; i <= max; i++)
         {
@@ -208,14 +209,14 @@ public class EndToEndObfuscationTests
             {
                 var masterKey = new byte[MethodEncryptionMetadata.MasterKeySize];
                 for (var k = 0; k < masterKey.Length; k++)
-                    masterKey[k] = (byte)(pe[i + MethodEncryptionMetadata.MasterKeyOffset + k] ^ MethodEncryptionMetadata.ComputeKeyMaskByte(k));
+                    masterKey[k] = (byte)(pe[i + MethodEncryptionMetadata.MasterKeyOffset + k] ^ keyMask[k]);
 
                 var tableStart = i + MethodEncryptionMetadata.V2HeaderSize;
                 var table = new byte[count * MethodEncryptionMetadata.V2EntrySize];
                 for (var k = 0; k < table.Length; k++)
                 {
                     table[k] = (byte)(pe[tableStart + k] ^ Obfy.Core.Utilities.MethodBodyPeEncryptor.KeyStreamByte(
-                        masterKey, k, MethodEncryptionMetadata.TableNonceLo, MethodEncryptionMetadata.TableNonceHi));
+                        masterKey, k, buildParams.TableNonceLo, buildParams.TableNonceHi));
                 }
 
                 for (var n = 0; n < count; n++)
@@ -2176,7 +2177,8 @@ public class EndToEndObfuscationTests
             builder.RegisterModule<ObfuscationModule>();
             await using var container = builder.Build();
 
-            var service = container.Resolve<IObfuscationService>();
+            var processor = container.Resolve<IAssemblyProcessor>();
+            var pipeline = container.Resolve<IObfuscationPipeline>();
             var settings = new ObfySettings
             {
                 Level = ObfuscationLevel.Custom,
@@ -2185,12 +2187,15 @@ public class EndToEndObfuscationTests
                 Protection = { MethodEncryption = true }
             };
 
-            var result = await service.ObfuscateAsync(input, output, settings);
+            var context = await processor.LoadAsync(input, settings);
+            var result = await pipeline.ExecuteAsync(context);
             result.Success.ShouldBeTrue(result.ErrorMessage);
             result.Statistics.ProtectionsApplied.ShouldBeGreaterThanOrEqualTo(2);
             result.Statistics.MethodsEncrypted.ShouldBeGreaterThanOrEqualTo(2);
+            await processor.SaveAsync(context, output);
 
-            var keys = ReadMethodEncryptionBlobKeys(output);
+            context.MethodEncryptionParams.ShouldNotBeNull();
+            var keys = ReadMethodEncryptionBlobKeys(output, context.MethodEncryptionParams!);
             keys.Count.ShouldBeGreaterThanOrEqualTo(2);
             keys.Distinct().Count().ShouldBe(keys.Count);
 

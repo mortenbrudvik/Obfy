@@ -32,16 +32,25 @@ public static class ManagedLauncherPacker
     private const int NonceSize = 12;
     private const int TagSize = 16;
 
-    private static string BuildHostSource(byte[] shareA, byte[] shareB, string resourceName)
+    private static string BuildHostSource(
+        byte[] shareA,
+        byte[] shareB,
+        string resourceName,
+        MethodEncryptionBuildParams? methodEncryptionParams)
     {
-        var masks = RandomNumberGenerator.GetBytes(2);
+        var masks = RandomNumberGenerator.GetBytes(4);
         var maskA = masks[0] == 0 ? (byte)0xA7 : masks[0];
         var maskB = masks[1] == 0 ? (byte)0x5B : masks[1];
+        var mcMagicMask = masks[2] == 0 ? (byte)0xC3 : masks[2];
+        var mcKeyMaskMask = masks[3] == 0 ? (byte)0x3E : masks[3];
 
         var maskedA = new byte[KeySize];
         var maskedB = new byte[KeySize];
+        byte[]? maskedMcMagic = null;
+        byte[]? maskedMcKeyMask = null;
         string aAssignments;
         string bAssignments;
+        string methodCryptCall;
         try
         {
             for (var i = 0; i < KeySize; i++)
@@ -52,11 +61,65 @@ public static class ManagedLauncherPacker
 
             aAssignments = FormatPinnedAssignments("maskedA", maskedA);
             bAssignments = FormatPinnedAssignments("maskedB", maskedB);
+
+            if (methodEncryptionParams is not null)
+            {
+                var rawMagic = methodEncryptionParams.Magic;
+                var rawKeyMask = methodEncryptionParams.KeyMask;
+                maskedMcMagic = new byte[MethodEncryptionMetadata.MagicLength];
+                maskedMcKeyMask = new byte[MethodEncryptionMetadata.MasterKeySize];
+                for (var i = 0; i < maskedMcMagic.Length; i++)
+                    maskedMcMagic[i] = (byte)(rawMagic[i] ^ mcMagicMask ^ (byte)(i * 17));
+                for (var i = 0; i < maskedMcKeyMask.Length; i++)
+                    maskedMcKeyMask[i] = (byte)(rawKeyMask[i] ^ mcKeyMaskMask ^ (byte)(i * 31));
+
+                var mcMagicAssignments = FormatPinnedAssignments("mcMagicMasked", maskedMcMagic);
+                var mcKeyMaskAssignments = FormatPinnedAssignments("mcKeyMaskMasked", maskedMcKeyMask);
+                methodCryptCall = $$"""
+                                    byte[]? mcMagicMasked = null;
+                                    byte[]? mcKeyMaskMasked = null;
+                                    byte[]? mcMagic = null;
+                                    byte[]? mcKeyMask = null;
+                                    try
+                                    {
+                                        mcMagicMasked = GC.AllocateArray<byte>({{MethodEncryptionMetadata.MagicLength}}, pinned: true);
+                                        mcKeyMaskMasked = GC.AllocateArray<byte>({{MethodEncryptionMetadata.MasterKeySize}}, pinned: true);
+                    {{mcMagicAssignments}}
+                    {{mcKeyMaskAssignments}}
+                                        mcMagic = GC.AllocateArray<byte>({{MethodEncryptionMetadata.MagicLength}}, pinned: true);
+                                        mcKeyMask = GC.AllocateArray<byte>({{MethodEncryptionMetadata.MasterKeySize}}, pinned: true);
+                                        for (var i = 0; i < {{MethodEncryptionMetadata.MagicLength}}; i++)
+                                            mcMagic[i] = (byte)(mcMagicMasked[i] ^ {{mcMagicMask}} ^ (byte)(i * 17));
+                                        for (var i = 0; i < {{MethodEncryptionMetadata.MasterKeySize}}; i++)
+                                            mcKeyMask[i] = (byte)(mcKeyMaskMasked[i] ^ {{mcKeyMaskMask}} ^ (byte)(i * 31));
+                                        Obfy.Runtime.MethodImageDecryptor.Decrypt(plain, mcMagic, 0x{{methodEncryptionParams.TableNonceLo:X8}}u, 0x{{methodEncryptionParams.TableNonceHi:X8}}u, mcKeyMask);
+                                    }
+                                    finally
+                                    {
+                                        if (mcMagicMasked != null)
+                                            CryptographicOperations.ZeroMemory(mcMagicMasked);
+                                        if (mcKeyMaskMasked != null)
+                                            CryptographicOperations.ZeroMemory(mcKeyMaskMasked);
+                                        if (mcMagic != null)
+                                            CryptographicOperations.ZeroMemory(mcMagic);
+                                        if (mcKeyMask != null)
+                                            CryptographicOperations.ZeroMemory(mcKeyMask);
+                                    }
+                    """;
+            }
+            else
+            {
+                methodCryptCall = "                Obfy.Runtime.MethodImageDecryptor.Decrypt(plain);";
+            }
         }
         finally
         {
             CryptographicOperations.ZeroMemory(maskedA);
             CryptographicOperations.ZeroMemory(maskedB);
+            if (maskedMcMagic is not null)
+                CryptographicOperations.ZeroMemory(maskedMcMagic);
+            if (maskedMcKeyMask is not null)
+                CryptographicOperations.ZeroMemory(maskedMcKeyMask);
         }
 
         return $$"""
@@ -172,8 +235,8 @@ public static class ManagedLauncherPacker
                         }
 
                         // LoadFromStream has no mapped image, so the in-assembly decryptor leaves
-                        // method IL ciphertext. Undo that XOR before the load.
-                        Obfy.Runtime.MethodImageDecryptor.Decrypt(plain);
+                        // method IL ciphertext. Undo that stream cipher before the load.
+        {{methodCryptCall}}
 
                         var alc = new AssemblyLoadContext("obfy-packed");
                         alc.Resolving += static (context, name) =>
@@ -454,7 +517,11 @@ public static class ManagedLauncherPacker
     public static string Pack(string assemblyPath, string? runtimeConfigSourcePath = null) =>
         Pack(assemblyPath, runtimeConfigSourcePath, signingKey: null);
 
-    internal static string Pack(string assemblyPath, string? runtimeConfigSourcePath, StrongNameKey? signingKey)
+    internal static string Pack(
+        string assemblyPath,
+        string? runtimeConfigSourcePath,
+        StrongNameKey? signingKey,
+        MethodEncryptionBuildParams? methodEncryptionParams = null)
     {
         if (string.IsNullOrWhiteSpace(assemblyPath) || !File.Exists(assemblyPath))
             throw new InvalidOperationException("Packing requires an existing assembly file.");
@@ -530,7 +597,7 @@ public static class ManagedLauncherPacker
                     nonce);
             }
 
-            hostSource = BuildHostSource(shareA, shareB, resourceName);
+            hostSource = BuildHostSource(shareA, shareB, resourceName, methodEncryptionParams);
         }
         finally
         {

@@ -58,7 +58,8 @@ internal static class MethodImageDecryptor
     internal static void Decrypt(byte[] pe)
     {
         ArgumentNullException.ThrowIfNull(pe);
-        var magicAt = FindMagic(pe);
+        var magic = Magic;
+        var magicAt = FindMagic(pe, magic);
         if (magicAt < 0)
             return;
 
@@ -75,7 +76,17 @@ internal static class MethodImageDecryptor
         var formatVersion = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(header + 4));
         if (formatVersion == FormatVersion)
         {
-            DecryptV2(pe, magicAt, count);
+            var legacyKeyMask = new byte[MasterKeySize];
+            try
+            {
+                for (var k = 0; k < MasterKeySize; k++)
+                    legacyKeyMask[k] = (byte)(magic[k & 15] ^ ((k * 37 + 0xA5) & 0xFF));
+                DecryptV2(pe, magicAt, count, TableNonceLo, TableNonceHi, legacyKeyMask);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(legacyKeyMask);
+            }
             return;
         }
 
@@ -88,7 +99,44 @@ internal static class MethodImageDecryptor
         throw new InvalidOperationException($"Unsupported method-encryption blob format version {formatVersion}.");
     }
 
-    private static void DecryptV2(byte[] pe, int magicAt, int count)
+    internal static void Decrypt(byte[] pe, byte[] magic, uint tableNonceLo, uint tableNonceHi, byte[] keyMask)
+    {
+        ArgumentNullException.ThrowIfNull(pe);
+        ArgumentNullException.ThrowIfNull(magic);
+        ArgumentNullException.ThrowIfNull(keyMask);
+        if (magic.Length != MagicLength)
+            throw new ArgumentException($"Method-encryption magic must be {MagicLength} bytes.", nameof(magic));
+        if (keyMask.Length != MasterKeySize)
+            throw new ArgumentException($"Method-encryption key mask must be {MasterKeySize} bytes.", nameof(keyMask));
+
+        var magicAt = FindMagic(pe, magic);
+        if (magicAt < 0)
+            return;
+
+        var header = magicAt + MagicLength;
+        if (header + HeaderBytes > pe.Length)
+            throw new InvalidOperationException("Method-encryption blob header is truncated.");
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(header));
+        if (count == 0)
+            return;
+        if (count < 0)
+            throw new InvalidOperationException("Method-encryption blob has a negative method count.");
+
+        var formatVersion = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(header + 4));
+        if (formatVersion != FormatVersion)
+            throw new InvalidOperationException($"Unsupported method-encryption blob format version {formatVersion}.");
+
+        DecryptV2(pe, magicAt, count, tableNonceLo, tableNonceHi, keyMask);
+    }
+
+    private static void DecryptV2(
+        byte[] pe,
+        int magicAt,
+        int count,
+        uint tableNonceLo,
+        uint tableNonceHi,
+        ReadOnlySpan<byte> keyMask)
     {
         if (magicAt + V2HeaderSize > pe.Length)
             throw new InvalidOperationException("Method-encryption blob header is truncated.");
@@ -97,20 +145,16 @@ internal static class MethodImageDecryptor
         if (magicAt + V2HeaderSize + tableBytesLong > pe.Length || tableBytesLong > int.MaxValue)
             throw new InvalidOperationException("Method-encryption blob is shorter than its method count.");
 
-        var magic = Magic;
         var masterKey = new byte[MasterKeySize];
         var table = new byte[(int)tableBytesLong];
         try
         {
             for (var k = 0; k < MasterKeySize; k++)
-            {
-                var mask = (byte)(magic[k & 15] ^ ((k * 37 + 0xA5) & 0xFF));
-                masterKey[k] = (byte)(pe[magicAt + MasterKeyOffset + k] ^ mask);
-            }
+                masterKey[k] = (byte)(pe[magicAt + MasterKeyOffset + k] ^ keyMask[k]);
 
             var tableStart = magicAt + V2HeaderSize;
             for (var k = 0; k < table.Length; k++)
-                table[k] = (byte)(pe[tableStart + k] ^ KeyStreamByte(masterKey, k, TableNonceLo, TableNonceHi));
+                table[k] = (byte)(pe[tableStart + k] ^ KeyStreamByte(masterKey, k, tableNonceLo, tableNonceHi));
 
             for (var i = 0; i < count; i++)
             {
@@ -183,9 +227,8 @@ internal static class MethodImageDecryptor
         CryptographicOperations.ZeroMemory(pe.AsSpan(header, HeaderBytes + count * EntryBytes));
     }
 
-    private static int FindMagic(byte[] pe)
+    private static int FindMagic(byte[] pe, ReadOnlySpan<byte> magic)
     {
-        var magic = Magic;
         var foundAt = -1;
         for (var i = 0; i <= pe.Length - magic.Length; i++)
         {

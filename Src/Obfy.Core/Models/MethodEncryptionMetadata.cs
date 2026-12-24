@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using dnlib.DotNet;
 
@@ -46,6 +47,64 @@ public readonly record struct MethodEncryptionGroup(int StartIndex, int Count, i
 /// Per-method descriptor emitted into the native host's <c>OJT1</c> JIT-hook table after PE encryption.
 /// </summary>
 internal sealed record JitHookMethodRecord(uint IlSize, byte[] CipherSha256, uint NonceLo, uint NonceHi);
+
+/// <summary>
+/// Per-build CSPRNG parameters for v2 method-body encryption so no two builds share a blob
+/// marker, entry-table stream nonces, or 32-byte master-key mask.
+/// </summary>
+internal sealed class MethodEncryptionBuildParams
+{
+    private readonly byte[] _magic;
+    private readonly byte[] _keyMask;
+
+    private MethodEncryptionBuildParams(byte[] magic, uint tableNonceLo, uint tableNonceHi, byte[] keyMask)
+    {
+        _magic = magic;
+        TableNonceLo = tableNonceLo;
+        TableNonceHi = tableNonceHi;
+        _keyMask = keyMask;
+    }
+
+    public ReadOnlySpan<byte> Magic => _magic;
+    public uint TableNonceLo { get; }
+    public uint TableNonceHi { get; }
+    public ReadOnlySpan<byte> KeyMask => _keyMask;
+
+    public byte[] GetMagicCopy() => (byte[])_magic.Clone();
+    public byte[] GetKeyMaskCopy() => (byte[])_keyMask.Clone();
+
+    public static MethodEncryptionBuildParams Create()
+    {
+        var magic = new byte[MethodEncryptionMetadata.MagicLength];
+        do
+        {
+            RandomNumberGenerator.Fill(magic);
+        }
+        while ((magic[0] == 0x4D && magic[1] == 0x5A) ||
+               (magic[0] == 0x4F && magic[1] == 0x4D && magic[2] == 0x33 && magic[3] == 0x01) ||
+               magic.AsSpan().SequenceEqual(MethodEncryptionMetadata.Magic));
+
+        Span<byte> nonceBuf = stackalloc byte[8];
+        uint nonceLo;
+        uint nonceHi;
+        do
+        {
+            RandomNumberGenerator.Fill(nonceBuf);
+            nonceLo = BinaryPrimitives.ReadUInt32LittleEndian(nonceBuf[..4]);
+            nonceHi = BinaryPrimitives.ReadUInt32LittleEndian(nonceBuf[4..]);
+        }
+        while (nonceLo == 0 && nonceHi == 0);
+
+        var keyMask = RandomNumberGenerator.GetBytes(MethodEncryptionMetadata.MasterKeySize);
+        return new MethodEncryptionBuildParams(magic, nonceLo, nonceHi, keyMask);
+    }
+
+    public void Clear()
+    {
+        CryptographicOperations.ZeroMemory(_magic);
+        CryptographicOperations.ZeroMemory(_keyMask);
+    }
+}
 
 /// <summary>
 /// Method-body encryption state: methods to encrypt in the PE after RVAs are assigned,
@@ -98,17 +157,19 @@ public sealed class MethodEncryptionMetadata
 
     internal byte[]? MasterKey { get; }
 
+    internal MethodEncryptionBuildParams? BuildParams { get; }
+
     public bool IsJitHook { get; set; }
 
     internal List<JitHookMethodRecord> JitEntries { get; } = new();
 
     public MethodEncryptionMetadata(IReadOnlyList<EncryptedMethodBody> entries)
-        : this(entries, masterKey: null, groups: null)
+        : this(entries, masterKey: null, groups: null, buildParams: null)
     {
     }
 
     public MethodEncryptionMetadata(IReadOnlyList<EncryptedMethodBody> entries, byte[]? masterKey)
-        : this(entries, masterKey, groups: null)
+        : this(entries, masterKey, groups: null, buildParams: null)
     {
     }
 
@@ -116,6 +177,15 @@ public sealed class MethodEncryptionMetadata
         IReadOnlyList<EncryptedMethodBody> entries,
         byte[]? masterKey,
         IReadOnlyList<MethodEncryptionGroup>? groups)
+        : this(entries, masterKey, groups, buildParams: null)
+    {
+    }
+
+    internal MethodEncryptionMetadata(
+        IReadOnlyList<EncryptedMethodBody> entries,
+        byte[]? masterKey,
+        IReadOnlyList<MethodEncryptionGroup>? groups,
+        MethodEncryptionBuildParams? buildParams)
     {
         ArgumentNullException.ThrowIfNull(entries);
         if (entries.Count == 0)
@@ -136,6 +206,7 @@ public sealed class MethodEncryptionMetadata
 
         Entries = entries.ToArray();
         Groups = groups is { Count: > 0 } ? groups.ToArray() : Array.Empty<MethodEncryptionGroup>();
+        BuildParams = buildParams;
     }
 
     public void ClearMasterKey()

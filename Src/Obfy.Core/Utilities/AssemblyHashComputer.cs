@@ -280,29 +280,45 @@ public static class AssemblyHashComputer
         blobSize = 0;
 
         var ilBlobFields = new HashSet<FieldDef>();
+        var hostBlobFields = new HashSet<FieldDef>();
         foreach (var method in type.Methods)
         {
             if (!method.IsStatic || !method.HasBody || method.Body is null)
                 continue;
 
             var callsGetIl = false;
+            var callsAppContextGetData = false;
             foreach (var instr in method.Body.Instructions)
             {
-                if (instr.Operand is IMethod called &&
-                    string.Equals(called.Name?.String, "GetILAsByteArray", StringComparison.Ordinal))
+                if (instr.Operand is not IMethod called)
+                    continue;
+
+                if (string.Equals(called.Name?.String, "GetILAsByteArray", StringComparison.Ordinal))
                 {
                     callsGetIl = true;
-                    break;
                 }
+                else if (string.Equals(called.Name?.String, "GetData", StringComparison.Ordinal) &&
+                         string.Equals(called.DeclaringType?.FullName, "System.AppContext", StringComparison.Ordinal))
+                {
+                    callsAppContextGetData = true;
+                }
+
+                if (callsGetIl && callsAppContextGetData)
+                    break;
             }
 
-            if (!callsGetIl)
+            if (!callsGetIl && !callsAppContextGetData)
                 continue;
 
             foreach (var instr in method.Body.Instructions)
             {
                 if (instr.OpCode.Code == Code.Ldtoken && instr.Operand is FieldDef f)
-                    ilBlobFields.Add(f);
+                {
+                    if (callsGetIl)
+                        ilBlobFields.Add(f);
+                    if (callsAppContextGetData)
+                        hostBlobFields.Add(f);
+                }
             }
         }
 
@@ -314,9 +330,10 @@ public static class AssemblyHashComputer
         {
             if (!field.IsStatic || !field.HasFieldRVA || field.RVA == 0)
                 continue;
-            if (ilBlobFields.Contains(field))
+            if (ilBlobFields.Contains(field) || hostBlobFields.Contains(field))
                 continue;
-            if (string.Equals(field.Name?.String, "_ilBlob", StringComparison.Ordinal))
+            if (string.Equals(field.Name?.String, "_ilBlob", StringComparison.Ordinal) ||
+                string.Equals(field.Name?.String, "_hostBlob", StringComparison.Ordinal))
                 continue;
 
             var size = GetRvaBlobSize(field);

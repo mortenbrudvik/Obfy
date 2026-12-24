@@ -154,10 +154,15 @@ public class MethodEncryptionObfuscator : IObfuscator
                     (orderedTargets, lazyGroups, groupByType) = BuildLazyGroups(targets);
                 }
 
+                var buildParams = useJitHook ? null : MethodEncryptionBuildParams.Create();
+                context.MethodEncryptionParams = buildParams;
+                var tableNonceLo = buildParams?.TableNonceLo ?? MethodEncryptionMetadata.TableNonceLo;
+                var tableNonceHi = buildParams?.TableNonceHi ?? MethodEncryptionMetadata.TableNonceHi;
+
                 var distinctLegacyKeys = CreateDistinctKeys(orderedTargets.Count);
                 var usedNonces = new HashSet<ulong>
                 {
-                    ((ulong)MethodEncryptionMetadata.TableNonceHi << 32) | MethodEncryptionMetadata.TableNonceLo
+                    ((ulong)tableNonceHi << 32) | tableNonceLo
                 };
                 var entries = new EncryptedMethodBody[orderedTargets.Count];
                 Span<byte> nonceBuf = stackalloc byte[8];
@@ -209,6 +214,7 @@ public class MethodEncryptionObfuscator : IObfuscator
                         orderedTargets.Count,
                         lazyGroups!.Count,
                         masterKey,
+                        buildParams!,
                         bridgeSecret,
                         bridgeUnmaskMethod,
                         out var decryptGroup);
@@ -267,18 +273,18 @@ public class MethodEncryptionObfuscator : IObfuscator
                     var metadataGroups = lazyGroups
                         .Select(static g => new MethodEncryptionGroup(g.StartIndex, g.Count, g.GroupId))
                         .ToArray();
-                    context.MethodEncryptionMetadata = new MethodEncryptionMetadata(entries, masterKey, metadataGroups);
+                    context.MethodEncryptionMetadata = new MethodEncryptionMetadata(entries, masterKey, metadataGroups, buildParams);
                 }
                 else
                 {
-                    var decryptor = InjectDecryptor(module, orderedTargets.Count, masterKey, bridgeSecret, bridgeUnmaskMethod);
+                    var decryptor = InjectDecryptor(module, orderedTargets.Count, masterKey, buildParams!, bridgeSecret, bridgeUnmaskMethod);
                     RuntimeInjection.Register(context, decryptor);
                     var decrypt = decryptor.FindMethod("DecryptBodies")
                         ?? throw new InvalidOperationException("Method-encryption decryptor was not injected.");
 
                     RuntimeInjection.AppendHelperModuleInitializerCall(context, module, decrypt);
 
-                    context.MethodEncryptionMetadata = new MethodEncryptionMetadata(entries, masterKey);
+                    context.MethodEncryptionMetadata = new MethodEncryptionMetadata(entries, masterKey, groups: null, buildParams);
                 }
             }
             finally
@@ -728,6 +734,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         ModuleDef module,
         int methodCount,
         byte[] masterKey,
+        MethodEncryptionBuildParams buildParams,
         byte[]? bridgeSecret,
         out FieldDef blobField,
         out MethodDef virtualProtect,
@@ -753,11 +760,12 @@ public class MethodEncryptionObfuscator : IObfuscator
         typeDef.NestedTypes.Add(blobType);
 
         var blob = new byte[blobSize];
-        MethodEncryptionMetadata.Magic.CopyTo(blob.AsSpan(0, MethodEncryptionMetadata.MagicLength));
+        buildParams.Magic.CopyTo(blob.AsSpan(0, MethodEncryptionMetadata.MagicLength));
         BinaryPrimitives.WriteInt32LittleEndian(blob.AsSpan(MethodEncryptionMetadata.FormatVersionOffset), MethodEncryptionMetadata.FormatVersion);
+        var keyMask = buildParams.KeyMask;
         for (var k = 0; k < MethodEncryptionMetadata.MasterKeySize; k++)
         {
-            var masked = (byte)(masterKey[k] ^ MethodEncryptionMetadata.ComputeKeyMaskByte(k));
+            var masked = (byte)(masterKey[k] ^ keyMask[k]);
             if (bridgeSecret is not null)
                 masked ^= bridgeSecret[k];
             blob[MethodEncryptionMetadata.MasterKeyOffset + k] = masked;
@@ -785,14 +793,15 @@ public class MethodEncryptionObfuscator : IObfuscator
         ModuleDef module,
         int methodCount,
         byte[] masterKey,
+        MethodEncryptionBuildParams buildParams,
         byte[]? bridgeSecret,
         MethodDef? bridgeUnmaskMethod)
     {
         var typeDef = CreateDecryptorTypeBase(
-            module, methodCount, masterKey, bridgeSecret,
+            module, methodCount, masterKey, buildParams, bridgeSecret,
             out var blobField, out var virtualProtect, out var keyByte, out var readUInt32);
         typeDef.Methods.Add(CreateDecryptBodies(
-            module, typeDef, blobField, virtualProtect, keyByte, readUInt32, bridgeUnmaskMethod));
+            module, typeDef, blobField, virtualProtect, keyByte, readUInt32, buildParams, bridgeUnmaskMethod));
         module.Types.Add(typeDef);
         return typeDef;
     }
@@ -802,12 +811,13 @@ public class MethodEncryptionObfuscator : IObfuscator
         int methodCount,
         int groupCount,
         byte[] masterKey,
+        MethodEncryptionBuildParams buildParams,
         byte[]? bridgeSecret,
         MethodDef? bridgeUnmaskMethod,
         out MethodDef decryptGroup)
     {
         var typeDef = CreateDecryptorTypeBase(
-            module, methodCount, masterKey, bridgeSecret,
+            module, methodCount, masterKey, buildParams, bridgeSecret,
             out var blobField, out var virtualProtect, out var keyByte, out var readUInt32);
 
         var lockField = new FieldDefUser(
@@ -837,7 +847,7 @@ public class MethodEncryptionObfuscator : IObfuscator
 
         decryptGroup = CreateDecryptGroup(
             module, typeDef, blobField, lockField, doneField, keyField, remainingGroupsField,
-            virtualProtect, keyByte, readUInt32, bridgeUnmaskMethod);
+            virtualProtect, keyByte, readUInt32, buildParams, bridgeUnmaskMethod);
         typeDef.Methods.Add(decryptGroup);
 
         module.Types.Add(typeDef);
@@ -1094,9 +1104,13 @@ public class MethodEncryptionObfuscator : IObfuscator
         MethodEncryptionRefs refs,
         Local blob,
         Local keyBuf,
+        Local maskBuf,
         Local k,
+        MethodEncryptionBuildParams buildParams,
         MethodDef? bridgeUnmaskMethod)
     {
+        DecryptorIl.EmitEncodedKeyToLocal(body, module, maskBuf, buildParams.KeyMask);
+
         body.Instructions.Add(Instruction.CreateLdcI4(MethodEncryptionMetadata.MasterKeySize));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, keyBuf));
@@ -1113,19 +1127,9 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(MethodEncryptionMetadata.MasterKeyOffset));
         body.Instructions.Add(Instruction.Create(OpCodes.Add));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.ReadByte));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, blob));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, maskBuf));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, k));
-        body.Instructions.Add(Instruction.CreateLdcI4(15));
-        body.Instructions.Add(Instruction.Create(OpCodes.And));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.ReadByte));
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, k));
-        body.Instructions.Add(Instruction.CreateLdcI4(37));
-        body.Instructions.Add(Instruction.Create(OpCodes.Mul));
-        body.Instructions.Add(Instruction.CreateLdcI4(0xA5));
-        body.Instructions.Add(Instruction.Create(OpCodes.Add));
-        body.Instructions.Add(Instruction.CreateLdcI4(0xFF));
-        body.Instructions.Add(Instruction.Create(OpCodes.And));
-        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_U1));
         body.Instructions.Add(Instruction.Create(OpCodes.Xor));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
         body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I1));
@@ -1137,6 +1141,13 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(keyCheck);
         body.Instructions.Add(Instruction.CreateLdcI4(MethodEncryptionMetadata.MasterKeySize));
         body.Instructions.Add(Instruction.Create(OpCodes.Blt, keyBody));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, maskBuf));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.CreateLdcI4(MethodEncryptionMetadata.MasterKeySize));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, refs.ArrayClear));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, maskBuf));
 
         if (bridgeUnmaskMethod is not null)
         {
@@ -1155,6 +1166,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         Local table,
         Local k,
         MethodDef keyByteMethod,
+        MethodEncryptionBuildParams buildParams,
         Local? tableStartByte)
     {
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, tableLen));
@@ -1186,8 +1198,8 @@ public class MethodEncryptionObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, tableStartByte));
             body.Instructions.Add(Instruction.Create(OpCodes.Add));
         }
-        body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)MethodEncryptionMetadata.TableNonceLo)));
-        body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)MethodEncryptionMetadata.TableNonceHi)));
+        body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)buildParams.TableNonceLo)));
+        body.Instructions.Add(Instruction.CreateLdcI4(unchecked((int)buildParams.TableNonceHi)));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, keyByteMethod));
         body.Instructions.Add(Instruction.Create(OpCodes.Xor));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U1));
@@ -1434,6 +1446,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         MethodDef virtualProtect,
         MethodDef keyByteMethod,
         MethodDef readUInt32Method,
+        MethodEncryptionBuildParams buildParams,
         MethodDef? bridgeUnmaskMethod)
     {
         var method = new MethodDefUser(
@@ -1457,6 +1470,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         var blobCount = new Local(module.CorLibTypes.Int32);
         var formatVersion = new Local(module.CorLibTypes.Int32);
         var keyBuf = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var maskBuf = new Local(new SZArraySig(module.CorLibTypes.Byte));
         var k = new Local(module.CorLibTypes.Int32);
         var tableStartByte = new Local(module.CorLibTypes.Int32);
         var tableLen = new Local(module.CorLibTypes.Int32);
@@ -1478,7 +1492,7 @@ public class MethodEncryptionObfuscator : IObfuscator
 
         foreach (var local in new[]
                  {
-                     lockTaken, addr, blob, blobCount, formatVersion, keyBuf, k, tableStartByte, tableLen,
+                     lockTaken, addr, blob, blobCount, formatVersion, keyBuf, maskBuf, k, tableStartByte, tableLen,
                      table, i, entryOff, rva, header, size, nonceLo, nonceHi, j, byteOff, plainByte,
                      oldProtect, restoredProtect, scrubPtr, scrubLen
                  })
@@ -1588,7 +1602,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, keyBuf));
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, haveKey));
 
-        EmitUnmaskMasterKey(module, body, refs, blob, keyBuf, k, bridgeUnmaskMethod);
+        EmitUnmaskMasterKey(module, body, refs, blob, keyBuf, maskBuf, k, buildParams, bridgeUnmaskMethod);
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, keyBuf));
         body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, keyField));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, blob));
@@ -1610,7 +1624,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Mul));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, tableLen));
 
-        EmitDecryptEntryTable(module, body, refs, blob, keyBuf, tableLen, table, k, keyByteMethod, tableStartByte);
+        EmitDecryptEntryTable(module, body, refs, blob, keyBuf, tableLen, table, k, keyByteMethod, buildParams, tableStartByte);
         EmitDecryptMethodBodiesLoop(
             body, refs, virtualProtect, keyByteMethod, readUInt32Method,
             addr, keyBuf, table, () => Instruction.Create(OpCodes.Ldarg_1),
@@ -1767,6 +1781,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         MethodDef virtualProtect,
         MethodDef keyByteMethod,
         MethodDef readUInt32Method,
+        MethodEncryptionBuildParams buildParams,
         MethodDef? bridgeUnmaskMethod)
     {
         var method = new MethodDefUser(
@@ -1784,6 +1799,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         var count = new Local(module.CorLibTypes.Int32);
         var formatVersion = new Local(module.CorLibTypes.Int32);
         var keyBuf = new Local(new SZArraySig(module.CorLibTypes.Byte));
+        var maskBuf = new Local(new SZArraySig(module.CorLibTypes.Byte));
         var k = new Local(module.CorLibTypes.Int32);
         var tableLen = new Local(module.CorLibTypes.Int32);
         var table = new Local(new SZArraySig(module.CorLibTypes.Byte));
@@ -1804,7 +1820,7 @@ public class MethodEncryptionObfuscator : IObfuscator
 
         foreach (var local in new[]
                  {
-                     addr, blob, count, formatVersion, keyBuf, k, tableLen, table,
+                     addr, blob, count, formatVersion, keyBuf, maskBuf, k, tableLen, table,
                      i, entryOff, rva, header, size, nonceLo, nonceHi, j,
                      byteOff, plainByte, oldProtect, restoredProtect, scrubPtr, scrubLen
                  })
@@ -1851,15 +1867,15 @@ public class MethodEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4(MethodEncryptionMetadata.FormatVersion));
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, leaveEnd));
 
-        // Unmask masterKey from _blob[24..55] using keyMask[k] = Magic[k & 15] ^ ((k * 37 + 0xA5) & 0xFF).
-        EmitUnmaskMasterKey(module, body, refs, blob, keyBuf, k, bridgeUnmaskMethod);
+        // Unmask masterKey from _blob[24..55] using the per-build random 32-byte keyMask.
+        EmitUnmaskMasterKey(module, body, refs, blob, keyBuf, maskBuf, k, buildParams, bridgeUnmaskMethod);
 
         // Decrypt the count * 20 entry table into local byte[] table.
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, count));
         body.Instructions.Add(Instruction.CreateLdcI4(MethodEncryptionMetadata.V2EntrySize));
         body.Instructions.Add(Instruction.Create(OpCodes.Mul));
         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, tableLen));
-        EmitDecryptEntryTable(module, body, refs, blob, keyBuf, tableLen, table, k, keyByteMethod, tableStartByte: null);
+        EmitDecryptEntryTable(module, body, refs, blob, keyBuf, tableLen, table, k, keyByteMethod, buildParams, tableStartByte: null);
 
         // Decrypt each method body using its per-method nonce.
         EmitDecryptMethodBodiesLoop(

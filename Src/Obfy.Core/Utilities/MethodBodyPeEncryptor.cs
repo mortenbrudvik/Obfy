@@ -96,10 +96,18 @@ internal static class MethodBodyPeEncryptor
 
         if (!isJitHook)
         {
+            var buildParams = metadata.BuildParams;
+            var magic = buildParams is not null ? buildParams.Magic : MethodEncryptionMetadata.Magic;
             if (isV2)
-                PatchBlobV2(bytes, v2Entries!, masterKey!);
+            {
+                var tableNonceLo = buildParams?.TableNonceLo ?? MethodEncryptionMetadata.TableNonceLo;
+                var tableNonceHi = buildParams?.TableNonceHi ?? MethodEncryptionMetadata.TableNonceHi;
+                PatchBlobV2(bytes, magic, v2Entries!, masterKey!, tableNonceLo, tableNonceHi);
+            }
             else
-                PatchBlobV1(bytes, v1Entries!);
+            {
+                PatchBlobV1(bytes, magic, v1Entries!);
+            }
         }
 
         File.WriteAllBytes(assemblyPath, bytes);
@@ -212,9 +220,8 @@ internal static class MethodBodyPeEncryptor
         return -1;
     }
 
-    private static int FindUniqueBlobMarker(byte[] pe)
+    private static int FindUniqueBlobMarker(byte[] pe, ReadOnlySpan<byte> magic)
     {
-        var magic = MethodEncryptionMetadata.Magic;
         var foundAt = -1;
         for (var i = 0; i <= pe.Length - magic.Length; i++)
         {
@@ -233,9 +240,9 @@ internal static class MethodBodyPeEncryptor
         return foundAt;
     }
 
-    private static void PatchBlobV1(byte[] pe, List<(uint Rva, int HeaderSize, int IlSize, byte Key)> entries)
+    private static void PatchBlobV1(byte[] pe, ReadOnlySpan<byte> magic, List<(uint Rva, int HeaderSize, int IlSize, byte Key)> entries)
     {
-        var foundAt = FindUniqueBlobMarker(pe);
+        var foundAt = FindUniqueBlobMarker(pe, magic);
         var headerOffset = (long)foundAt + MethodEncryptionMetadata.MagicLength;
         var requiredBytes = MethodEncryptionMetadata.HeaderBytes + (long)entries.Count * MethodEncryptionMetadata.EntryBytes;
         if (headerOffset + requiredBytes > pe.Length)
@@ -256,10 +263,13 @@ internal static class MethodBodyPeEncryptor
 
     private static void PatchBlobV2(
         byte[] pe,
+        ReadOnlySpan<byte> magic,
         List<(uint Rva, int HeaderSize, int IlSize, uint NonceLo, uint NonceHi)> entries,
-        byte[] masterKey)
+        byte[] masterKey,
+        uint tableNonceLo,
+        uint tableNonceHi)
     {
-        var foundAt = FindUniqueBlobMarker(pe);
+        var foundAt = FindUniqueBlobMarker(pe, magic);
         var requiredBytes = MethodEncryptionMetadata.V2HeaderSize + (long)entries.Count * MethodEncryptionMetadata.V2EntrySize;
         if (foundAt + requiredBytes > pe.Length)
             throw new InvalidOperationException("Method-encryption blob is too small to store every entry.");
@@ -286,8 +296,8 @@ internal static class MethodBodyPeEncryptor
                 table[j] ^= KeyStreamByte(
                     masterKey,
                     j,
-                    MethodEncryptionMetadata.TableNonceLo,
-                    MethodEncryptionMetadata.TableNonceHi);
+                    tableNonceLo,
+                    tableNonceHi);
             }
 
             table.AsSpan().CopyTo(pe.AsSpan(foundAt + MethodEncryptionMetadata.V2HeaderSize));

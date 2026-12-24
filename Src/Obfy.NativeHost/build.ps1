@@ -160,6 +160,114 @@ function Invoke-WithMsvc([string]$TargetArch, [string]$VcVarsRelative, [string]$
     }
 }
 
+function Resolve-PeRvaToOffset([byte[]]$Bytes, [int]$SecTableOff, [int]$NumSections, [uint32]$Rva, [uint32]$Size) {
+    $secSize = 40
+    for ($i = 0; $i -lt $NumSections; $i++) {
+        $s = $SecTableOff + ($i * $secSize)
+        $vAddr = [BitConverter]::ToUInt32($Bytes, $s + 12)
+        $rawSize = [BitConverter]::ToUInt32($Bytes, $s + 16)
+        $rawPtr = [BitConverter]::ToUInt32($Bytes, $s + 20)
+        if ($rawSize -eq 0) { continue }
+        $rva64 = [uint64]$Rva
+        $size64 = [uint64]$Size
+        $vAddr64 = [uint64]$vAddr
+        $rawSize64 = [uint64]$rawSize
+        if ($rva64 -ge $vAddr64 -and ($rva64 - $vAddr64) -le $rawSize64 -and $size64 -le ($rawSize64 - ($rva64 - $vAddr64))) {
+            $off64 = [uint64]$rawPtr + ($rva64 - $vAddr64)
+            if ($off64 + $size64 -le [uint64]$Bytes.Length) {
+                return [int64]$off64
+            }
+        }
+    }
+    return -1L
+}
+
+function Strip-NativeHostPeFingerprints([string]$ExePath) {
+    $bytes = [System.IO.File]::ReadAllBytes($ExePath)
+    if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+        throw "Native host PE scrubber: invalid DOS header in $ExePath"
+    }
+
+    $peOff = [BitConverter]::ToUInt32($bytes, 0x3C)
+    if ($peOff -lt 0x40 -or ([uint64]$peOff + 24UL) -gt [uint64]$bytes.Length) {
+        throw "Native host PE scrubber: invalid e_lfanew in $ExePath"
+    }
+    if ($bytes[$peOff] -ne 0x50 -or $bytes[$peOff + 1] -ne 0x45 -or $bytes[$peOff + 2] -ne 0 -or $bytes[$peOff + 3] -ne 0) {
+        throw "Native host PE scrubber: missing PE signature in $ExePath"
+    }
+
+    $numSections = [int][BitConverter]::ToUInt16($bytes, [int]$peOff + 6)
+    $optSize = [int][BitConverter]::ToUInt16($bytes, [int]$peOff + 20)
+    $optOff = [int]$peOff + 24
+    if ($optOff + $optSize -gt $bytes.Length -or $optSize -lt 112) {
+        throw "Native host PE scrubber: invalid optional header in $ExePath"
+    }
+    $optMagic = [BitConverter]::ToUInt16($bytes, $optOff)
+    if ($optMagic -ne 0x20B) {
+        throw "Native host PE scrubber: expected PE32+ (0x20B), got 0x$($optMagic.ToString('X4')) in $ExePath"
+    }
+
+    $numRvaAndSizes = [BitConverter]::ToUInt32($bytes, $optOff + 108)
+    $dataDirBase = $optOff + 112
+    $secTableOff = $optOff + $optSize
+    $peHeaderEnd = [int64]($secTableOff + ($numSections * 40))
+    if ($peHeaderEnd -gt [int64]$bytes.Length) {
+        throw "Native host PE scrubber: section table out of bounds in $ExePath"
+    }
+
+    # 1. Zero Export Directory (DataDirectory[0]) and its raw section bytes.
+    if ($numRvaAndSizes -gt 0 -and ($dataDirBase + 8) -le $secTableOff) {
+        $dd0 = $dataDirBase
+        $expRva = [BitConverter]::ToUInt32($bytes, $dd0)
+        $expSize = [BitConverter]::ToUInt32($bytes, $dd0 + 4)
+        if ($expRva -ne 0 -and $expSize -ne 0) {
+            $expOff = Resolve-PeRvaToOffset $bytes $secTableOff $numSections $expRva $expSize
+            if ($expOff -lt $peHeaderEnd -or ($expOff + [int64]$expSize) -gt [int64]$bytes.Length) {
+                throw "Native host PE scrubber: export directory out of bounds in $ExePath"
+            }
+            [Array]::Clear($bytes, [int]$expOff, [int]$expSize)
+        }
+        [Array]::Clear($bytes, $dd0, 8)
+    }
+
+    # 2. Zero Debug Directory (DataDirectory[6]) using two-pass peHeaderEnd-bounded clear.
+    if ($numRvaAndSizes -gt 6 -and ($dataDirBase + 56) -le $secTableOff) {
+        $dd6 = $dataDirBase + (6 * 8)
+        $dbgRva = [BitConverter]::ToUInt32($bytes, $dd6)
+        $dbgSize = [BitConverter]::ToUInt32($bytes, $dd6 + 4)
+        if ($dbgRva -ne 0 -and $dbgSize -ne 0) {
+            $dbgOff = Resolve-PeRvaToOffset $bytes $secTableOff $numSections $dbgRva $dbgSize
+            if ($dbgOff -lt $peHeaderEnd -or ($dbgOff + [int64]$dbgSize) -gt [int64]$bytes.Length) {
+                throw "Native host PE scrubber: debug directory out of bounds in $ExePath"
+            }
+            for ($pos = 0; ($pos + 28) -le [int]$dbgSize; $pos += 28) {
+                $sizeOfData = [BitConverter]::ToUInt32($bytes, [int]$dbgOff + $pos + 16)
+                $ptrToRawData = [BitConverter]::ToUInt32($bytes, [int]$dbgOff + $pos + 24)
+                if ($sizeOfData -gt 0 -and $ptrToRawData -ne 0) {
+                    $dataOff = [int64]$ptrToRawData
+                    $dataLen = [int64]$sizeOfData
+                    if ($dataOff -lt $peHeaderEnd -or ($dataOff + $dataLen) -gt [int64]$bytes.Length) {
+                        throw "Native host PE scrubber: debug data entry out of bounds in $ExePath"
+                    }
+                    [Array]::Clear($bytes, [int]$dataOff, [int]$dataLen)
+                }
+            }
+            [Array]::Clear($bytes, [int]$dbgOff, [int]$dbgSize)
+        }
+        [Array]::Clear($bytes, $dd6, 8)
+    }
+
+    # 3. Deterministically zero DOS stub and Rich header [0x40 .. peOff).
+    if ($peOff -gt 0x40) {
+        [Array]::Clear($bytes, 0x40, [int]$peOff - 0x40)
+    }
+
+    # 4. Zero COFF TimeDateStamp (peOff + 8, 4 bytes).
+    [Array]::Clear($bytes, [int]$peOff + 8, 4)
+
+    [System.IO.File]::WriteAllBytes($ExePath, $bytes)
+}
+
 # -o pins the output so Platform=x64 from vcvars/msvc-dev-cmd cannot hide the DLL.
 $bootstrapDir = Join-Path $repo "Src\Obfy.PackedBootstrap\bin\Release\net8.0"
 dotnet build (Join-Path $repo "Src\Obfy.PackedBootstrap\Obfy.PackedBootstrap.csproj") -c Release --nologo -o $bootstrapDir
@@ -189,6 +297,7 @@ foreach ($targetRid in $targetRids) {
     $native = $resolved.Native
     $nethostLib = Join-Path $native "libnethost.lib"
     $exe = Join-Path $dist $spec.OutFile
+    $stagedExe = Join-Path $here $spec.OutFile
 
     try {
         & $genScript `
@@ -203,8 +312,8 @@ foreach ($targetRid in $targetRids) {
 
         $compile = @(
             "cl.exe /nologo /O2 /Brepro /W3 /WX /MT /DUNICODE /D_UNICODE /I `"$native`"",
-            "host.c host_core.c /Fe:`"$exe`"",
-            "/link /Brepro /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /IMPLIB:`"$implib`"",
+            "host.c host_core.c /Fe:`"$stagedExe`"",
+            "/link /Brepro /DEBUG:NONE /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /IMPLIB:`"$implib`"",
             "`"$res`" bcrypt.lib advapi32.lib user32.lib `"$nethostLib`""
         ) -join " "
 
@@ -213,12 +322,15 @@ foreach ($targetRid in $targetRids) {
         if ($LASTEXITCODE -ne 0) {
             throw "Failed to statically link libnethost.lib from $($spec.Package) $($pack.Name) (exit $LASTEXITCODE)"
         }
-        if (-not (Test-Path $exe)) { throw "Native host exe missing: $exe" }
+        if (-not (Test-Path $stagedExe)) { throw "Native host exe missing: $stagedExe" }
+
+        Strip-NativeHostPeFingerprints $stagedExe
+        Move-Item -LiteralPath $stagedExe -Destination $exe -Force
 
         Write-Host "Built $exe (pack $($pack.Name), static libnethost)"
     }
     finally {
-        foreach ($artifact in @($bootstrapBin, $generatedHeader, $rc, $res, $implib, $obj, $coreObj, $exp)) {
+        foreach ($artifact in @($stagedExe, $bootstrapBin, $generatedHeader, $rc, $res, $implib, $obj, $coreObj, $exp)) {
             if (Test-Path -LiteralPath $artifact) {
                 Remove-Item -LiteralPath $artifact -Force -ErrorAction SilentlyContinue
             }

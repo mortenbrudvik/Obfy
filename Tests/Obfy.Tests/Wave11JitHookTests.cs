@@ -711,11 +711,18 @@ public class Wave11JitHookTests : IDisposable
         using (var appMod = ModuleDefMD.Load(prePackExeBytes))
             appMod.Types.Any(t => t.FullName == "Obfy.Runtime.<MethodCrypt>").ShouldBeFalse();
 
-        // Library assembly fell back to managed MethodEncryption (<MethodCrypt> present).
+        // Library assembly fell back to managed MethodEncryption (<MethodCrypt> present with randomized per-build magic).
         var outLibBytes = await File.ReadAllBytesAsync(outLib);
-        outLibBytes.AsSpan().IndexOf(MethodEncryptionMetadata.Magic).ShouldBeGreaterThanOrEqualTo(0);
+        outLibBytes.AsSpan().IndexOf(MethodEncryptionMetadata.Magic).ShouldBe(-1);
         using (var libMod = ModuleDefMD.Load(outLibBytes))
-            libMod.Types.Any(t => t.FullName == "Obfy.Runtime.<MethodCrypt>").ShouldBeTrue();
+        {
+            var crypt = libMod.Types.Single(t => t.FullName == "Obfy.Runtime.<MethodCrypt>");
+            var blobField = crypt.FindField("_blob").ShouldNotBeNull();
+            blobField.HasFieldRVA.ShouldBeTrue();
+            var blobAt = (int)libMod.Metadata.PEImage.ToFileOffset(blobField.RVA);
+            BinaryPrimitives.ReadInt32LittleEndian(outLibBytes.AsSpan(blobAt + MethodEncryptionMetadata.FormatVersionOffset))
+                .ShouldBe(MethodEncryptionMetadata.FormatVersion);
+        }
 
         var (exit, stdout, stderr) = RunNative(outExe);
         exit.ShouldBe(0, $"stdout={stdout}\nstderr={stderr}");

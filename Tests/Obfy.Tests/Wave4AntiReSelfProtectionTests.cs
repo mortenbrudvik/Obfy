@@ -540,6 +540,85 @@ public class Wave4AntiReSelfProtectionTests : IDisposable
         exit.ShouldBe(27, err);
     }
 
+    [Fact]
+    public async Task AntiTamper_VerifyInMemoryIl_ReservesCriticalHelpers_AndFoldsBridgeSecret()
+    {
+        var methodDefs = string.Join(Environment.NewLine, Enumerable.Range(0, 24)
+            .Select(i => $"    public static int M{i}(int x) => x + {i + 1};"));
+        var source = $$"""
+            public static class ManyBridgeMethods
+            {
+            {{methodDefs}}
+                public static string Label() => "OBFY-BRIDGE-IL-FOLD-9142";
+                public static int RunAll() => M0(1) + M23(1) + Label().Length;
+            }
+            """;
+
+        const string runnerSource = """
+            using System;
+            using System.IO;
+            using System.Runtime.Loader;
+
+            public static class Runner
+            {
+                public static int Main(string[] args)
+                {
+                    var mode = args[0];
+                    var path = args[1];
+                    var alc = new AssemblyLoadContext("w4-reserve", isCollectible: true);
+                    var asm = mode == "stream"
+                        ? alc.LoadFromStream(new MemoryStream(File.ReadAllBytes(path)))
+                        : alc.LoadFromAssemblyPath(path);
+                    return (int)asm.GetType("ManyBridgeMethods")!.GetMethod("RunAll")!.Invoke(null, null)!;
+                }
+            }
+            """;
+
+        var inputPath = CoreServicesTestSupport.CompileLibrary(_dir, "ReserveBridgeLib", source);
+        var outputPath = Path.Combine(_dir, "ReserveBridgeLib.obf.dll");
+        var runnerPath = CoreServicesTestSupport.CompileExe(_dir, "ReserveBridgeRunner", runnerSource);
+        WriteRuntimeConfig(runnerPath);
+
+        var settings = CoreServicesTestSupport.AllOff();
+        settings.StringEncryption.Enabled = true;
+        settings.Protection.AntiDebug = true;
+        settings.Protection.AntiDump = true;
+        settings.Protection.AntiTamper.Enabled = true;
+        settings.Protection.AntiTamper.VerifyInMemoryIl = true;
+        settings.Protection.AntiTamper.CheckModuleInitializer = true;
+
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var processor = container.Resolve<IAssemblyProcessor>();
+        var pipeline = container.Resolve<IObfuscationPipeline>();
+        var context = await processor.LoadAsync(inputPath, settings);
+        var result = await pipeline.ExecuteAsync(context);
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+
+        var selected = context.AntiTamperMetadata!.InMemoryIlMethods;
+        selected.Count.ShouldBe(16);
+        selected.ShouldContain(m => m.DeclaringType.Name == "<AntiTamper>" && m.Name == "Verify");
+        selected.ShouldContain(m => m.DeclaringType.Name == "<AntiDebug>" && m.Name == "Check");
+        selected.ShouldContain(m => m.DeclaringType.Name == "<AntiDump>" && m.Name == "Wipe");
+
+        await processor.SaveAsync(context, outputPath);
+
+        using (var saved = ModuleDefMD.Load(await File.ReadAllBytesAsync(outputPath)))
+        {
+            var at = saved.Types.Single(t => t.FullName == "Obfy.Runtime.<AntiTamper>");
+            var ilMethod = at.FindMethod("VerifyInMemoryIl").ShouldNotBeNull();
+            ilMethod.MethodSig.RetType.ShouldBeOfType<SZArraySig>()
+                .Next.ElementType.ShouldBe(ElementType.U1);
+            var ilBlob = at.FindField("_ilBlob").ShouldNotBeNull();
+            ilBlob.InitialValue.Length.ShouldBe(AntiTamperMetadata.IlBridgeBlobSize);
+        }
+
+        // M0(1)=2, M23(1)=25, Label().Length=24 => 51
+        var (diskExit, _, diskErr) = RunProcessCleanEnv(runnerPath, $"disk \"{outputPath}\"");
+        diskExit.ShouldBe(51, diskErr);
+        var (streamExit, _, streamErr) = RunProcessCleanEnv(runnerPath, $"stream \"{outputPath}\"");
+        streamExit.ShouldBe(51, streamErr);
+    }
+
     #endregion
 
     #region Helpers

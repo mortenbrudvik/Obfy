@@ -163,16 +163,17 @@ pwsh -NoProfile -File "$SCRIPT_DIR/Generate-BootstrapHeader.ps1" \
 cd "$SCRIPT_DIR"
 
 if [[ "$RID" == "linux-x64" ]]; then
-  cc -std=c11 -O2 -Wall -Wextra -Werror \
+  cc -std=c11 -O2 -Wall -Wextra -Werror -fvisibility=hidden \
     -DNETHOST_USE_AS_STATIC \
     -I"$NATIVE_DIR" \
     host_core.c host_posix.c \
     "$NATIVE_DIR/libnethost.a" \
     -ldl -lpthread -lstdc++ -lm \
     -o "$OUT_BIN"
+  strip --strip-all "$OUT_BIN"
 else
   # Leave template stub unsigned; NativePacker extends __LINKEDIT and ad-hoc signs after appending overlay.
-  cc -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 \
+  cc -std=c11 -O2 -Wall -Wextra -Werror -fvisibility=hidden -arch arm64 \
     -Wl,-no_adhoc_codesign \
     -DNETHOST_USE_AS_STATIC \
     -I"$NATIVE_DIR" \
@@ -180,6 +181,7 @@ else
     "$NATIVE_DIR/libnethost.a" \
     -lc++ -framework CoreFoundation \
     -o "$OUT_BIN"
+  strip -x "$OUT_BIN"
 fi
 
 chmod +x "$OUT_BIN"

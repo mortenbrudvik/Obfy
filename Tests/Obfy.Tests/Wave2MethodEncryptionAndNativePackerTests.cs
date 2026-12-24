@@ -75,28 +75,45 @@ public class Wave2MethodEncryptionAndNativePackerTests : IDisposable
         var pe2 = await File.ReadAllBytesAsync(out2);
         var coreBytes = await File.ReadAllBytesAsync(typeof(MethodEncryptionMetadata).Assembly.Location);
 
-        var magic = MethodEncryptionMetadata.Magic;
-        var magicAt1 = pe1.AsSpan().IndexOf(magic);
-        var magicAt2 = pe2.AsSpan().IndexOf(magic);
-        magicAt1.ShouldBeGreaterThanOrEqualTo(0);
-        magicAt2.ShouldBeGreaterThanOrEqualTo(0);
+        var legacyMagic = MethodEncryptionMetadata.Magic;
+        // Legacy fixed magic must NOT appear in either output or in Obfy.Core.dll.
+        pe1.AsSpan().IndexOf(legacyMagic).ShouldBe(-1);
+        pe2.AsSpan().IndexOf(legacyMagic).ShouldBe(-1);
+        coreBytes.AsSpan().IndexOf(legacyMagic).ShouldBe(-1);
 
-        // Obfy.Core.dll itself must not embed the literal 16-byte magic sentinel.
-        coreBytes.AsSpan().IndexOf(magic).ShouldBe(-1);
+        int blobOff1;
+        int blobOff2;
+        byte[] magic1;
+        byte[] magic2;
+        using (var mod1 = ModuleDefMD.Load(pe1))
+        {
+            var blobField = mod1.Types.Single(t => t.FullName == "Obfy.Runtime.<MethodCrypt>").FindField("_blob").ShouldNotBeNull();
+            blobOff1 = (int)mod1.Metadata.PEImage.ToFileOffset(blobField.RVA);
+            magic1 = pe1.AsSpan(blobOff1, MethodEncryptionMetadata.MagicLength).ToArray();
+        }
+        using (var mod2 = ModuleDefMD.Load(pe2))
+        {
+            var blobField = mod2.Types.Single(t => t.FullName == "Obfy.Runtime.<MethodCrypt>").FindField("_blob").ShouldNotBeNull();
+            blobOff2 = (int)mod2.Metadata.PEImage.ToFileOffset(blobField.RVA);
+            magic2 = pe2.AsSpan(blobOff2, MethodEncryptionMetadata.MagicLength).ToArray();
+        }
 
-        var count = BinaryPrimitives.ReadInt32LittleEndian(pe1.AsSpan(magicAt1 + MethodEncryptionMetadata.CountOffset));
-        var version = BinaryPrimitives.ReadInt32LittleEndian(pe1.AsSpan(magicAt1 + MethodEncryptionMetadata.FormatVersionOffset));
+        magic1.ShouldNotBe(magic2, "per-build random blob magic must differ across builds");
+        magic1.ShouldNotBe(legacyMagic.ToArray());
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(pe1.AsSpan(blobOff1 + MethodEncryptionMetadata.CountOffset));
+        var version = BinaryPrimitives.ReadInt32LittleEndian(pe1.AsSpan(blobOff1 + MethodEncryptionMetadata.FormatVersionOffset));
         count.ShouldBeGreaterThanOrEqualTo(2);
         version.ShouldBe(MethodEncryptionMetadata.FormatVersion);
 
         // Masked master keys must differ across runs (CSPRNG).
-        var maskedKey1 = pe1.AsSpan(magicAt1 + MethodEncryptionMetadata.MasterKeyOffset, MethodEncryptionMetadata.MasterKeySize);
-        var maskedKey2 = pe2.AsSpan(magicAt2 + MethodEncryptionMetadata.MasterKeyOffset, MethodEncryptionMetadata.MasterKeySize);
+        var maskedKey1 = pe1.AsSpan(blobOff1 + MethodEncryptionMetadata.MasterKeyOffset, MethodEncryptionMetadata.MasterKeySize);
+        var maskedKey2 = pe2.AsSpan(blobOff2 + MethodEncryptionMetadata.MasterKeyOffset, MethodEncryptionMetadata.MasterKeySize);
         maskedKey1.SequenceEqual(maskedKey2).ShouldBeFalse("CSPRNG master key must differ across builds");
 
         // The encrypted table bytes in PE must not contain plaintext method RVAs.
         var encryptedTable = pe1.AsSpan(
-            magicAt1 + MethodEncryptionMetadata.V2HeaderSize,
+            blobOff1 + MethodEncryptionMetadata.V2HeaderSize,
             count * MethodEncryptionMetadata.V2EntrySize);
         using (var mod = ModuleDefMD.Load(pe1))
         {
@@ -149,14 +166,7 @@ public class Wave2MethodEncryptionAndNativePackerTests : IDisposable
                     int sizeOfOptional = Marshal.ReadInt16(hinst, lfanew + 20);
                     int secTable = lfanew + 24 + sizeOfOptional;
 
-                    byte[] encoded =
-                    [
-                        0xF0, 0x20, 0x11, 0xA0, 0x76, 0x77, 0x12, 0xB6,
-                        0xDE, 0x56, 0xD7, 0x5C, 0x86, 0x39, 0x51, 0x1D
-                    ];
-                    byte[] magic = new byte[16];
-                    for (int k = 0; k < 16; k++)
-                        magic[k] = (byte)(encoded[k] ^ (byte)(0x41 + k * 13));
+                    byte[] magic = Convert.FromHexString(args[1]);
 
                     int found = -1;
                     for (int sec = 0; sec < numSections && found < 0; sec++)
@@ -225,12 +235,18 @@ public class Wave2MethodEncryptionAndNativePackerTests : IDisposable
         WriteRuntimeConfig(outputPath);
 
         var pe = await File.ReadAllBytesAsync(outputPath);
-        var magicAt = pe.AsSpan().IndexOf(MethodEncryptionMetadata.Magic);
-        magicAt.ShouldBeGreaterThanOrEqualTo(0);
-        var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(magicAt + MethodEncryptionMetadata.CountOffset));
+        pe.AsSpan().IndexOf(MethodEncryptionMetadata.Magic).ShouldBe(-1);
+        int blobAt;
+        using (var mod = ModuleDefMD.Load(pe))
+        {
+            var blobField = mod.Types.Single(t => t.FullName == "Obfy.Runtime.<MethodCrypt>").FindField("_blob").ShouldNotBeNull();
+            blobAt = (int)mod.Metadata.PEImage.ToFileOffset(blobField.RVA);
+        }
+        var magicHex = Convert.ToHexString(pe.AsSpan(blobAt, MethodEncryptionMetadata.MagicLength));
+        var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(blobAt + MethodEncryptionMetadata.CountOffset));
         count.ShouldBeGreaterThanOrEqualTo(2);
 
-        var (exit, stdout, stderr) = RunDotnet(outputPath, count.ToString());
+        var (exit, stdout, stderr) = RunDotnet(outputPath, $"{count} {magicHex}");
         exit.ShouldBe(0, $"stdout={stdout}\nstderr={stderr}");
         var expectedValue = (3 * 17) + (10 ^ 0x13) + 5;
         stdout.ShouldContain($"RESULT={expectedValue}");
@@ -352,17 +368,28 @@ public class Wave2MethodEncryptionAndNativePackerTests : IDisposable
         settings.Protection.MethodEncryption = true;
 
         using var container = CoreServicesTestSupport.BuildContainer();
-        var result = await container.Resolve<IObfuscationService>().ObfuscateAsync(inputPath, v2Path, settings);
+        var processor = container.Resolve<IAssemblyProcessor>();
+        var pipeline = container.Resolve<IObfuscationPipeline>();
+        var context = await processor.LoadAsync(inputPath, settings);
+        var result = await pipeline.ExecuteAsync(context);
         result.Success.ShouldBeTrue(result.ErrorMessage);
+        await processor.SaveAsync(context, v2Path);
 
-        // 1. v2 blob decrypts cleanly, scrubs [magicAt + 16 .. magicAt + 56 + count * 20), and executes via LoadFromStream.
+        // 1. Randomized v2 blob decrypts cleanly, scrubs [magicAt + 16 .. magicAt + 56 + count * 20), and executes via LoadFromStream.
+        var buildParams = context.MethodEncryptionParams.ShouldNotBeNull();
         var v2Bytes = await File.ReadAllBytesAsync(v2Path);
-        var magicAt = v2Bytes.AsSpan().IndexOf(MethodImageDecryptor.Magic);
+        v2Bytes.AsSpan().IndexOf(MethodImageDecryptor.Magic).ShouldBe(-1);
+        var magicAt = v2Bytes.AsSpan().IndexOf(buildParams.Magic);
         magicAt.ShouldBeGreaterThanOrEqualTo(0);
         var count = BinaryPrimitives.ReadInt32LittleEndian(v2Bytes.AsSpan(magicAt + MethodImageDecryptor.CountOffset));
         count.ShouldBeGreaterThan(0);
 
-        MethodImageDecryptor.Decrypt(v2Bytes);
+        MethodImageDecryptor.Decrypt(
+            v2Bytes,
+            buildParams.GetMagicCopy(),
+            buildParams.TableNonceLo,
+            buildParams.TableNonceHi,
+            buildParams.GetKeyMaskCopy());
         v2Bytes.AsSpan(
             magicAt + MethodImageDecryptor.MagicLength,
             (MethodImageDecryptor.V2HeaderSize - MethodImageDecryptor.MagicLength) + count * MethodImageDecryptor.V2EntrySize)
@@ -491,13 +518,19 @@ public class Wave2MethodEncryptionAndNativePackerTests : IDisposable
         WriteRuntimeConfig(outputPath);
 
         var pe = await File.ReadAllBytesAsync(outputPath);
-        pe.AsSpan().IndexOf(MethodEncryptionMetadata.Magic).ShouldBeGreaterThanOrEqualTo(0);
+        pe.AsSpan().IndexOf(MethodEncryptionMetadata.Magic).ShouldBe(-1);
 
         using (var mod = ModuleDefMD.Load(pe))
         {
             mod.Types.Any(t => t.FullName == "Obfy.Runtime.<MethodCrypt>").ShouldBeFalse();
             mod.Types.Any(t => t.FullName == "Obfy.Runtime.<AntiTamper>").ShouldBeFalse();
             mod.Types.Any(t => t.Name == "Logic").ShouldBeFalse();
+            mod.GetTypes()
+                .SelectMany(t => t.Fields)
+                .Any(f => f.HasFieldRVA &&
+                          f.InitialValue is { Length: >= MethodEncryptionMetadata.V2HeaderSize + MethodEncryptionMetadata.V2EntrySize } init &&
+                          BinaryPrimitives.ReadInt32LittleEndian(init.AsSpan(MethodEncryptionMetadata.FormatVersionOffset)) == MethodEncryptionMetadata.FormatVersion)
+                .ShouldBeTrue();
         }
 
         int expected = 0;

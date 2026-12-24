@@ -340,7 +340,9 @@ public class ClosedSetProcessor : IClosedSetProcessor
                         reportedAssemblyPath: finalDestPath,
                         methodEncryption: job.Context.MethodEncryptionMetadata,
                         deferRuntimeStaging: true,
-                        out var deferredRuntime);
+                        out var deferredRuntime,
+                        methodEncryptionParams: job.Context.MethodEncryptionParams,
+                        hostDigestMarker: job.Context.AntiTamperHostDigestMarker);
                     if (deferredRuntime is { } rt)
                     {
                         var destDir = Path.GetDirectoryName(Path.GetFullPath(finalDestPath)) ?? Path.GetFullPath(outputDirectory);
@@ -380,7 +382,10 @@ public class ClosedSetProcessor : IClosedSetProcessor
         finally
         {
             foreach (var job in jobs)
+            {
                 job.Context.MethodEncryptionMetadata?.ClearMasterKey();
+                job.Context.MethodEncryptionParams?.Clear();
+            }
 
             foreach (var item in loaded)
             {

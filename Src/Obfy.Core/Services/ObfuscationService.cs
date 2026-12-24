@@ -377,7 +377,9 @@ public class ObfuscationService : IObfuscationService
                     reportedAssemblyPath: effectiveOutput,
                     methodEncryption: context.MethodEncryptionMetadata,
                     deferRuntimeStaging: true,
-                    out deferredRuntime);
+                    out deferredRuntime,
+                    methodEncryptionParams: context.MethodEncryptionParams,
+                    hostDigestMarker: context.AntiTamperHostDigestMarker);
                 _logger.LogInformation("Packed output written");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -493,6 +495,7 @@ public class ObfuscationService : IObfuscationService
     private static void DisposeModule(PipelineContext context)
     {
         context.MethodEncryptionMetadata?.ClearMasterKey();
+        context.MethodEncryptionParams?.Clear();
         if (context.Module is IDisposable module)
         {
             module.Dispose();

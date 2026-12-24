@@ -1204,5 +1204,61 @@ public class Wave12CNativeOffloadTests : IDisposable
         });
     }
 
+    [Fact]
+    public async Task NativeOffload_TamperedHashBlob_FailsIntegrityBeforePopulateFns()
+    {
+        if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            return;
+
+        const string code = """
+            public static class Kernel
+            {
+                public static int Calc(int x, int y) => unchecked((x * 13) + (y ^ 0x5A));
+            }
+            """;
+
+        var input = CoreServicesTestSupport.CompileLibrary(_dir, "TamperHashLib", code);
+        var output = Path.Combine(_dir, "TamperHashLib.obf.dll");
+        var tampered = Path.Combine(_dir, "TamperHashLib.tampered.dll");
+
+        var settings = CoreServicesTestSupport.AllOff();
+        settings.Protection.NativeOffload = true;
+        settings.SymbolRenaming.Enabled = false;
+
+        var result = await RunObfuscateAsync(input, output, settings);
+        result.Success.ShouldBeTrue(result.ErrorMessage);
+
+        var bytes = await File.ReadAllBytesAsync(output);
+        using (var mod = ModuleDefMD.Load(bytes))
+        {
+            var helper = mod.Types.Single(t => t.FullName == "Obfy.Runtime.<NativeOffload>");
+            var hashField = helper.FindField("_h").ShouldNotBeNull();
+            hashField.InitialValue.Length.ShouldBe(64);
+            var fileOff = (int)mod.Metadata.PEImage.ToFileOffset(hashField.RVA);
+            var activeOff = OperatingSystem.IsWindows() ? 0 : 32;
+            bytes[fileOff + activeOff] ^= 0x01;
+
+            // Confirm Init verifies SHA-256 against _h and throws before VirtualProtect/mprotect and before storing _fns.
+            var initIns = helper.FindMethod("Init")!.Body.Instructions;
+            var hashIdx = initIns.ToList().FindIndex(i => i.OpCode == OpCodes.Ldsflda && Equals(i.Operand, hashField));
+            var rxIdx = initIns.ToList().FindIndex(i => i.Operand is IMethod m && m.Name == (OperatingSystem.IsWindows() ? "VirtualProtect" : "mprotect"));
+            var fnsIdx = initIns.ToList().FindIndex(i => i.OpCode == OpCodes.Stsfld && i.Operand is IField f && f.Name == "_fns");
+            hashIdx.ShouldBeGreaterThan(0);
+            rxIdx.ShouldBeGreaterThan(hashIdx);
+            fnsIdx.ShouldBeGreaterThan(rxIdx);
+        }
+
+        await File.WriteAllBytesAsync(tampered, bytes);
+        WithStreamLoadedAssembly(tampered, loaded =>
+        {
+            var ex = Should.Throw<TargetInvocationException>(() =>
+                loaded.GetType("Kernel")!.GetMethod("Calc")!.Invoke(null, [3, 4]));
+            var typeInit = ex.InnerException.ShouldBeOfType<TypeInitializationException>();
+            var inner = typeInit.InnerException.ShouldBeOfType<InvalidOperationException>();
+            inner.ShouldNotBeNull();
+            return 0;
+        });
+    }
+
     #endregion
 }

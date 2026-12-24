@@ -81,6 +81,8 @@ public sealed class AntiTamperPePostProcessor : IPePostProcessor
     private static void PatchInMemoryIlHash(string pePath, AntiTamperMetadata metadata)
     {
         var bytes = File.ReadAllBytes(pePath);
+        var hasBridge = metadata.IsIntegrityBridge;
+        var expectedIlBlobSize = hasBridge ? AntiTamperMetadata.IlBridgeBlobSize : AntiTamperMetadata.IlBlobSize;
         byte[] expectedIlHash;
         var ilHashOffset = -1;
         using (var loaded = ModuleDefMD.Load(bytes))
@@ -121,7 +123,7 @@ public sealed class AntiTamperPePostProcessor : IPePostProcessor
                     throw new InvalidOperationException($"Could not resolve anti-tamper IL blob field '{targetIlField.FullName}'.");
 
                 var ilBlobOffset = MethodBodyPeEncryptor.RvaToOffset(bytes, (uint)resolvedIlField.RVA);
-                if (ilBlobOffset < 0 || (long)ilBlobOffset + AntiTamperMetadata.IlBlobSize > bytes.Length)
+                if (ilBlobOffset < 0 || (long)ilBlobOffset + expectedIlBlobSize > bytes.Length)
                     throw new InvalidOperationException("Anti-tamper IL blob RVA maps outside the PE image.");
 
                 if (!bytes.AsSpan(ilBlobOffset, AntiTamperMetadata.IlMagicSize).SequenceEqual(metadata.IlHashMagic))
@@ -132,9 +134,14 @@ public sealed class AntiTamperPePostProcessor : IPePostProcessor
         }
 
         if (ilHashOffset < 0)
-            ilHashOffset = FindUniqueIlHashOffset(bytes, metadata.IlHashMagic);
+            ilHashOffset = FindUniqueIlHashOffset(bytes, metadata.IlHashMagic, expectedIlBlobSize);
 
         Buffer.BlockCopy(expectedIlHash, 0, bytes, ilHashOffset, AntiTamperMetadata.IlHashSize);
+        if (hasBridge)
+        {
+            for (var i = 0; i < AntiTamperMetadata.IlHashSize; i++)
+                bytes[ilHashOffset + AntiTamperMetadata.IlHashSize + i] ^= expectedIlHash[i];
+        }
         File.WriteAllBytes(pePath, bytes);
     }
 
@@ -160,10 +167,10 @@ public sealed class AntiTamperPePostProcessor : IPePostProcessor
         return null;
     }
 
-    private static int FindUniqueIlHashOffset(byte[] peBytes, byte[] magic)
+    private static int FindUniqueIlHashOffset(byte[] peBytes, byte[] magic, int expectedIlBlobSize)
     {
         var foundOffset = -1;
-        var maxStart = peBytes.Length - AntiTamperMetadata.IlBlobSize;
+        var maxStart = peBytes.Length - expectedIlBlobSize;
         for (var i = 0; i <= maxStart; i++)
         {
             if (!peBytes.AsSpan(i, magic.Length).SequenceEqual(magic))

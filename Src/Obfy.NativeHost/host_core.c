@@ -599,11 +599,20 @@ int obfy_compute_elf64_binding_hash(
     uint64_t strtab_size;
     uint8_t *strtab = NULL;
     uint8_t *scratch = NULL;
-    uint64_t text_off = 0ULL, text_size = 0ULL;
-    uint64_t rodata_off = 0ULL, rodata_size = 0ULL;
+    typedef struct ObfyHashRange
+    {
+        uint64_t offset;
+        uint64_t size;
+    } ObfyHashRange;
+
+    ObfyHashRange ranges[4];
+    size_t range_count = 0u;
     int found_text = 0;
     int found_rodata = 0;
+    int found_data_rel_ro = 0;
+    int found_init_array = 0;
     uint16_t i;
+    size_t r;
     ObfySha256Ctx sha;
     int ok = 0;
 
@@ -677,16 +686,42 @@ int obfy_compute_elf64_binding_hash(
             if (sh_size == 0ULL || sh_offset > file_size || sh_size > file_size - sh_offset)
                 goto cleanup;
             found_text = 1;
-            text_off = sh_offset;
-            text_size = sh_size;
+            ranges[range_count].offset = sh_offset;
+            ranges[range_count].size = sh_size;
+            range_count++;
         }
         else if (!found_rodata && strcmp(name, ".rodata") == 0)
         {
             if (sh_size == 0ULL || sh_offset > file_size || sh_size > file_size - sh_offset)
                 goto cleanup;
             found_rodata = 1;
-            rodata_off = sh_offset;
-            rodata_size = sh_size;
+            ranges[range_count].offset = sh_offset;
+            ranges[range_count].size = sh_size;
+            range_count++;
+        }
+        else if (!found_data_rel_ro && strcmp(name, ".data.rel.ro") == 0)
+        {
+            found_data_rel_ro = 1;
+            if (sh_size > 0ULL)
+            {
+                if (sh_offset > file_size || sh_size > file_size - sh_offset)
+                    goto cleanup;
+                ranges[range_count].offset = sh_offset;
+                ranges[range_count].size = sh_size;
+                range_count++;
+            }
+        }
+        else if (!found_init_array && strcmp(name, ".init_array") == 0)
+        {
+            found_init_array = 1;
+            if (sh_size > 0ULL)
+            {
+                if (sh_offset > file_size || sh_size > file_size - sh_offset)
+                    goto cleanup;
+                ranges[range_count].offset = sh_offset;
+                ranges[range_count].size = sh_size;
+                range_count++;
+            }
         }
     }
 
@@ -698,11 +733,13 @@ int obfy_compute_elf64_binding_hash(
         goto cleanup;
 
     obfy_sha256_init(&sha);
-    if (!obfy_sha256_hash_range(&sha, read_range, ctx, text_off, text_size, scratch, OBFY_HASH_CHUNK_SIZE) ||
-        !obfy_sha256_hash_range(&sha, read_range, ctx, rodata_off, rodata_size, scratch, OBFY_HASH_CHUNK_SIZE))
+    for (r = 0u; r < range_count; r++)
     {
-        obfy_secure_zero(&sha, sizeof(sha));
-        goto cleanup;
+        if (!obfy_sha256_hash_range(&sha, read_range, ctx, ranges[r].offset, ranges[r].size, scratch, OBFY_HASH_CHUNK_SIZE))
+        {
+            obfy_secure_zero(&sha, sizeof(sha));
+            goto cleanup;
+        }
     }
     obfy_sha256_final(&sha, out_hash);
     ok = 1;
@@ -741,10 +778,19 @@ int obfy_compute_macho64_binding_hash(
     uint32_t sizeofcmds;
     uint32_t consumed = 0u;
     uint32_t i;
-    uint64_t text_off = 0ULL, text_size = 0ULL;
-    uint64_t const_off = 0ULL, const_size = 0ULL;
+    typedef struct ObfyMachoRange
+    {
+        uint64_t offset;
+        uint64_t size;
+    } ObfyMachoRange;
+
+    ObfyMachoRange ranges[4];
+    size_t range_count = 0u;
     int found_text = 0;
-    int found_const = 0;
+    int found_text_const = 0;
+    int found_data_const = 0;
+    int found_mod_init_func = 0;
+    size_t r;
     uint8_t *scratch = NULL;
     ObfySha256Ctx sha;
     int ok = 0;
@@ -810,16 +856,61 @@ int obfy_compute_macho64_binding_hash(
                         if (sec_size == 0ULL || (uint64_t)sec_off > file_size || sec_size > file_size - (uint64_t)sec_off)
                             return 0;
                         found_text = 1;
-                        text_off = (uint64_t)sec_off;
-                        text_size = sec_size;
+                        ranges[range_count].offset = (uint64_t)sec_off;
+                        ranges[range_count].size = sec_size;
+                        range_count++;
                     }
-                    else if (!found_const && obfy_macho_name_eq((const char *)(sec + 0), "__const"))
+                    else if (!found_text_const && obfy_macho_name_eq((const char *)(sec + 0), "__const"))
                     {
-                        if (sec_size == 0ULL || (uint64_t)sec_off > file_size || sec_size > file_size - (uint64_t)sec_off)
-                            return 0;
-                        found_const = 1;
-                        const_off = (uint64_t)sec_off;
-                        const_size = sec_size;
+                        found_text_const = 1;
+                        if (sec_size > 0ULL)
+                        {
+                            if ((uint64_t)sec_off > file_size || sec_size > file_size - (uint64_t)sec_off)
+                                return 0;
+                            ranges[range_count].offset = (uint64_t)sec_off;
+                            ranges[range_count].size = sec_size;
+                            range_count++;
+                        }
+                    }
+                }
+            }
+            else if (obfy_macho_name_eq((const char *)(lc + 8), "__DATA_CONST"))
+            {
+                for (s = 0u; s < nsects; s++)
+                {
+                    uint8_t sec[80];
+                    uint64_t sec_size;
+                    uint32_t sec_off;
+
+                    if (!read_range(ctx, cmd_off + 72ULL + (uint64_t)s * 80ULL, sec, sizeof(sec)))
+                        return 0;
+
+                    sec_size = obfy_read_u64_le(sec + 40);
+                    sec_off = obfy_read_u32_le(sec + 48);
+
+                    if (!found_data_const && obfy_macho_name_eq((const char *)(sec + 0), "__const"))
+                    {
+                        found_data_const = 1;
+                        if (sec_size > 0ULL)
+                        {
+                            if ((uint64_t)sec_off > file_size || sec_size > file_size - (uint64_t)sec_off)
+                                return 0;
+                            ranges[range_count].offset = (uint64_t)sec_off;
+                            ranges[range_count].size = sec_size;
+                            range_count++;
+                        }
+                    }
+                    else if (!found_mod_init_func && obfy_macho_name_eq((const char *)(sec + 0), "__mod_init_func"))
+                    {
+                        found_mod_init_func = 1;
+                        if (sec_size > 0ULL)
+                        {
+                            if ((uint64_t)sec_off > file_size || sec_size > file_size - (uint64_t)sec_off)
+                                return 0;
+                            ranges[range_count].offset = (uint64_t)sec_off;
+                            ranges[range_count].size = sec_size;
+                            range_count++;
+                        }
                     }
                 }
             }
@@ -836,16 +927,13 @@ int obfy_compute_macho64_binding_hash(
         return 0;
 
     obfy_sha256_init(&sha);
-    if (!obfy_sha256_hash_range(&sha, read_range, ctx, text_off, text_size, scratch, OBFY_HASH_CHUNK_SIZE))
+    for (r = 0u; r < range_count; r++)
     {
-        obfy_secure_zero(&sha, sizeof(sha));
-        goto cleanup;
-    }
-    if (found_const &&
-        !obfy_sha256_hash_range(&sha, read_range, ctx, const_off, const_size, scratch, OBFY_HASH_CHUNK_SIZE))
-    {
-        obfy_secure_zero(&sha, sizeof(sha));
-        goto cleanup;
+        if (!obfy_sha256_hash_range(&sha, read_range, ctx, ranges[r].offset, ranges[r].size, scratch, OBFY_HASH_CHUNK_SIZE))
+        {
+            obfy_secure_zero(&sha, sizeof(sha));
+            goto cleanup;
+        }
     }
     obfy_sha256_final(&sha, out_hash);
     ok = 1;

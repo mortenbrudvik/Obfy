@@ -8,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Obfy.Core.DependencyInjection;
 using Obfy.Core.Models;
+using Obfy.Core.Pipeline;
 using Obfy.Core.Services;
 using Obfy.Runtime;
 using Shouldly;
@@ -65,23 +66,30 @@ public class MethodImageDecryptorTests
         {
             var input = Compile(source, dir, "MethodImageLib");
             var output = Path.Combine(dir, "MethodImageLib.obf.dll");
-            var result = await CreateService().ObfuscateAsync(input, output, new ObfySettings
+            var (processor, pipeline) = CreatePipeline();
+            var settings = new ObfySettings
             {
                 Level = ObfuscationLevel.Custom,
                 StringEncryption = { Enabled = false },
                 SymbolRenaming = { Enabled = false, PreservePublicApi = true },
                 Protection = { MethodEncryption = true }
-            });
+            };
+            var context = await processor.LoadAsync(input, settings);
+            var result = await pipeline.ExecuteAsync(context);
             result.Success.ShouldBeTrue(result.ErrorMessage);
+            await processor.SaveAsync(context, output);
 
+            var buildParams = context.MethodEncryptionParams.ShouldNotBeNull();
+            var magic = buildParams.GetMagicCopy();
+            var keyMask = buildParams.GetKeyMaskCopy();
             var encrypted = File.ReadAllBytes(output);
             var once = encrypted.ToArray();
-            MethodImageDecryptor.Decrypt(once);
-            once.SequenceEqual(encrypted).ShouldBeFalse("the decryptor should undo the method-body XOR");
+            MethodImageDecryptor.Decrypt(once, magic, buildParams.TableNonceLo, buildParams.TableNonceHi, keyMask);
+            once.SequenceEqual(encrypted).ShouldBeFalse("the decryptor should undo the method-body stream cipher");
             InvokeFromStream(once.ToArray()).ShouldBe(42);
 
             var twice = once.ToArray();
-            MethodImageDecryptor.Decrypt(twice);
+            MethodImageDecryptor.Decrypt(twice, magic, buildParams.TableNonceLo, buildParams.TableNonceHi, keyMask);
             twice.SequenceEqual(once).ShouldBeTrue("a second pass must leave the plaintext image alone");
             InvokeFromStream(twice).ShouldBe(42);
         }
@@ -112,21 +120,29 @@ public class MethodImageDecryptorTests
         {
             var input = Compile(source, dir, "DupMagicLib");
             var output = Path.Combine(dir, "DupMagicLib.obf.dll");
-            var result = await CreateService().ObfuscateAsync(input, output, new ObfySettings
+            var (processor, pipeline) = CreatePipeline();
+            var settings = new ObfySettings
             {
                 Level = ObfuscationLevel.Custom,
                 StringEncryption = { Enabled = false },
                 SymbolRenaming = { Enabled = false, PreservePublicApi = true },
                 Protection = { MethodEncryption = true }
-            });
+            };
+            var context = await processor.LoadAsync(input, settings);
+            var result = await pipeline.ExecuteAsync(context);
             result.Success.ShouldBeTrue(result.ErrorMessage);
+            await processor.SaveAsync(context, output);
 
+            var buildParams = context.MethodEncryptionParams.ShouldNotBeNull();
+            var magic = buildParams.GetMagicCopy();
+            var keyMask = buildParams.GetKeyMaskCopy();
             var encrypted = File.ReadAllBytes(output);
             var extended = new byte[encrypted.Length + MethodImageDecryptor.MagicLength + MethodImageDecryptor.HeaderBytes];
             Buffer.BlockCopy(encrypted, 0, extended, 0, encrypted.Length);
-            MethodImageDecryptor.Magic.CopyTo(extended.AsSpan(encrypted.Length));
+            magic.CopyTo(extended.AsSpan(encrypted.Length));
 
-            var ex = Should.Throw<InvalidOperationException>(() => MethodImageDecryptor.Decrypt(extended));
+            var ex = Should.Throw<InvalidOperationException>(() =>
+                MethodImageDecryptor.Decrypt(extended, magic, buildParams.TableNonceLo, buildParams.TableNonceHi, keyMask));
             ex.Message.ShouldContain("more than once");
         }
         finally
@@ -156,15 +172,22 @@ public class MethodImageDecryptorTests
         {
             var input = Compile(source, dir, "VirtTailLib");
             var output = Path.Combine(dir, "VirtTailLib.obf.dll");
-            var result = await CreateService().ObfuscateAsync(input, output, new ObfySettings
+            var (processor, pipeline) = CreatePipeline();
+            var settings = new ObfySettings
             {
                 Level = ObfuscationLevel.Custom,
                 StringEncryption = { Enabled = false },
                 SymbolRenaming = { Enabled = false, PreservePublicApi = true },
                 Protection = { MethodEncryption = true }
-            });
+            };
+            var context = await processor.LoadAsync(input, settings);
+            var result = await pipeline.ExecuteAsync(context);
             result.Success.ShouldBeTrue(result.ErrorMessage);
+            await processor.SaveAsync(context, output);
 
+            var buildParams = context.MethodEncryptionParams.ShouldNotBeNull();
+            var magic = buildParams.GetMagicCopy();
+            var keyMask = buildParams.GetKeyMaskCopy();
             var pe = File.ReadAllBytes(output);
             var lfanew = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(0x3C));
             var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(lfanew + 20));
@@ -174,11 +197,12 @@ public class MethodImageDecryptorTests
             // Grow VirtualSize past RawSize so an RVA in [virtAddr + rawSize, virtAddr + virtSize) exists only virtually.
             BinaryPrimitives.WriteUInt32LittleEndian(pe.AsSpan(firstSection + 8), rawSize + 0x200u);
 
-            var magicAt = pe.AsSpan().IndexOf(MethodImageDecryptor.Magic);
+            var magicAt = pe.AsSpan().IndexOf(magic);
             magicAt.ShouldBeGreaterThanOrEqualTo(0);
-            PatchV2FirstEntryRva(pe, magicAt, (_, _, _) => virtAddr + rawSize + 4u);
+            PatchV2FirstEntryRva(pe, magicAt, buildParams.TableNonceLo, buildParams.TableNonceHi, keyMask, (_, _, _) => virtAddr + rawSize + 4u);
 
-            var ex = Should.Throw<InvalidOperationException>(() => MethodImageDecryptor.Decrypt(pe));
+            var ex = Should.Throw<InvalidOperationException>(() =>
+                MethodImageDecryptor.Decrypt(pe, magic, buildParams.TableNonceLo, buildParams.TableNonceHi, keyMask));
             ex.Message.ShouldContain("Could not map method RVA");
         }
         finally
@@ -208,15 +232,22 @@ public class MethodImageDecryptorTests
         {
             var input = Compile(source, dir, "RawSpanLib");
             var output = Path.Combine(dir, "RawSpanLib.obf.dll");
-            var result = await CreateService().ObfuscateAsync(input, output, new ObfySettings
+            var (processor, pipeline) = CreatePipeline();
+            var settings = new ObfySettings
             {
                 Level = ObfuscationLevel.Custom,
                 StringEncryption = { Enabled = false },
                 SymbolRenaming = { Enabled = false, PreservePublicApi = true },
                 Protection = { MethodEncryption = true }
-            });
+            };
+            var context = await processor.LoadAsync(input, settings);
+            var result = await pipeline.ExecuteAsync(context);
             result.Success.ShouldBeTrue(result.ErrorMessage);
+            await processor.SaveAsync(context, output);
 
+            var buildParams = context.MethodEncryptionParams.ShouldNotBeNull();
+            var magic = buildParams.GetMagicCopy();
+            var keyMask = buildParams.GetKeyMaskCopy();
             var pe = File.ReadAllBytes(output);
             var lfanew = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(0x3C));
             var sizeOfOptional = BinaryPrimitives.ReadUInt16LittleEndian(pe.AsSpan(lfanew + 20));
@@ -226,9 +257,9 @@ public class MethodImageDecryptorTests
             var rawPtr = BinaryPrimitives.ReadUInt32LittleEndian(pe.AsSpan(firstSection + 20));
             rawSize.ShouldBeGreaterThan(2u);
 
-            var magicAt = pe.AsSpan().IndexOf(MethodImageDecryptor.Magic);
+            var magicAt = pe.AsSpan().IndexOf(magic);
             magicAt.ShouldBeGreaterThanOrEqualTo(0);
-            PatchV2FirstEntryRva(pe, magicAt, (_, headerSize, ilSize) =>
+            PatchV2FirstEntryRva(pe, magicAt, buildParams.TableNonceLo, buildParams.TableNonceHi, keyMask, (_, headerSize, ilSize) =>
             {
                 (headerSize + ilSize).ShouldBeGreaterThan(2);
                 // Keep the full body within pe.Length so only the section RawSize bound triggers.
@@ -237,7 +268,8 @@ public class MethodImageDecryptorTests
                 return virtAddr + rawSize - 2u;
             });
 
-            var ex = Should.Throw<InvalidOperationException>(() => MethodImageDecryptor.Decrypt(pe));
+            var ex = Should.Throw<InvalidOperationException>(() =>
+                MethodImageDecryptor.Decrypt(pe, magic, buildParams.TableNonceLo, buildParams.TableNonceHi, keyMask));
             ex.Message.ShouldContain("Could not map method RVA");
         }
         finally
@@ -246,27 +278,29 @@ public class MethodImageDecryptorTests
         }
     }
 
-    private static void PatchV2FirstEntryRva(byte[] pe, int magicAt, Func<uint, int, int, uint> nextRva)
+    private static void PatchV2FirstEntryRva(
+        byte[] pe,
+        int magicAt,
+        uint tableNonceLo,
+        uint tableNonceHi,
+        byte[] keyMask,
+        Func<uint, int, int, uint> nextRva)
     {
         var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(magicAt + MethodImageDecryptor.CountOffset));
         var formatVersion = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(magicAt + MethodImageDecryptor.FormatVersionOffset));
         formatVersion.ShouldBe(MethodImageDecryptor.FormatVersion);
         count.ShouldBeGreaterThan(0);
 
-        var magic = MethodImageDecryptor.Magic;
         var masterKey = new byte[MethodImageDecryptor.MasterKeySize];
         for (var k = 0; k < masterKey.Length; k++)
-        {
-            var mask = (byte)(magic[k & 15] ^ ((k * 37 + 0xA5) & 0xFF));
-            masterKey[k] = (byte)(pe[magicAt + MethodImageDecryptor.MasterKeyOffset + k] ^ mask);
-        }
+            masterKey[k] = (byte)(pe[magicAt + MethodImageDecryptor.MasterKeyOffset + k] ^ keyMask[k]);
 
         var tableStart = magicAt + MethodImageDecryptor.V2HeaderSize;
         var table = new byte[count * MethodImageDecryptor.V2EntrySize];
         for (var k = 0; k < table.Length; k++)
         {
             table[k] = (byte)(pe[tableStart + k] ^ MethodImageDecryptor.KeyStreamByte(
-                masterKey, k, MethodImageDecryptor.TableNonceLo, MethodImageDecryptor.TableNonceHi));
+                masterKey, k, tableNonceLo, tableNonceHi));
         }
 
         var rva = BinaryPrimitives.ReadUInt32LittleEndian(table.AsSpan(0));
@@ -277,7 +311,7 @@ public class MethodImageDecryptorTests
         for (var k = 0; k < table.Length; k++)
         {
             pe[tableStart + k] = (byte)(table[k] ^ MethodImageDecryptor.KeyStreamByte(
-                masterKey, k, MethodImageDecryptor.TableNonceLo, MethodImageDecryptor.TableNonceHi));
+                masterKey, k, tableNonceLo, tableNonceHi));
         }
     }
 
@@ -313,11 +347,12 @@ public class MethodImageDecryptorTests
         return path;
     }
 
-    private static IObfuscationService CreateService()
+    private static (IAssemblyProcessor Processor, IObfuscationPipeline Pipeline) CreatePipeline()
     {
         var builder = new ContainerBuilder();
         builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
         builder.RegisterModule<ObfuscationModule>();
-        return builder.Build().Resolve<IObfuscationService>();
+        var container = builder.Build();
+        return (container.Resolve<IAssemblyProcessor>(), container.Resolve<IObfuscationPipeline>());
     }
 }

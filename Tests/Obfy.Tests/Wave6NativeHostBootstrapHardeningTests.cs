@@ -618,12 +618,163 @@ public class Wave6NativeHostBootstrapHardeningTests : IDisposable
         }
 
         await File.WriteAllBytesAsync(tamperedPacked, peBytes);
-        NativePacker.Pack(tamperedPacked, prePackSettings, prePackInput);
+        NativePacker.Pack(
+            tamperedPacked,
+            prePackSettings,
+            prePackInput,
+            context.MethodEncryptionMetadata,
+            selfContainedOutputDirectory: null,
+            deferRuntimeStaging: false,
+            out _,
+            context.MethodEncryptionParams,
+            context.AntiTamperHostDigestMarker);
 
         var (tamperExit, tamperOut, tamperErr) = RunNative(tamperedPacked);
         tamperExit.ShouldNotBe(0);
         tamperOut.ShouldNotContain("LABEL=OBFY-WAVE6-PACKED-INTEGRITY-SECRET-8821");
         tamperErr.ShouldContain("Obfy anti-tamper: assembly integrity check failed");
+    }
+
+    [Fact]
+    public async Task PackedBootstrap_ObfyPackedRun_UnwrapsOm3Envelope_AndPinnedHostDigestRejectsMismatch()
+    {
+        const string source = """
+            using System;
+            public static class SecretCalc
+            {
+                public static int Compute(int x) => x * 6 + 6;
+            }
+            public static class Program
+            {
+                public static int Main() => SecretCalc.Compute(6);
+            }
+            """;
+
+        var inputPath = CoreServicesTestSupport.CompileExe(_dir, "Om3App", source);
+        var outputPath = Path.Combine(_dir, "Om3App.prepack.exe");
+        var packedOut = Path.Combine(_dir, "Om3App.packed.exe");
+
+        var settings = CoreServicesTestSupport.AllOff();
+        settings.Protection.MethodEncryption = true;
+        settings.Protection.AntiTamper.Enabled = true;
+        settings.Protection.AntiTamper.CheckEntryPoint = true;
+        settings.Protection.AntiTamper.CheckModuleInitializer = true;
+        settings.Packing.Enabled = true;
+        settings.Packing.Rid = "win-x64";
+
+        using var container = CoreServicesTestSupport.BuildContainer();
+        var processor = container.Resolve<IAssemblyProcessor>();
+        var pipeline = container.Resolve<IObfuscationPipeline>();
+        var context = await processor.LoadAsync(inputPath, settings);
+        var pipeRes = await pipeline.ExecuteAsync(context);
+        pipeRes.Success.ShouldBeTrue(pipeRes.ErrorMessage);
+        await processor.SaveAsync(context, outputPath);
+
+        context.MethodEncryptionParams.ShouldNotBeNull();
+        context.AntiTamperHostDigestMarker.ShouldNotBeNull();
+
+        File.Copy(outputPath, packedOut, overwrite: true);
+        NativePacker.Pack(
+            packedOut,
+            settings,
+            inputPath,
+            context.MethodEncryptionMetadata,
+            selfContainedOutputDirectory: null,
+            deferRuntimeStaging: false,
+            out _,
+            context.MethodEncryptionParams,
+            context.AntiTamperHostDigestMarker);
+
+        var packedBytes = await File.ReadAllBytesAsync(packedOut);
+        var overlayOffset = -1;
+        for (var i = 0; i <= packedBytes.Length - NativePacker.OverlayHeader.Size; i++)
+        {
+            if (packedBytes.AsSpan(i, NativePacker.Magic.Length).SequenceEqual(NativePacker.Magic) &&
+                NativePacker.IsValidHeader(packedBytes.AsSpan(i, NativePacker.OverlayHeader.Size), i, packedBytes.Length))
+            {
+                overlayOffset = i;
+                break;
+            }
+        }
+        overlayOffset.ShouldBeGreaterThan(0);
+        var header = packedBytes.AsSpan(overlayOffset, NativePacker.OverlayHeader.Size);
+        var payloadLen = (int)BinaryPrimitives.ReadUInt32LittleEndian(header[NativePacker.OverlayHeader.PayloadLengthOffset..]);
+        var bindingHash = NativePacker.ComputeHostBindingHash(packedBytes.AsSpan(0, overlayOffset));
+        var overlayKey = NativePacker.ReconstructKey(header, bindingHash);
+        var plainEnvelope = new byte[payloadLen];
+        using (var aes = new AesGcm(overlayKey, NativePacker.OverlayHeader.TagSize))
+        {
+            aes.Decrypt(
+                header.Slice(NativePacker.OverlayHeader.NonceOffset, NativePacker.OverlayHeader.NonceSize),
+                packedBytes.AsSpan(overlayOffset + NativePacker.OverlayHeader.Size, payloadLen),
+                header.Slice(NativePacker.OverlayHeader.TagOffset, NativePacker.OverlayHeader.TagSize),
+                plainEnvelope,
+                header[..NativePacker.OverlayHeader.AadSize]);
+        }
+
+        plainEnvelope[0].ShouldBe((byte)0x4F);
+        plainEnvelope[1].ShouldBe((byte)0x4D);
+        plainEnvelope[2].ShouldBe((byte)0x33);
+        plainEnvelope[3].ShouldBe((byte)0x01);
+
+        var alc = new AssemblyLoadContext($"wave2a-om3-{Guid.NewGuid():N}", isCollectible: true);
+        var prevDigest = AppContext.GetData("Obfy.PackedHostDigest");
+        try
+        {
+            var bootstrap = CompileBootstrapToAlc(alc);
+            var runMethod = bootstrap.GetType("Obfy.Runtime.PackedBootstrap")!
+                .GetMethod("ObfyPackedRun", BindingFlags.Public | BindingFlags.Static)!;
+            var run = Marshal.GetDelegateForFunctionPointer<ObfyPackedRunDelegate>(
+                runMethod.MethodHandle.GetFunctionPointer());
+
+            var payloadPtr = Marshal.AllocHGlobal(plainEnvelope.Length);
+            var digestPtr = Marshal.AllocHGlobal(bindingHash.Length);
+            try
+            {
+                // First verify exact bindingHash succeeds (6*6+6 = 42).
+                Marshal.Copy(plainEnvelope, 0, payloadPtr, plainEnvelope.Length);
+                Marshal.Copy(bindingHash, 0, digestPtr, bindingHash.Length);
+                run(payloadPtr, plainEnvelope.Length, digestPtr, bindingHash.Length).ShouldBe(42);
+
+                // Also verify a mismatched 64-hex digest is rejected by VerifyPackedHostDigest in the stamped PE.
+                var peOnly = plainEnvelope.AsSpan(60).ToArray();
+                Obfy.Runtime.MethodImageDecryptor.Decrypt(
+                    peOnly,
+                    context.MethodEncryptionParams!.GetMagicCopy(),
+                    context.MethodEncryptionParams.TableNonceLo,
+                    context.MethodEncryptionParams.TableNonceHi,
+                    context.MethodEncryptionParams.GetKeyMaskCopy());
+                var checkAlc = new AssemblyLoadContext($"wave2a-pin-{Guid.NewGuid():N}", isCollectible: true);
+                try
+                {
+                    var loaded = checkAlc.LoadFromStream(new MemoryStream(peOnly, writable: false));
+                    var atType = loaded.GetType("Obfy.Runtime.<AntiTamper>")!;
+                    var verifyHost = atType.GetMethod("VerifyPackedHostDigest", BindingFlags.NonPublic | BindingFlags.Static)!;
+
+                    AppContext.SetData("Obfy.PackedHostDigest", Convert.ToHexString(bindingHash).ToLowerInvariant());
+                    ((bool)verifyHost.Invoke(null, null)!).ShouldBeTrue();
+
+                    var wrongHash = (byte[])bindingHash.Clone();
+                    wrongHash[0] ^= 0xFF;
+                    AppContext.SetData("Obfy.PackedHostDigest", Convert.ToHexString(wrongHash).ToLowerInvariant());
+                    ((bool)verifyHost.Invoke(null, null)!).ShouldBeFalse();
+                }
+                finally
+                {
+                    checkAlc.Unload();
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(payloadPtr);
+                Marshal.FreeHGlobal(digestPtr);
+            }
+        }
+        finally
+        {
+            AppContext.SetData("Obfy.PackedHostDigest", prevDigest);
+            alc.Unload();
+        }
     }
 
     #region Helpers

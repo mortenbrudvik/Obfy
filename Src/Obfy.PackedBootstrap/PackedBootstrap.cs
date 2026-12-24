@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
@@ -17,6 +18,7 @@ public static class PackedBootstrap
 {
     private const string HostDigestAppContextKey = "Obfy.PackedHostDigest";
     private const int HostDigestLength = 32;
+    private const int MethodCryptEnvelopeSize = 60;
     private static int _resolvingHooked;
     private static string[]? s_posixArgs;
 
@@ -79,6 +81,9 @@ public static class PackedBootstrap
             AppContext.SetData(HostDigestAppContextKey, digestHex);
 
             var bytes = GC.AllocateArray<byte>(length, pinned: true);
+            byte[]? peBytes = null;
+            byte[]? mcMagic = null;
+            byte[]? mcKeyMask = null;
             Assembly assembly;
             try
             {
@@ -93,18 +98,49 @@ public static class PackedBootstrap
                     ZeroUnmanagedMemory(payload, length);
                 }
 
-                // Overlay decryption has already produced the managed PE. Method IL is still XOR'd,
+                // Overlay decryption yields either an optional 60-byte OM3\x01 descriptor + PE,
+                // or a legacy plain PE starting with MZ. Method IL is still stream-cipher encrypted,
                 // and LoadFromStream does not map a module the in-assembly decryptor can patch.
-                MethodImageDecryptor.Decrypt(bytes);
+                byte[] imageBytes;
+                if (bytes.Length > MethodCryptEnvelopeSize &&
+                    bytes[0] == 0x4F && bytes[1] == 0x4D && bytes[2] == 0x33 && bytes[3] == 0x01)
+                {
+                    mcMagic = GC.AllocateArray<byte>(MethodImageDecryptor.MagicLength, pinned: true);
+                    mcKeyMask = GC.AllocateArray<byte>(MethodImageDecryptor.MasterKeySize, pinned: true);
+                    Buffer.BlockCopy(bytes, 4, mcMagic, 0, MethodImageDecryptor.MagicLength);
+                    var nonceLo = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(20, 4));
+                    var nonceHi = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(24, 4));
+                    Buffer.BlockCopy(bytes, 28, mcKeyMask, 0, MethodImageDecryptor.MasterKeySize);
+
+                    peBytes = GC.AllocateArray<byte>(bytes.Length - MethodCryptEnvelopeSize, pinned: true);
+                    Buffer.BlockCopy(bytes, MethodCryptEnvelopeSize, peBytes, 0, peBytes.Length);
+                    CryptographicOperations.ZeroMemory(bytes);
+
+                    MethodImageDecryptor.Decrypt(peBytes, mcMagic, nonceLo, nonceHi, mcKeyMask);
+                    CryptographicOperations.ZeroMemory(mcMagic);
+                    CryptographicOperations.ZeroMemory(mcKeyMask);
+                    imageBytes = peBytes;
+                }
+                else
+                {
+                    MethodImageDecryptor.Decrypt(bytes);
+                    imageBytes = bytes;
+                }
 
                 var alc = AssemblyLoadContext.Default;
                 RegisterDefaultResolvers(alc);
 
-                using var ms = new MemoryStream(bytes, writable: false);
+                using var ms = new MemoryStream(imageBytes, writable: false);
                 assembly = alc.LoadFromStream(ms);
             }
             finally
             {
+                if (mcMagic is not null)
+                    CryptographicOperations.ZeroMemory(mcMagic);
+                if (mcKeyMask is not null)
+                    CryptographicOperations.ZeroMemory(mcKeyMask);
+                if (peBytes is not null)
+                    CryptographicOperations.ZeroMemory(peBytes);
                 CryptographicOperations.ZeroMemory(bytes);
             }
 

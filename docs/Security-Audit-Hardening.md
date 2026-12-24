@@ -39,7 +39,7 @@ Both protected outputs (`out-dll` and `out-packed`) executed cleanly and produce
 | Wave | Focus | Status | Items |
 | --- | --- | --- | --- |
 | Wave 1 | Managed Leak & Fingerprint Elimination | `Done` | `AUD-001`–`AUD-006` |
-| Wave 2 | NativeHost, Packer & Runtime Integrity Hardening | `Planned` | `AUD-007`–`AUD-013` |
+| Wave 2 | NativeHost, Packer & Runtime Integrity Hardening | `Done` | `AUD-007`–`AUD-013` |
 | Wave 3 | Deep VM, CFF, MBA & x64 Diversification | `Planned` | `AUD-014`–`AUD-018` |
 
 ### Hardening Wave 1 — Managed Leak & Fingerprint Elimination (`Done`)
@@ -53,7 +53,7 @@ Both protected outputs (`out-dll` and `out-packed`) executed cleanly and produce
 | `AUD-005` | Memory Protection / API Loading | Switch non-executable memory writes in `AntiDumpObfuscator.Wipe` and `MethodEncryptionObfuscator` from `PAGE_EXECUTE_READWRITE` (`0x40`) to `PAGE_READWRITE` (`0x04`); load `dbgcore.dll` via `LoadLibraryExW(LOAD_LIBRARY_SEARCH_SYSTEM32)` fallback. |
 | `AUD-006` | PE Post-Processing | Remove `AntiMetadataPePostProcessor` self-fingerprints: avoid forcing `\| 0x80` on 100% of DOS stub bytes, randomize decoy stream count (`1–3`) and size (`32–256` bytes), and explicitly zero the PE Debug Directory if present. |
 
-### Hardening Wave 2 — NativeHost, Packer & Runtime Integrity Hardening (`Planned`)
+### Hardening Wave 2 — NativeHost, Packer & Runtime Integrity Hardening (`Done`)
 
 | ID | Area | Finding & Hardening Action |
 | --- | --- | --- |

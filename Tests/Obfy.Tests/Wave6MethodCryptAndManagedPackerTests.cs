@@ -182,16 +182,16 @@ public sealed class Wave6MethodCryptAndManagedPackerTests : IDisposable
         serviceResult.Success.ShouldBeTrue(serviceResult.ErrorMessage);
 
         var pe = await File.ReadAllBytesAsync(outputPath);
-        var magicAt = pe.AsSpan().IndexOf(MethodEncryptionMetadata.Magic);
-        magicAt.ShouldBeGreaterThanOrEqualTo(0);
-
-        var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(magicAt + MethodEncryptionMetadata.CountOffset));
-        var version = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(magicAt + MethodEncryptionMetadata.FormatVersionOffset));
-        count.ShouldBeGreaterThanOrEqualTo(5);
-        version.ShouldBe(MethodEncryptionMetadata.FormatVersion);
+        pe.AsSpan().IndexOf(MethodEncryptionMetadata.Magic).ShouldBe(-1);
 
         using var outMod = ModuleDefMD.Load(pe);
         var crypt = outMod.Types.Single(t => t.FullName == "Obfy.Runtime.<MethodCrypt>");
+        var blobField = crypt.FindField("_blob").ShouldNotBeNull();
+        var blobAt = (int)outMod.Metadata.PEImage.ToFileOffset(blobField.RVA);
+        var count = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(blobAt + MethodEncryptionMetadata.CountOffset));
+        var version = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(blobAt + MethodEncryptionMetadata.FormatVersionOffset));
+        count.ShouldBeGreaterThanOrEqualTo(5);
+        version.ShouldBe(MethodEncryptionMetadata.FormatVersion);
         crypt.FindMethod("DecryptBodies").ShouldBeNull();
         var decryptGroup = crypt.FindMethod("DecryptGroup").ShouldNotBeNull();
         decryptGroup.MethodSig.Params.Count.ShouldBe(3);
@@ -350,7 +350,7 @@ public sealed class Wave6MethodCryptAndManagedPackerTests : IDisposable
             blobRva = (int)blobField.RVA;
             var blobFileOff = (int)mod.Metadata.PEImage.ToFileOffset(blobField.RVA);
             pe.AsSpan(blobFileOff, MethodEncryptionMetadata.MagicLength)
-                .SequenceEqual(MethodEncryptionMetadata.Magic).ShouldBeTrue();
+                .SequenceEqual(MethodEncryptionMetadata.Magic).ShouldBeFalse();
             totalCount = BinaryPrimitives.ReadInt32LittleEndian(pe.AsSpan(blobFileOff + MethodEncryptionMetadata.CountOffset));
 
             var usedMethod = mod.Types.Single(t => t.Name == "UsedType").FindMethod("Compute").ShouldNotBeNull();

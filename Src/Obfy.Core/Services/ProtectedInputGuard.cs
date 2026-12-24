@@ -198,6 +198,8 @@ internal static class ProtectedInputGuard
         var hasMmap = false;
         var hasMprotect = false;
         var threeIntToStringCount = 0;
+        var hasMethodCryptKeyByte = false;
+        var hasMethodCryptReadUInt32 = false;
 
         foreach (var method in type.Methods)
         {
@@ -296,6 +298,10 @@ internal static class ProtectedInputGuard
                             break;
                     }
                 }
+                else if (IsByteArraySig(p0) && p1?.ElementType == ElementType.I4 && ret.ElementType == ElementType.U4)
+                {
+                    hasMethodCryptReadUInt32 = true;
+                }
             }
             else if (sig.Params.Count == 3)
             {
@@ -308,6 +314,21 @@ internal static class ProtectedInputGuard
                     ret.ElementType == ElementType.String)
                 {
                     threeIntToStringCount++;
+                }
+            }
+            else if (sig.Params.Count == 4)
+            {
+                var p0 = sig.Params[0]?.RemovePinnedAndModifiers();
+                var p1 = sig.Params[1]?.RemovePinnedAndModifiers();
+                var p2 = sig.Params[2]?.RemovePinnedAndModifiers();
+                var p3 = sig.Params[3]?.RemovePinnedAndModifiers();
+                if (IsByteArraySig(p0) &&
+                    p1?.ElementType == ElementType.I4 &&
+                    p2?.ElementType == ElementType.U4 &&
+                    p3?.ElementType == ElementType.U4 &&
+                    ret.ElementType == ElementType.U1)
+                {
+                    hasMethodCryptKeyByte = true;
                 }
             }
         }
@@ -363,7 +384,13 @@ internal static class ProtectedInputGuard
             hasMmap &&
             hasMprotect;
 
-        return isStringDecryptor || isConstantDecryptor || isVirtualizationVm || isUnmanagedStringDecryptor || isNativeOffloadHelper;
+        var isMethodCryptHelper =
+            hasRvaBlob &&
+            hasVirtualProtect &&
+            hasMethodCryptKeyByte &&
+            hasMethodCryptReadUInt32;
+
+        return isStringDecryptor || isConstantDecryptor || isVirtualizationVm || isUnmanagedStringDecryptor || isNativeOffloadHelper || isMethodCryptHelper;
     }
 
     private static bool IsByteArraySig(TypeSig? sig) => IsArrayOf(sig, ElementType.U1);

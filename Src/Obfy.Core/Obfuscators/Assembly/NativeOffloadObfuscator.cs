@@ -125,9 +125,18 @@ public class NativeOffloadObfuscator : IObfuscator
             Buffer.BlockCopy(sysvBlob, 0, combined, win64Blob.Length, sysvBlob.Length);
 
             var key = RandomNumberGenerator.GetBytes(KeySize);
+            var win64Hash = SHA256.HashData(win64Blob);
+            var sysvHash = SHA256.HashData(sysvBlob);
+            var maskedHashes = new byte[KeySize * 2];
             byte[] encryptedBlob;
             try
             {
+                for (var i = 0; i < KeySize; i++)
+                {
+                    maskedHashes[i] = (byte)(win64Hash[i] ^ key[i]);
+                    maskedHashes[KeySize + i] = (byte)(sysvHash[i] ^ key[i]);
+                }
+
                 encryptedBlob = EncryptionHelper.EncryptBytesSaltedXor(combined, key);
 
                 // AntiTamper runs at priority 22 before NativeOffload (23), so bind directly to UnmaskKey when active.
@@ -144,6 +153,7 @@ public class NativeOffloadObfuscator : IObfuscator
                 var helperType = InjectRuntimeHelper(
                     module,
                     encryptedBlob,
+                    maskedHashes,
                     win64Blob.Length,
                     sysvBlob.Length,
                     win64Offsets,
@@ -171,6 +181,8 @@ public class NativeOffloadObfuscator : IObfuscator
             finally
             {
                 CryptographicOperations.ZeroMemory(key);
+                CryptographicOperations.ZeroMemory(win64Hash);
+                CryptographicOperations.ZeroMemory(sysvHash);
                 CryptographicOperations.ZeroMemory(combined);
             }
 
@@ -345,6 +357,7 @@ public class NativeOffloadObfuscator : IObfuscator
     private static TypeDef InjectRuntimeHelper(
         ModuleDef module,
         byte[] encryptedBlob,
+        byte[] maskedHashes,
         int win64Len,
         int sysvLen,
         int[] win64Offsets,
@@ -381,6 +394,26 @@ public class NativeOffloadObfuscator : IObfuscator
             InitialValue = encryptedBlob
         };
         typeDef.Fields.Add(blobField);
+
+        var hashBlobType = new TypeDefUser(
+            "Obfy.Runtime",
+            "<NativeOffloadHashBlob>",
+            FrameworkReferences.Type(module, "System", "ValueType"))
+        {
+            Attributes = TypeAttributes.NestedPrivate | TypeAttributes.ExplicitLayout |
+                         TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            ClassLayout = new ClassLayoutUser(1, (uint)maskedHashes.Length)
+        };
+        typeDef.NestedTypes.Add(hashBlobType);
+
+        var hashBlobField = new FieldDefUser(
+            "_h",
+            new FieldSig(new ValueTypeSig(hashBlobType)),
+            FieldAttributes.Private | FieldAttributes.Static | FieldAttributes.HasFieldRVA)
+        {
+            InitialValue = maskedHashes
+        };
+        typeDef.Fields.Add(hashBlobField);
 
         var keyField = new FieldDefUser(
             "_k",
@@ -458,6 +491,7 @@ public class NativeOffloadObfuscator : IObfuscator
         var initMethod = CreateInitMethod(
             module,
             blobField,
+            hashBlobField,
             keyField,
             fnsField,
             win64Len,
@@ -525,6 +559,7 @@ public class NativeOffloadObfuscator : IObfuscator
     private static MethodDef CreateInitMethod(
         ModuleDef module,
         FieldDef blobField,
+        FieldDef hashBlobField,
         FieldDef keyField,
         FieldDef fnsField,
         int win64Len,
@@ -547,6 +582,9 @@ public class NativeOffloadObfuscator : IObfuscator
         var arrayType = FrameworkReferences.Type(module, "System", "Array");
         var pnsType = FrameworkReferences.Type(module, "System", "PlatformNotSupportedException");
         var invalidOpType = FrameworkReferences.Type(module, "System", "InvalidOperationException");
+        var sha256Type = FrameworkReferences.Type(module, "System.Security.Cryptography", "SHA256");
+        var disposableType = FrameworkReferences.Type(module, "System", "IDisposable");
+        var byteArraySig = new SZArraySig(module.CorLibTypes.Byte);
 
         var getPtrSize = new MemberRefUser(
             module, "get_Size", MethodSig.CreateStatic(module.CorLibTypes.Int32), intPtrType);
@@ -560,12 +598,22 @@ public class NativeOffloadObfuscator : IObfuscator
             module, "ReadByte", MethodSig.CreateStatic(module.CorLibTypes.Byte, module.CorLibTypes.IntPtr, module.CorLibTypes.Int32), marshalType);
         var writeByte = new MemberRefUser(
             module, "WriteByte", MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.IntPtr, module.CorLibTypes.Int32, module.CorLibTypes.Byte), marshalType);
+        var marshalCopy = new MemberRefUser(
+            module, "Copy", MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.IntPtr, byteArraySig, module.CorLibTypes.Int32, module.CorLibTypes.Int32), marshalType);
         var arrayClear = new MemberRefUser(
             module, "Clear", MethodSig.CreateStatic(module.CorLibTypes.Void, new ClassSig(arrayType), module.CorLibTypes.Int32, module.CorLibTypes.Int32), arrayType);
+        var sha256Create = new MemberRefUser(
+            module, "Create", MethodSig.CreateStatic(new ClassSig(sha256Type)), sha256Type);
+        var computeHash = new MemberRefUser(
+            module, "ComputeHash", MethodSig.CreateInstance(byteArraySig, byteArraySig, module.CorLibTypes.Int32, module.CorLibTypes.Int32), sha256Type);
+        var dispose = new MemberRefUser(
+            module, "Dispose", MethodSig.CreateInstance(module.CorLibTypes.Void), disposableType);
         var pnsCtor = new MemberRefUser(
             module, ".ctor", MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), pnsType);
         var invalidOpCtor = new MemberRefUser(
             module, ".ctor", MethodSig.CreateInstance(module.CorLibTypes.Void, module.CorLibTypes.String), invalidOpType);
+        var invalidOpDefaultCtor = new MemberRefUser(
+            module, ".ctor", MethodSig.CreateInstance(module.CorLibTypes.Void), invalidOpType);
 
         var msgUnsupported = stringEmitter.Emit("Native offloading requires an x64 runtime.");
         var msgAllocFailed = stringEmitter.Emit("Native offloading failed to allocate executable memory.");
@@ -597,6 +645,12 @@ public class NativeOffloadObfuscator : IObfuscator
         var k1 = new Local(module.CorLibTypes.UInt32);
         var oldProt = new Local(module.CorLibTypes.UInt32);
         var fnsLocal = new Local(new SZArraySig(module.CorLibTypes.IntPtr));
+        var tmpCode = new Local(byteArraySig);
+        var shaLocal = new Local(new ClassSig(sha256Type));
+        var actualHash = new Local(byteArraySig);
+        var hashPtr = new Local(module.CorLibTypes.IntPtr);
+        var hashOff = new Local(module.CorLibTypes.Int32);
+        var hashDiff = new Local(module.CorLibTypes.Int32);
 
         body.Variables.Add(isWindows);
         body.Variables.Add(isOsx);
@@ -615,6 +669,12 @@ public class NativeOffloadObfuscator : IObfuscator
         body.Variables.Add(k1);
         body.Variables.Add(oldProt);
         body.Variables.Add(fnsLocal);
+        body.Variables.Add(tmpCode);
+        body.Variables.Add(shaLocal);
+        body.Variables.Add(actualHash);
+        body.Variables.Add(hashPtr);
+        body.Variables.Add(hashOff);
+        body.Variables.Add(hashDiff);
 
         // Require 64-bit x64 runtime.
         var archOk = Instruction.Create(OpCodes.Call, getOsVersion);
@@ -772,8 +832,8 @@ public class NativeOffloadObfuscator : IObfuscator
         ins.Add(Instruction.Create(OpCodes.Conv_I4));
         ins.Add(Instruction.Create(OpCodes.Stloc, keyLen));
         ins.Add(Instruction.Create(OpCodes.Ldloc, keyLen));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Bgt, keyOk));
+        ins.Add(Instruction.CreateLdcI4(KeySize));
+        ins.Add(Instruction.Create(OpCodes.Beq, keyOk));
         ins.Add(keyMissing);
         ins.Add(Instruction.Create(OpCodes.Newobj, invalidOpCtor));
         ins.Add(Instruction.Create(OpCodes.Throw));
@@ -871,12 +931,122 @@ public class NativeOffloadObfuscator : IObfuscator
         ins.Add(Instruction.Create(OpCodes.Ldloc, decryptLimit));
         ins.Add(Instruction.Create(OpCodes.Blt, loopBody));
 
+        // Authenticate decrypted RW bytes with SHA-256 against _h (masked with _k) BEFORE RW -> RX.
+        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+        ins.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Byte.TypeDefOrRef));
+        ins.Add(Instruction.Create(OpCodes.Stloc, tmpCode));
+        ins.Add(Instruction.Create(OpCodes.Ldnull));
+        ins.Add(Instruction.Create(OpCodes.Stloc, shaLocal));
+
+        var hashTryStart = Instruction.Create(OpCodes.Ldloc, mem);
+        var hashFinallyStart = Instruction.Create(OpCodes.Ldloc, shaLocal);
+        var hashClearTmp = Instruction.Create(OpCodes.Ldloc, tmpCode);
+        var hashEndFinally = Instruction.Create(OpCodes.Endfinally);
+        var afterHashTry = Instruction.Create(OpCodes.Ldloc, actualHash);
+        var integrityFail = Instruction.Create(OpCodes.Newobj, invalidOpDefaultCtor);
+
+        ins.Add(hashTryStart);
+        ins.Add(Instruction.Create(OpCodes.Ldloc, tmpCode));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+        ins.Add(Instruction.Create(OpCodes.Call, marshalCopy));
+        ins.Add(Instruction.Create(OpCodes.Call, sha256Create));
+        ins.Add(Instruction.Create(OpCodes.Stloc, shaLocal));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, shaLocal));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, tmpCode));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+        ins.Add(Instruction.Create(OpCodes.Callvirt, computeHash));
+        ins.Add(Instruction.Create(OpCodes.Stloc, actualHash));
+        ins.Add(Instruction.Create(OpCodes.Leave, afterHashTry));
+
+        ins.Add(hashFinallyStart);
+        ins.Add(Instruction.Create(OpCodes.Brfalse, hashClearTmp));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, shaLocal));
+        ins.Add(Instruction.Create(OpCodes.Callvirt, dispose));
+        ins.Add(hashClearTmp);
+        ins.Add(Instruction.Create(OpCodes.Brfalse, hashEndFinally));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, tmpCode));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, tmpCode));
+        ins.Add(Instruction.Create(OpCodes.Ldlen));
+        ins.Add(Instruction.Create(OpCodes.Conv_I4));
+        ins.Add(Instruction.Create(OpCodes.Call, arrayClear));
+        ins.Add(hashEndFinally);
+
+        var hashLenOk = Instruction.Create(OpCodes.Ldsflda, hashBlobField);
+        ins.Add(afterHashTry);
+        ins.Add(Instruction.Create(OpCodes.Brfalse, integrityFail));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, actualHash));
+        ins.Add(Instruction.Create(OpCodes.Ldlen));
+        ins.Add(Instruction.Create(OpCodes.Conv_I4));
+        ins.Add(Instruction.CreateLdcI4(KeySize));
+        ins.Add(Instruction.Create(OpCodes.Beq, hashLenOk));
+        ins.Add(Instruction.Create(OpCodes.Br, integrityFail));
+
+        ins.Add(hashLenOk);
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Stloc, hashPtr));
+        var setSysvHashOff = Instruction.CreateLdcI4(KeySize);
+        var hashOffReady = Instruction.Create(OpCodes.Ldc_I4_0);
+        ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+        ins.Add(Instruction.Create(OpCodes.Brfalse, setSysvHashOff));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Stloc, hashOff));
+        ins.Add(Instruction.Create(OpCodes.Br, hashOffReady));
+        ins.Add(setSysvHashOff);
+        ins.Add(Instruction.Create(OpCodes.Stloc, hashOff));
+
+        ins.Add(hashOffReady);
+        ins.Add(Instruction.Create(OpCodes.Stloc, hashDiff));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+        var hashCmpCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
+        var hashCmpBody = Instruction.Create(OpCodes.Ldloc, hashDiff);
+        ins.Add(Instruction.Create(OpCodes.Br, hashCmpCheck));
+
+        ins.Add(hashCmpBody);
+        ins.Add(Instruction.Create(OpCodes.Ldloc, actualHash));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        ins.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, keyLocal));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        ins.Add(Instruction.Create(OpCodes.Ldelem_U1));
+        ins.Add(Instruction.Create(OpCodes.Xor));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, hashPtr));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, hashOff));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        ins.Add(Instruction.Create(OpCodes.Add));
+        ins.Add(Instruction.Create(OpCodes.Call, readByte));
+        ins.Add(Instruction.Create(OpCodes.Xor));
+        ins.Add(Instruction.Create(OpCodes.Or));
+        ins.Add(Instruction.Create(OpCodes.Stloc, hashDiff));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, iLocal));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        ins.Add(Instruction.Create(OpCodes.Add));
+        ins.Add(Instruction.Create(OpCodes.Stloc, iLocal));
+
+        ins.Add(hashCmpCheck);
+        ins.Add(Instruction.CreateLdcI4(KeySize));
+        ins.Add(Instruction.Create(OpCodes.Blt, hashCmpBody));
+
+        ins.Add(Instruction.Create(OpCodes.Ldloc, actualHash));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.CreateLdcI4(KeySize));
+        ins.Add(Instruction.Create(OpCodes.Call, arrayClear));
+
+        var hashVerified = Instruction.Create(OpCodes.Ldloc, isWindows);
+        ins.Add(Instruction.Create(OpCodes.Ldloc, hashDiff));
+        ins.Add(Instruction.Create(OpCodes.Brfalse, hashVerified));
+        ins.Add(integrityFail);
+        ins.Add(Instruction.Create(OpCodes.Throw));
+
         // Transition RW -> RX (strict W^X).
         var unixProtect = Instruction.Create(OpCodes.Ldloc, mem);
         var protectOk = Instruction.Create(OpCodes.Ldc_I4_1);
         var protectFail = Instruction.Create(OpCodes.Call, msgProtectFailed);
 
-        ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+        ins.Add(hashVerified);
         ins.Add(Instruction.Create(OpCodes.Brfalse, unixProtect));
         ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
         ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
@@ -973,6 +1143,14 @@ public class NativeOffloadObfuscator : IObfuscator
 
         ins.Add(ret);
 
+        // Inner hash-cleanup finally handler MUST precede outer finally handler in ECMA-335 EH tables.
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = hashTryStart,
+            TryEnd = hashFinallyStart,
+            HandlerStart = hashFinallyStart,
+            HandlerEnd = afterHashTry
+        });
         body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
         {
             TryStart = tryStart,

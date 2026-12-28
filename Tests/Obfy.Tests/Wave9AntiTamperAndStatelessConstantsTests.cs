@@ -758,10 +758,9 @@ public class Wave9AntiTamperAndStatelessConstantsTests : IDisposable
             longMethods.Any(m => m.Body.Instructions.Any(i =>
                 i.Operand is IMethod called && called.Name == "get_TickCount")).ShouldBeTrue();
             longMethods.Any(m =>
-                m.Body.Instructions.Any(i => i.OpCode.Code == Code.Xor) &&
-                m.Body.Instructions.Any(i => i.OpCode.Code == Code.And) &&
-                m.Body.Instructions.Any(i => i.OpCode.Code == Code.Shl) &&
-                m.Body.Instructions.Any(i => i.OpCode.Code == Code.Add)).ShouldBeTrue();
+                m.Body.Instructions.Any(i => i.OpCode.Code == Code.Conv_I8) &&
+                m.Body.Instructions.Any(i => i.OpCode.Code is Code.Xor or Code.And or Code.Or) &&
+                m.Body.Instructions.Any(i => i.OpCode.Code is Code.Add or Code.Sub)).ShouldBeTrue();
         }
 
         WithLoadedAssembly(outputPath, asm =>

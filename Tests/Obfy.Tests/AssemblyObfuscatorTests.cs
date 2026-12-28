@@ -942,9 +942,9 @@ public class AssemblyObfuscatorTests
         var result = await obfuscator.ObfuscateAsync(context);
         result.Success.ShouldBeTrue();
         result.Statistics.MethodsControlFlowObfuscated.ShouldBe(1);
-        var usesTickCount = method.Body.Instructions.Any(i =>
-            i.Operand is IMethod m && m.Name == "get_TickCount");
-        usesTickCount.ShouldBeTrue();
+        method.Body.Instructions.Any(i => i.OpCode == OpCodes.Switch).ShouldBeFalse();
+        method.Body.Instructions.Any(i => i.OpCode.FlowControl == FlowControl.Cond_Branch).ShouldBeTrue();
+        method.Body.Instructions.Any(i => i.OpCode == OpCodes.Throw).ShouldBeTrue();
     }
 
     [Fact]

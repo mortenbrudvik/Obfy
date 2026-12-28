@@ -470,7 +470,8 @@ public sealed class ProtectionSession
                 Enum.GetNames<ControlFlowMode>(),
                 Enum.GetNames<NamingMode>(),
                 Enum.GetNames<RuntimeProfile>(),
-                PackingRids),
+                PackingRids,
+                Enum.GetNames<NativeOffloadAbi>()),
             _pendingConfigDrop is not null);
     }
 

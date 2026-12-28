@@ -53,7 +53,7 @@ export const standardSettings: SettingsSnapshot = {
   runtimeProfile: "Default",
   exclusions: { namespaces: [], types: [], methods: [] },
   inclusions: { namespaces: [], types: [], methods: [] },
-  choices: { levels: [], algorithms: [], controlFlowModes: [], namingModes: [], runtimeProfiles: [], packingRids: [] },
+  choices: { levels: [], algorithms: [], controlFlowModes: [], namingModes: [], runtimeProfiles: [], packingRids: [], nativeOffloadAbis: [] },
   pendingConfigDrop: false,
 };
 

@@ -59,4 +59,5 @@ public record SettingsChoices(
     IReadOnlyList<string> ControlFlowModes,
     IReadOnlyList<string> NamingModes,
     IReadOnlyList<string> RuntimeProfiles,
-    IReadOnlyList<string> PackingRids);
+    IReadOnlyList<string> PackingRids,
+    IReadOnlyList<string> NativeOffloadAbis);

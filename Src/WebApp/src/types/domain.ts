@@ -133,6 +133,7 @@ export interface SettingsChoices {
   namingModes: string[];
   runtimeProfiles: string[];
   packingRids: string[];
+  nativeOffloadAbis: string[];
 }
 
 /** The protection settings with what is available and what blocks a run (SettingsSnapshot). */

@@ -114,6 +114,7 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
     "jitHookMethodEncryption": false,
     "antiMetadataAnalysis": false,
     "nativeOffload": false,
+    "nativeOffloadAbi": "All",
     "antiTamper": {
       "enabled": false,
       "checkEntryPoint": true,
@@ -413,6 +414,7 @@ Thresholds prevent encrypting ubiquitous values like 0, 1, and -1 which appear f
 | `jitHookMethodEncryption` | bool | `false` | When `methodEncryption` is true and native `win-x64` packing is enabled, keep method IL encrypted in memory and decrypt on demand inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay). Supersedes `lazyMethodEncryption`; falls back to managed `methodEncryption` otherwise. |
 | `antiMetadataAnalysis` | bool | `false` | Scrub DOS stub and COFF/linker fingerprints, randomize PE section names (preserving `.rsrc`), scrub BSJB padding, and inject a decoy non-standard CLI metadata stream. `Default` profile only (skipped for Webcil). |
 | `nativeOffload` | bool | `false` | Experimental opt-in pre-JIT native offloading for eligible pure static primitive integer/`bool`/`char`/`nint` leaf methods using encrypted Win64/SysV AMD64 blobs mapped into strict `W^X` memory. `Default` x64 profile only. |
+| `nativeOffloadAbi` | string | `"All"` | Target native x64 ABI(s) when `nativeOffload` is true: `"All"` (both Win64 and SysV AMD64), `"Win64"` (Windows x64 only; omits SysV code and libc P/Invokes), or `"SysVAmd64"` (Linux/macOS x64 only; omits Win64 code and kernel32 P/Invokes). |
 
 **antiTamper Settings:**
 

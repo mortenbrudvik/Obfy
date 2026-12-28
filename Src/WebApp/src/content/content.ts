@@ -13,7 +13,7 @@ export interface ChoiceText {
 
 /** The labels and help for the values of one dropdown; `source` names the list in `SettingsSnapshot.choices` that offers them. */
 export interface ChoiceSet {
-  source: "algorithms" | "controlFlowModes" | "namingModes" | "packingRids";
+  source: "algorithms" | "controlFlowModes" | "namingModes" | "packingRids" | "nativeOffloadAbis";
   values: Record<string, ChoiceText>;
 }
 

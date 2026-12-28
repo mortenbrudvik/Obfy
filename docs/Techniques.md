@@ -262,8 +262,8 @@ Experimental opt-in pass (`protection.nativeOffload`, default `false`, off in ev
 **How It Works:**
 
 1. **Pre-selection:** `NativeOffloadObfuscator.SelectEligibleSet(context)` identifies eligible leaf methods ahead of earlier/neighboring passes so `ConstantEncryption`, `AntiDebug`, `AntiDecompiler`, `AntiTamper`, and `Virtualization` preserve leaf eligibility.
-2. **Pure-C# AOT compilation:** `X64Assembler` and `IlToX64Compiler` statically verify stack heights and `I4`/`I8` operand types, then compile each eligible method ahead of time to position-independent machine code for **both Win64 and SysV AMD64 ABIs**.
-3. **Encrypted `HasFieldRVA` storage:** Both ABI blobs are packed (16-byte aligned, `0xCC`-padded) and encrypted with a per-build 32-byte key into a static `HasFieldRVA` buffer. When `AntiTamper` (priority 22) is active, the embedded key is masked through the `OBF-016` integrity bridge (`<AntiTamper>.UnmaskKey`).
+2. **Pure-C# AOT compilation:** `X64Assembler` and `IlToX64Compiler` statically verify stack heights and `I4`/`I8` operand types, then compile each eligible method ahead of time to diversified position-independent machine code (x64-level constant splitting, x64 MBA lowering, randomized frame/register layout, and scrambled RIP-relative switch jump tables) for **Win64 and/or SysV AMD64 ABIs** controlled by `protection.nativeOffloadAbi` (`All` | `Win64` | `SysVAmd64`).
+3. **Encrypted `HasFieldRVA` storage:** Selected ABI blob(s) are packed (16-byte aligned, `0xCC`-padded) and encrypted with a per-build 32-byte key into a static `HasFieldRVA` buffer alongside SHA-256 digests verified before transitioning memory from `RW` to `RX`. When `AntiTamper` (priority 22) is active, the embedded key is masked through the `OBF-016` integrity bridge (`<AntiTamper>.UnmaskKey`). Single-ABI targeting (`Win64` or `SysVAmd64`) omits the unused platform's code blob, hash, and P/Invokes.
 4. **Strict `W^X` runtime loader:** At module initialization, the injected helper decrypts only the host-ABI blob into writable memory (`VirtualAlloc` / `mmap` with `RW`), transitions the mapping to execute-only/read-execute (`VirtualProtect` / `mprotect` to `RX` — never `RWX`), and caches function pointers.
 5. **Unmanaged `calli` stubs & fault propagation:** Each offloaded method body is replaced with a blittable unmanaged `calli` stub. For methods containing `div`/`rem` (`div`, `rem`, `div.un`, `rem.un`), an extra fault out-pointer parameter reports division-by-zero or overflow back to managed code so real `DivideByZeroException` / `OverflowException` exceptions are thrown.
 
@@ -284,7 +284,8 @@ Experimental opt-in pass (`protection.nativeOffload`, default `false`, off in ev
 ```json
 {
   "protection": {
-    "nativeOffload": true
+    "nativeOffload": true,
+    "nativeOffloadAbi": "All"
   }
 }
 ```

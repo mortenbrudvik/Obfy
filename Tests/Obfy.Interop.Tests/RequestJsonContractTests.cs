@@ -182,7 +182,7 @@ public class RequestJsonContractTests
             [new ValidationError("watermark.id", "required")],
             "C:\\obfy.json", true, "NativeAot",
             new NameLists(["N"], ["T"], ["M"]), new NameLists([], [], []),
-            new SettingsChoices(["Minimal"], ["Xor"], ["Flat"], ["Short"], ["Default"], ["win-x64"]),
+            new SettingsChoices(["Minimal"], ["Xor"], ["Flat"], ["Short"], ["Default"], ["win-x64"], ["All"]),
             PendingConfigDrop: true);
 
         var json = Json(snapshot);
@@ -194,7 +194,7 @@ public class RequestJsonContractTests
         ShouldHaveKeys(json.GetProperty("errors")[0], "field", "message");
         ShouldHaveKeys(json.GetProperty("exclusions"), "namespaces", "types", "methods");
         ShouldHaveKeys(json.GetProperty("inclusions"), "namespaces", "types", "methods");
-        ShouldHaveKeys(json.GetProperty("choices"), "levels", "algorithms", "controlFlowModes", "namingModes", "runtimeProfiles", "packingRids");
+        ShouldHaveKeys(json.GetProperty("choices"), "levels", "algorithms", "controlFlowModes", "namingModes", "runtimeProfiles", "packingRids", "nativeOffloadAbis");
         ShouldBeString(json.GetProperty("level"), "Custom");
         ShouldBeString(json.GetProperty("runtimeProfile"), "NativeAot");
     }
@@ -348,7 +348,7 @@ public class RequestJsonContractTests
         var run = new RunSnapshot(1, true, null, RunMode.Single, "m", "h", 0, true, null, 0, 1, 0, RunStatus.Idle, "ok");
         var settings = new SettingsSnapshot(
             1, "Standard", "s", [], [], null, false, "Default", new NameLists([], [], []), new NameLists([], [], []),
-            new SettingsChoices([], [], [], [], [], []));
+            new SettingsChoices([], [], [], [], [], [], []));
         var input = new InputSnapshot(1, [], false, "", "", "", null, false, "", null, []);
         var lines = new[] { new LogLine(1, "00:00:00.000", Obfy.App.Models.LogLevel.Info, "x") };
         var results = new ResultsSnapshot(1, ResultsState.NotRun, [], 0, 0, false, false, [], null, null);
@@ -415,11 +415,11 @@ public class RequestJsonContractTests
                 "stringEncryption", true, true, null, false, new Dictionary<string, object?>())),
             ("ValidationError", new ValidationError("watermark.id", "required")),
             ("NameLists", new NameLists([], [], [])),
-            ("SettingsChoices", new SettingsChoices([], [], [], [], [], [])),
+            ("SettingsChoices", new SettingsChoices([], [], [], [], [], [], [])),
             ("SettingsSnapshot", new SettingsSnapshot(
                 1, "Standard", "summary", [], [], null, false, "Default",
                 new NameLists([], [], []), new NameLists([], [], []),
-                new SettingsChoices([], [], [], [], [], []), false)),
+                new SettingsChoices([], [], [], [], [], [], []), false)),
             ("StatisticChip", new StatisticChip("Types", 3)),
             ("StatisticGroup", new StatisticGroup("Renamed", [])),
             ("ResultsSnapshot", new ResultsSnapshot(

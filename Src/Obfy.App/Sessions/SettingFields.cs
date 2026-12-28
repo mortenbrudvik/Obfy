@@ -211,6 +211,7 @@ internal static class SettingFields
 
         Bool("virtualization", "enabled", false, s => s.Virtualization.Enabled, (s, v) => s.Virtualization.Enabled = v),
         Bool("virtualization", "nativeOffload", false, s => s.Protection.NativeOffload, (s, v) => s.Protection.NativeOffload = v),
+        Choice("virtualization", "nativeOffloadAbi", false, s => s.Protection.NativeOffloadAbi, (s, v) => s.Protection.NativeOffloadAbi = v),
 
         Bool("metadataRemoval", "removeDebugInfo", false, s => s.Metadata.RemoveDebugInfo, (s, v) => s.Metadata.RemoveDebugInfo = v),
         Bool("metadataRemoval", "removeAttributes", false, s => s.Metadata.RemoveAttributes, (s, v) => s.Metadata.RemoveAttributes = v),

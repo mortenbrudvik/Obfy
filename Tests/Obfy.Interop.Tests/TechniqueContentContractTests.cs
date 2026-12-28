@@ -118,6 +118,7 @@ public class TechniqueContentContractTests
             ["controlFlowModes"] = Snapshot.Choices.ControlFlowModes,
             ["namingModes"] = Snapshot.Choices.NamingModes,
             ["packingRids"] = Snapshot.Choices.PackingRids,
+            ["nativeOffloadAbis"] = Snapshot.Choices.NativeOffloadAbis,
         };
 
         var sets = Content.GetProperty("choiceSets").EnumerateObject().ToList();

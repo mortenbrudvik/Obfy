@@ -11,7 +11,7 @@ const defaultSettings = (): SettingsSnapshot => ({
   revision: 1, level: "Standard", levelSummary: "", techniques: [], errors: [], configPath: null, dirty: false,
   runtimeProfile: "Default", exclusions: { namespaces: [], types: [], methods: [] },
   inclusions: { namespaces: [], types: [], methods: [] },
-  choices: { levels: [], algorithms: [], controlFlowModes: [], namingModes: [], runtimeProfiles: [], packingRids: [] },
+  choices: { levels: [], algorithms: [], controlFlowModes: [], namingModes: [], runtimeProfiles: [], packingRids: [], nativeOffloadAbis: [] },
   pendingConfigDrop: false,
 });
 

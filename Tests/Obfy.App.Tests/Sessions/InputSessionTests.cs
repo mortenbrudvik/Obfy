@@ -1267,6 +1267,7 @@ public sealed class InputSessionTests : IDisposable
     {
         public string? LastOutputDirectory { get => inner.LastOutputDirectory; set => inner.LastOutputDirectory = value; }
         public bool GenerateSymbolMap { get => inner.GenerateSymbolMap; set => inner.GenerateSymbolMap = value; }
+        public string? SymbolMapPath { get => inner.SymbolMapPath; set => inner.SymbolMapPath = value; }
         public Task LoadPreferencesAsync() => inner.LoadPreferencesAsync();
         public Task SaveSettingsAsync(ObfySettings settings, string filePath) => inner.SaveSettingsAsync(settings, filePath);
         public Task<ObfySettings?> LoadSettingsAsync(string filePath) => inner.LoadSettingsAsync(filePath);

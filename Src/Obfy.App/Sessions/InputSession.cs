@@ -23,7 +23,7 @@ namespace Obfy.App.Sessions;
 /// so they change state and bump the revision but publish nothing. The page reads <c>files.get</c> when it loads.
 /// </para>
 /// <para>
-/// Preferences are the last output folder and the symbol-map switch, nothing else. A <c>-o</c> folder from the command
+/// Preferences are the last output folder, the symbol-map switch, and the symbol-map path. A <c>-o</c> folder from the command
 /// line is for this run only and is never saved; typing a folder clears that flag.
 /// </para>
 /// </summary>
@@ -143,6 +143,7 @@ public sealed class InputSession : IDisposable
     {
         var writeSymbolMap = _settings.GenerateSymbolMap;
         var stored = _settings.LastOutputDirectory;
+        var storedSymbolMapPath = TryNormalizeStoredSymbolMapPath(_settings.SymbolMapPath);
 
         bool overridden;
         lock (_gate)
@@ -155,6 +156,7 @@ public sealed class InputSession : IDisposable
         {
             _revision++;
             _writeSymbolMap = writeSymbolMap;
+            _symbolMapPath = storedSymbolMapPath;
             if (overridden || _sessionOutputOverride)
                 return;
 
@@ -168,6 +170,18 @@ public sealed class InputSession : IDisposable
             _outputWarning = null;
             _outputFolder = stored ?? string.Empty;
         }
+    }
+
+    private static string TryNormalizeStoredSymbolMapPath(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored))
+            return string.Empty;
+
+        var value = stored.Trim();
+        if (value.IndexOfAny(Path.GetInvalidPathChars()) >= 0 || IsDevicePath(value) || !IsUsablePath(value))
+            return string.Empty;
+
+        return value;
     }
 
     /// <summary>
@@ -250,7 +264,8 @@ public sealed class InputSession : IDisposable
                 var output = _sessionOutputOverride
                     ? _settings.LastOutputDirectory
                     : (_outputFolder.Length == 0 ? null : _outputFolder);
-                snapshot = new SettingsService.UiPreferences(output, _writeSymbolMap);
+                var symbolMapPath = _symbolMapPath.Length == 0 ? null : _symbolMapPath;
+                snapshot = new SettingsService.UiPreferences(output, _writeSymbolMap, symbolMapPath);
             }
 
             if (_settings is SettingsService concrete)
@@ -712,11 +727,12 @@ public sealed class InputSession : IDisposable
     public void SetSymbolMap(bool? enabled, string? path)
     {
         bool writeChanged;
+        bool pathChanged;
         lock (_gate)
         {
             var nextEnabled = enabled ?? _writeSymbolMap;
             var nextPath = _symbolMapPath;
-            var pathChanged = false;
+            pathChanged = false;
             if (path is not null)
             {
                 nextPath = ValidateSymbolMapPath(path, nextEnabled);
@@ -734,13 +750,16 @@ public sealed class InputSession : IDisposable
             }
 
             if (pathChanged)
+            {
                 _symbolMapPath = nextPath;
+                _settings.SymbolMapPath = nextPath.Length == 0 ? null : nextPath;
+            }
 
             _notices = [];
             _revision++;
         }
 
-        if (writeChanged)
+        if (writeChanged || pathChanged)
             QueuePreferenceSave();
         RaiseChanged();
     }

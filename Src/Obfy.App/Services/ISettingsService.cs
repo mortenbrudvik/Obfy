@@ -18,6 +18,11 @@ public interface ISettingsService
     bool GenerateSymbolMap { get; set; }
 
     /// <summary>
+    /// Gets or sets the last used symbol map file path (empty/null for default <c>symbolmap.json</c> in the output folder).
+    /// </summary>
+    string? SymbolMapPath { get; set; }
+
+    /// <summary>
     /// Saves obfuscation settings to a file.
     /// </summary>
     Task SaveSettingsAsync(ObfySettings settings, string filePath);

@@ -94,6 +94,68 @@ public sealed class InputSessionOutputSettingsTests
         Should.Throw<ObfyApiException>(() => session.SetOutputFolder(filePath)).Code.ShouldBe("output.isFile");
     }
 
+    [Fact]
+    public void SymbolMapPath_PersistsAcrossSessions_AndClearsBackToNull()
+    {
+        var session = Create();
+        session.SetWriteSymbolMap(true);
+        session.SetSymbolMapPath(@"maps\custom.json");
+
+        _settings.SymbolMapPath.ShouldBe(@"maps\custom.json");
+        _settings.Saves.ShouldBe(2);
+
+        // A fresh session restores both toggle and custom symbol map path from preferences.
+        var restored = Create();
+        restored.GetSnapshot().WriteSymbolMap.ShouldBeTrue();
+        restored.GetSnapshot().SymbolMapPath.ShouldBe(@"maps\custom.json");
+
+        // Clearing the path persists null so future sessions return to the default name.
+        restored.SetSymbolMapPath("");
+        _settings.SymbolMapPath.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(@"\\.\PhysicalDrive0")]
+    [InlineData(@"\\?\C:\out\map.json")]
+    public void StoredInvalidSymbolMapPath_IsIgnoredOnStartup(string invalid)
+    {
+        _settings.GenerateSymbolMap = true;
+        _settings.SymbolMapPath = invalid;
+
+        var session = Create();
+
+        session.GetSnapshot().WriteSymbolMap.ShouldBeTrue();
+        session.GetSnapshot().SymbolMapPath.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task PickSymbolMap_PassesResolvedPathToDialog_AndPersistsChosenPath()
+    {
+        var dialogs = new FakeDialogs();
+        var session = Create();
+        var outDir = Path.Combine(Path.GetTempPath(), $"obfy-ui045-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(outDir);
+        try
+        {
+            session.SetOutputFolder(outDir);
+            session.SetWriteSymbolMap(true);
+            var chosen = Path.Combine(outDir, "release-map.json");
+            dialogs.SavePath = chosen;
+
+            var handler = new Obfy.App.Features.Output.PickSymbolMapRequestHandler(
+                session, dialogs, IdleRun.For(session, new ProtectionSession()));
+            var snapshot = await handler.Handle(new Obfy.App.Features.Output.PickSymbolMapRequest(), default);
+
+            dialogs.LastSaveDefaultName.ShouldBe(Path.Combine(outDir, "symbolmap.json"));
+            snapshot.SymbolMapPath.ShouldBe(chosen);
+            _settings.SymbolMapPath.ShouldBe(chosen);
+        }
+        finally
+        {
+            Directory.Delete(outDir, recursive: true);
+        }
+    }
+
     private sealed class NothingThere : Obfy.App.Services.IPathProbe
     {
         public bool FileExists(string path) => false;

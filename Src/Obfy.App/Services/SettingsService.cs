@@ -75,6 +75,20 @@ public class SettingsService : ISettingsService
         }
     }
 
+    public string? SymbolMapPath
+    {
+        get
+        {
+            lock (_stateGate)
+                return _preferences.SymbolMapPath;
+        }
+        set
+        {
+            lock (_stateGate)
+                _preferences = _preferences with { SymbolMapPath = value };
+        }
+    }
+
     public async Task SaveSettingsAsync(ObfySettings settings, string filePath)
     {
         var directory = Path.GetDirectoryName(filePath);
@@ -182,5 +196,5 @@ public class SettingsService : ISettingsService
         }
     }
 
-    public sealed record UiPreferences(string? LastOutputDirectory, bool GenerateSymbolMap);
+    public sealed record UiPreferences(string? LastOutputDirectory, bool GenerateSymbolMap, string? SymbolMapPath = null);
 }

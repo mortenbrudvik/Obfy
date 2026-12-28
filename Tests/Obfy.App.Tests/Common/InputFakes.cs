@@ -25,6 +25,8 @@ internal sealed class FakeSettings : ISettingsService
 
     public bool GenerateSymbolMap { get; set; }
 
+    public string? SymbolMapPath { get; set; }
+
     /// <summary>Every value <see cref="LastOutputDirectory"/> was assigned (not the starting one).</summary>
     public List<string?> OutputAssignments { get; } = [];
 
@@ -62,6 +64,7 @@ internal sealed class FakeDialogs : IFileDialogs
 
     /// <summary>What the save dialog answers; null is a cancel.</summary>
     public string? SavePath { get; set; }
+    public string? LastSaveDefaultName { get; private set; }
     public int SavePicks;
 
     public Task<string[]> PickFilesAsync(string title, string filter, bool multi)
@@ -79,6 +82,7 @@ internal sealed class FakeDialogs : IFileDialogs
     public Task<string?> PickSaveAsync(string title, string filter, string? defaultName)
     {
         SavePicks++;
+        LastSaveDefaultName = defaultName;
         return Task.FromResult(SavePath);
     }
 

@@ -53,6 +53,7 @@ public sealed class SettingsServicePreferencesTests : IDisposable
         var first = Create();
         first.LastOutputDirectory = @"C:\out";
         first.GenerateSymbolMap = true;
+        first.SymbolMapPath = @"maps\release.json";
         await first.SavePreferencesAsync();
 
         var second = Create();
@@ -60,6 +61,21 @@ public sealed class SettingsServicePreferencesTests : IDisposable
 
         second.LastOutputDirectory.ShouldBe(@"C:\out");
         second.GenerateSymbolMap.ShouldBeTrue();
+        second.SymbolMapPath.ShouldBe(@"maps\release.json");
+        _logger.Entries.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task LoadPreferences_LegacyTwoFieldJson_LoadsWithNullSymbolMapPath()
+    {
+        await File.WriteAllTextAsync(_prefs, """{ "lastOutputDirectory": "C:\\out", "generateSymbolMap": true }""");
+
+        var service = Create();
+        await service.LoadPreferencesAsync();
+
+        service.LastOutputDirectory.ShouldBe(@"C:\out");
+        service.GenerateSymbolMap.ShouldBeTrue();
+        service.SymbolMapPath.ShouldBeNull();
         _logger.Entries.ShouldBeEmpty();
     }
 

@@ -140,8 +140,9 @@ describe("FilesPage", () => {
     expect(calls("output", "setSymbolMap")[0][2]).toEqual({ enabled: true });
 
     bridge.push("files.changed", { ...off, revision: 3, writeSymbolMap: true, symbolMapPath: "map.json", resolvedSymbolMapPath: "C:/out/map.json" });
-    expect(await screen.findByLabelText("Symbol map file")).toBeTruthy();
-    expect((screen.getByLabelText("Symbol map file") as HTMLInputElement).value).toBe("map.json");
+    const mapInput = (await screen.findByLabelText("Symbol map file")) as HTMLInputElement;
+    expect(mapInput.value).toBe("map.json");
+    expect(mapInput.placeholder).toBe("C:/out/map.json");
   });
 
   it("browsesForTheSymbolMapFile_whileTheToggleIsOn", async () => {

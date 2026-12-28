@@ -19,7 +19,8 @@ public class PickSymbolMapRequestHandler(InputSession session, IFileDialogs dial
     {
         run.EnsureNotRunning();
         session.EnsureSymbolMapEnabled();
-        var path = await dialogs.PickSaveAsync("Save symbol map", "JSON files (*.json)|*.json|All files (*.*)|*.*", "symbolmap.json")
+        var defaultPath = session.ResolveSymbolMapPath();
+        var path = await dialogs.PickSaveAsync("Save symbol map", "JSON files (*.json)|*.json|All files (*.*)|*.*", defaultPath)
             .ConfigureAwait(false);
         if (!string.IsNullOrEmpty(path))
             run.WhileIdle(() => session.SetSymbolMapPath(path));

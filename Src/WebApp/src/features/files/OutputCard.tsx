@@ -97,6 +97,7 @@ export default function OutputCard({ input, locked, onSetOutput, onPickFolder, o
                 type="text"
                 className="field mono"
                 value={mapPath}
+                placeholder={input.resolvedSymbolMapPath ?? undefined}
                 disabled={locked}
                 onChange={(e) => setMapPath(e.target.value)}
                 onBlur={() => void commitMapPath()}

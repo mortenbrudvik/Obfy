@@ -33,8 +33,21 @@ public class FileDialogs : IFileDialogs
             var dialog = new SaveFileDialog { Title = title, Filter = filter };
             if (!string.IsNullOrEmpty(defaultName))
             {
-                dialog.FileName = defaultName;
-                dialog.DefaultExt = Path.GetExtension(defaultName);
+                var dir = Path.GetDirectoryName(defaultName);
+                var file = Path.GetFileName(defaultName);
+                if (!string.IsNullOrEmpty(dir) && Path.IsPathRooted(dir) && Directory.Exists(dir))
+                {
+                    dialog.InitialDirectory = dir;
+                    if (!string.IsNullOrEmpty(file))
+                        dialog.FileName = file;
+                }
+                else
+                {
+                    dialog.FileName = string.IsNullOrEmpty(file) ? defaultName : file;
+                }
+
+                if (!string.IsNullOrEmpty(dialog.FileName))
+                    dialog.DefaultExt = Path.GetExtension(dialog.FileName);
             }
 
             return Show(dialog) ? dialog.FileName : null;

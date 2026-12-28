@@ -50,10 +50,7 @@ removed WPF code. What happened to the second-review items (UI-036 to UI-059):
 - **Fixed (hybrid):** the logic defects were fixed while the rules were lifted into the WPF-free
   `Obfy.App` sessions, each with a regression test: UI-039, 040, 055 (`ProtectionSession`, plan Task 9);
   UI-053, 054, 058 (`InputSession`, Task 10); UI-044, 050, 056, 059 (`ResultsStore`, Task 12);
-  UI-052, 053 (`RunCoordinator`, Task 13).
-- **Partly fixed:** UI-045. The path box is only live while the symbol map is on and a relative path
-  resolves against the output folder. The Browse button is a tracked follow-up: it needs an
-  `output.pickSymbolMap` endpoint (host save dialog), which has not been added.
+  UI-052, 053 (`RunCoordinator`, Task 13); UI-045 (`InputSession`, `PickSymbolMapRequest`, `SettingsService`, `OutputCard`).
 - **Re-verify (hybrid):** UI-006, 010, 024 and 034 (reopened in the second review). The code they point at
   is gone and the new screens address them, but nobody has re-checked them by hand.
 - UI-001 to UI-035 were fixed in the WPF app. Where a screen was rebuilt, those fixes were not carried over
@@ -109,7 +106,7 @@ removed WPF code. What happened to the second-review items (UI-036 to UI-059):
 | UI-042 | P2 | Closed (rewrite) | Accessibility | Expander cards have no accessible name |
 | UI-043 | P2 | Closed (rewrite) | Layout | Output directory box has no visible label |
 | UI-044 | P2 | Fixed (hybrid) | Results | Preview decompiles on the UI thread |
-| UI-045 | P2 | Partly fixed (hybrid) | Files | Symbol map path is always editable and relative paths go to the working directory |
+| UI-045 | P2 | Fixed (hybrid) | Files | Symbol map path is always editable and relative paths go to the working directory |
 | UI-046 | P3 | Closed (rewrite) | Settings | Cards expand to an empty body |
 | UI-047 | P3 | Closed (rewrite) | Visual | Disabled buttons look emphasised |
 | UI-048 | P3 | Closed (rewrite) | Files | File list scrolls sideways instead of trimming paths |
@@ -1109,8 +1106,8 @@ selection mid-decompile shows the newly selected file.
 
 ### UI-045 — Symbol map path is always editable and relative paths go to the working directory
 
-- **Status:** Partly fixed (hybrid)
-- **Hybrid UI:** `InputSession` (plan Task 10): the symbol-map path box is shown only while "Write symbol map" is on, `output.setSymbolMap` refuses a path while it is off, and a relative path resolves against the output folder that will be used (`SymbolMapPath_IsEditableOnlyWhileTheOptionIsOn_AndResolvesAgainstTheOutputFolder`). **Not done:** the Browse button. It needs a new `output.pickSymbolMap` endpoint (a save-file dialog on the host, like `output.pickFolder`), which is a tracked follow-up and has not been added. The path is still not saved between sessions.
+- **Status:** Fixed (hybrid)
+- **Hybrid UI:** `InputSession` shows/accepts the symbol-map path only while "Write symbol map" is on (`output.setSymbolMap` refuses a path while off), resolves relative paths against the effective output folder, persists `symbolMapPath` in `ui-preferences.json` (`SettingsService.UiPreferences`), provides a Browse button wired to `output.pickSymbolMap` (`PickSymbolMapRequestHandler` pre-seeding the native save dialog with the resolved path), and displays `resolvedSymbolMapPath` as the input placeholder in `OutputCard.tsx`.
 - **Priority:** P2 · **Evidence:** Observed (always editable); Code (path resolution)
 - **Where:** `Src/Obfy.UI/Views/MainWindow.xaml:203-216`,
   `Src/Obfy.UI/ViewModels/FilesViewModel.cs:476-488`

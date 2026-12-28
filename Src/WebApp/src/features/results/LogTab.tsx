@@ -63,7 +63,7 @@ export default function LogTab({ lines, options, onOptionsChange, onClear, trimm
           <Toggle label={text.wrap} checked={options.wrap} onChange={(wrap) => onOptionsChange({ ...options, wrap })} />
           {text.wrap}
         </label>
-        <button type="button" className="btn sm" onClick={() => void copy()}>
+        <button type="button" className="btn sm" disabled={shown.length === 0} onClick={() => void copy()}>
           {copied ? text.copied : text.copy}
         </button>
         <button type="button" className="btn sm" disabled={lines.length === 0} onClick={onClear}>

@@ -87,7 +87,7 @@
         },
         {
           "key": "preserveXaml", "type": "check", "label": "Preserve XAML bindings",
-          "help": "Keeps the names of public properties on types that look bindable (names ending in View or ViewModel, INotifyPropertyChanged, dependency properties), so bindings by property name still resolve. It does not keep type names: leave types that XAML names out of the protection with an exclusion."
+          "help": "Automatically preserves XAML/BAML-referenced type names and public properties on bindable types (View/ViewModel, INotifyPropertyChanged, dependency properties) so bindings and windows still resolve. Enable Rewrite XAML / BAML below if you want XAML-referenced symbols renamed too."
         },
         {
           "key": "overloadInduction", "type": "check", "label": "Overload induction",
@@ -184,7 +184,7 @@
         },
         {
           "key": "enableMbaExpressions", "type": "check", "label": "MBA arithmetic expressions",
-          "help": "Rewrites 32-bit integer arithmetic operations and selected constants into equivalent Mixed Boolean-Arithmetic expressions."
+          "help": "Rewrites 32-bit and 64-bit integer arithmetic operations (+, -, *, ^, &, |) and selected constants into equivalent Mixed Boolean-Arithmetic expressions."
         }
       ]
     },
@@ -365,8 +365,8 @@
     "antiDecompiler": {
       "group": "Runtime checks",
       "name": "Decompiler resistance",
-      "summary": "Adds decoy types that clutter decompiler output",
-      "what": "Adds decoy types and methods that make decompiler output longer and harder to follow.",
+      "summary": "Disrupts decompilers with live IL confusion and decoy types",
+      "what": "Injects verifiable decompiler-breaking IL constructs (filter clauses and dead switch branches) into eligible live methods, and optionally adds decoy types and methods that clutter decompiler output.",
       "good": [
         "The output file grows with every decoy you add.",
         "Decoys do not stop a determined reader. They add noise.",

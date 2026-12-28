@@ -172,12 +172,34 @@ describe("ResultsPage", () => {
   });
 
   it("disablesTheExports_thatHaveNothingToExport", async () => {
-    host({ "results.summary": () => ({ ...finishedResults, hasReport: false, symbolCount: 0 }) });
+    host({ "results.summary": () => ({ ...finishedResults, hasReport: false, symbolCount: 0, previewPaths: [] }) });
 
     render(<ResultsPage />);
 
-    expect(((await screen.findByRole("button", { name: "Export report…" })) as HTMLButtonElement).disabled).toBe(true);
+    expect(((await screen.findByRole("button", { name: "Open output folder" })) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Export report…" }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole("button", { name: "Export symbol map…" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("enablesOpenOutput_whenOutputFolderIsConfigured_andShowsOpenOutputNotices", async () => {
+    host({
+      "results.summary": () => ({ ...finishedResults, previewPaths: [] }),
+      "files.get": () => ({
+        ...filesOf(row({ name: "Bad.dll", status: "Error", error: "Failed" })),
+        outputFolder: "C:/out",
+        notices: [
+          { level: "Info", title: "Skipped", message: "Unrelated intake notice" },
+          { level: "Warning", title: "Output folder not found", message: "There is no output folder to open yet.", code: "output.open" },
+        ],
+      }),
+    });
+
+    render(<ResultsPage />);
+
+    expect(((await screen.findByRole("button", { name: "Open output folder" })) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByText("Output folder not found")).toBeTruthy();
+    expect(screen.getByText("There is no output folder to open yet.")).toBeTruthy();
+    expect(screen.queryByText("Unrelated intake notice")).toBeNull();
   });
 
   it("doesNotRefetchSymbols_whenTheRevisionRisesWithoutAReload", async () => {

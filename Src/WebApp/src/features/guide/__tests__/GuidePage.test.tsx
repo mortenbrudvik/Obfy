@@ -136,6 +136,9 @@ describe("GuidePage", () => {
     expect(within(article).getByText("Obfuscate").tagName).toBe("B");
     expect(within(article).getByText("Enter").tagName).toBe("KBD");
     expect(within(article).getByText("MyApp.obfuscated.dll").className).toContain("mono");
+    expect(within(article).getByText("obfy-out").className).toContain("mono");
+    expect(within(article).getByText("MyApp.merged.dll").className).toContain("mono");
+    expect(within(article).getByText(".json").className).toContain("mono");
   });
 
   it("offersTheFullGuideOnline_onEveryTopic_withASentenceSayingItOpensTheBrowser", () => {

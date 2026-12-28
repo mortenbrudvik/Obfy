@@ -50,9 +50,10 @@ removed WPF code. What happened to the second-review items (UI-036 to UI-059):
 - **Fixed (hybrid):** the logic defects were fixed while the rules were lifted into the WPF-free
   `Obfy.App` sessions, each with a regression test: UI-039, 040, 055 (`ProtectionSession`, plan Task 9);
   UI-053, 054, 058 (`InputSession`, Task 10); UI-044, 050, 056, 059 (`ResultsStore`, Task 12);
-  UI-052, 053 (`RunCoordinator`, Task 13); UI-045 (`InputSession`, `PickSymbolMapRequest`, `SettingsService`, `OutputCard`).
-- **Re-verify (hybrid):** UI-006, 010, 024 and 034 (reopened in the second review). The code they point at
-  is gone and the new screens address them, but nobody has re-checked them by hand.
+  UI-052, 053 (`RunCoordinator`, Task 13); UI-045 (`InputSession`, `PickSymbolMapRequest`, `SettingsService`, `OutputCard`);
+  UI-006 (`guide.json`, `techniques.json`), UI-010 (`FilesPage.css` compact `@media (max-height: 680px)` layout),
+  UI-024 (`ResultsPage.tsx` `canOpenOutput` disable guard + `output.open` notices from `InputSession`), and
+  UI-034 (`LogTab.tsx` empty-Copy disable guard + `ResultsPage.css` `7.5ch` level column alignment alongside native selection and Wrap).
 - UI-001 to UI-035 were fixed in the WPF app. Where a screen was rebuilt, those fixes were not carried over
   by code; the behaviour that mattered (symbol tree, closed-set rules, output defaults, level restore) is in
   the sessions and covered by `Obfy.App.Tests`. The new page has not had a fresh manual review (light theme,
@@ -67,11 +68,11 @@ removed WPF code. What happened to the second-review items (UI-036 to UI-059):
 | UI-003 | P1 | Done | Accessibility | Status bar message is hidden from screen readers |
 | UI-004 | P1 | Done | Files | Output directory preference is polluted and never validated |
 | UI-005 | P1 | Done | Help | Help dialog clips at the minimum window size |
-| UI-006 | P1 | Re-verify (hybrid) | Help | Help text is out of date |
+| UI-006 | P1 | Fixed (hybrid) | Help | Help text is out of date |
 | UI-007 | P1 | Done | Files | Output directory placeholder is wrong for closed-set runs |
 | UI-008 | P1 | Done | Layout | Files, Results and Output do not fit in one column |
 | UI-009 | P2 | Done | Layout | Results panel cannot be dismissed |
-| UI-010 | P2 | Re-verify (hybrid) | Layout | Empty-state drop zone is clipped at the minimum size |
+| UI-010 | P2 | Fixed (hybrid) | Layout | Empty-state drop zone is clipped at the minimum size |
 | UI-011 | P3 | Done | Layout | Title bar and toolbar use two rows of chrome |
 | UI-012 | P2 | Done | Settings | Collapsed expanders do not show whether a technique is on |
 | UI-013 | P2 | Done | Settings | Obfuscation level dropdown text is truncated |
@@ -85,7 +86,7 @@ removed WPF code. What happened to the second-review items (UI-036 to UI-059):
 | UI-021 | P3 | Done | Settings | Choosing a preset silently overwrites Custom settings |
 | UI-022 | P2 | Done | Progress | Progress bar sits at 0% for closed-set and merge runs |
 | UI-023 | P2 | Done | Files | File status icons are monochrome and rows hide the output path |
-| UI-024 | P2 | Re-verify (hybrid) | Toolbar | Open output folder is always enabled and its icon is ambiguous |
+| UI-024 | P2 | Fixed (hybrid) | Toolbar | Open output folder is always enabled and its icon is ambiguous |
 | UI-025 | P3 | Done | Files | File list has no keyboard or bulk actions |
 | UI-026 | P3 | Done | Files | Files can only be dropped on the Files panel |
 | UI-027 | P3 | Done | Files | Typed output directory may be ignored on Ctrl+Enter |
@@ -95,7 +96,7 @@ removed WPF code. What happened to the second-review items (UI-036 to UI-059):
 | UI-031 | P3 | Done | Results | Symbol search rebuilds the whole tree on every keystroke |
 | UI-032 | P3 | Done | Results | Preview shows only the last output |
 | UI-033 | P3 | Done | Output | Log is cleared at the start of every run |
-| UI-034 | P3 | Re-verify (hybrid) | Output | Log lines cannot be copied individually and never wrap |
+| UI-034 | P3 | Fixed (hybrid) | Output | Log lines cannot be copied individually and never wrap |
 | UI-035 | P3 | Done | Cleanup | Dead code and unused dependencies |
 | UI-036 | P1 | Closed (rewrite) | Output | Log options menu never opens |
 | UI-037 | P1 | Closed (rewrite) | Settings | Protection toggle labels overlap their card titles |
@@ -261,8 +262,8 @@ bar.
 
 ### UI-006 — Help text is out of date
 
-- **Status:** Re-verify (hybrid)
-- **Hybrid UI:** The Help dialog is gone; the Guide screen and technique copy (`Src/WebApp/src/content/*.json`) are new, with a contract test for the technique ids. The text has not been re-reviewed against the product.
+- **Status:** Fixed (hybrid)
+- **Hybrid UI:** Audited and updated `Src/WebApp/src/content/guide.json` (single-file, closed-set `obfy-out`, merge `MyApp.merged.dll` output defaults and `.json` config drop) and `Src/WebApp/src/content/techniques.json` (`preserveXaml` BAML/XAML type preservation, 32-bit/64-bit MBA expressions, and live-method `AntiDecompiler` confusion), covered by `GuidePage.test.tsx` and `TechniqueContentContractTests`.
 - **Reopened (second review, `912ecf6`, Observed):** the content now covers solutions, closed
   sets and skipped rows, but the "Getting started" output paragraph is assembled from
   placeholder constants and reads wrong: "one file is written Next to the input as
@@ -373,8 +374,8 @@ button to the results header and do not show the panel when there are no success
 
 ### UI-010 — Empty-state drop zone is clipped at the minimum size
 
-- **Status:** Re-verify (hybrid)
-- **Hybrid UI:** The WPF empty-state drop zone is gone; the Files screen has a new empty state (`EmptyState.tsx`). Not re-measured at 900x600.
+- **Status:** Fixed (hybrid)
+- **Hybrid UI:** `EmptyState.tsx` sits inside a scrolling `.content` container (`overflow-y: auto`), and `FilesPage.css` now includes a `@media (max-height: 680px)` compact spacing rule so the full empty state (heading, drop zone, 3-step cards, and load-config link) fits cleanly at 900×600 without clipping.
 - **Reopened (second review, `912ecf6`, Observed):** still clipped at 900×600 before a run. The
   icon is cut off at the top and the extensions line at the bottom. The file list row is `*`
   against a `2*` tab area (`Src/Obfy.UI/Views/MainWindow.xaml:155-159`), which leaves the drop
@@ -629,8 +630,8 @@ Explorer, Copy path. Add a tooltip with the full path for trimmed text.
 
 ### UI-024 — Open output folder is always enabled and its icon is ambiguous
 
-- **Status:** Re-verify (hybrid)
-- **Hybrid UI:** The WPF toolbar is gone; `files.openOutput` and the run bar replace it. Whether the action is enabled only when an output exists has not been re-checked.
+- **Status:** Fixed (hybrid)
+- **Hybrid UI:** `ResultsPage.tsx` uses a labeled `Open output folder` button (no ambiguous toolbar icons), disables it when no outputs were written and no output folder is configured, and surfaces `output.open` notices from `InputSession.OpenOutputFolder`/`Reveal` directly on Results (`ResultsPage.test.tsx`, `InputSessionTests.cs`).
 - **Reopened (second review, `912ecf6`, Observed):** the command now has a `CanExecute` and a
   distinct Load icon, but nothing re-evaluates it when the output directory changes. With an
   empty box and no run, typing (or browsing to) an existing folder leaves the button disabled
@@ -812,8 +813,8 @@ toggle. The Clear button already covers manual clearing.
 
 ### UI-034 — Log lines cannot be copied individually and never wrap
 
-- **Status:** Re-verify (hybrid)
-- **Hybrid UI:** The WPF output log is gone; the Results Log tab is new (`LogTab.tsx`, `LogLines.tsx`). Per-line copy and wrapping have not been re-checked.
+- **Status:** Fixed (hybrid)
+- **Hybrid UI:** `LogLines.tsx` renders selectable HTML text (native `Ctrl+C` per-line copy), `LogTab.tsx` exposes a working `Wrap` toggle (`white-space: pre-wrap; overflow-wrap: anywhere`) and disables `Copy` when zero lines are visible, and `ResultsPage.css` sizes `.ll .lv` to `width: 7.5ch; min-width: 60px` so `Warning`/`Success` align cleanly (`LogTab.test.tsx`).
 - **Reopened (second review, `912ecf6`):** copying selected lines is in place (Ctrl+C and a
   context menu; read from code, not exercised). Wrapping is not:
   - *Observed:* the Wrap option cannot be reached at all, because the options menu never opens

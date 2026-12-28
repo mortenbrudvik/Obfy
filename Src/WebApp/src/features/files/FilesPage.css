@@ -50,6 +50,13 @@
 .fl.tight { gap: 2px; }
 .warn-text { color: var(--warn); }
 
+@media (max-height: 680px) {
+  .files-wrap { padding-top: 0; gap: 14px; }
+  .drop { padding: 20px 20px; gap: 8px; }
+  .drop .ring { width: 32px; height: 32px; }
+  .steps li { padding: 10px 12px; }
+}
+
 @media (forced-colors: active) {
   .ftable tr.selected td { outline: 1px solid Highlight; outline-offset: -1px; }
   .st::before { background: CanvasText; }

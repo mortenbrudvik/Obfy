@@ -1444,7 +1444,9 @@ public sealed class InputSessionTests : IDisposable
     {
         var session = Create();
         session.OpenOutputFolder();
-        session.GetSnapshot().Notices.ShouldHaveSingleItem().Level.ShouldBe(NoticeLevel.Warning);
+        var missing = session.GetSnapshot().Notices.ShouldHaveSingleItem();
+        missing.Level.ShouldBe(NoticeLevel.Warning);
+        missing.Code.ShouldBe("output.open");
 
         var chosen = Path.Combine(_tempDirectory, "chosen");
         Directory.CreateDirectory(chosen);

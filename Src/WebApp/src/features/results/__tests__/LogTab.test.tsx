@@ -89,6 +89,23 @@ describe("LogTab", () => {
     render(<LogTab lines={[]} options={defaults} onOptionsChange={() => {}} onClear={() => {}} />);
 
     expect(screen.getByText("Nothing has been logged yet.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Clear" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("disablesCopy_whenProblemsOnlyHidesEveryLine", () => {
+    render(
+      <LogTab
+        lines={[line(1, "Info", "Loading A.dll")]}
+        options={{ ...defaults, problemsOnly: true }}
+        onOptionsChange={() => {}}
+        onClear={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("No warnings or errors.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Copy" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Clear" }) as HTMLButtonElement).disabled).toBe(false);
   });
 });
 

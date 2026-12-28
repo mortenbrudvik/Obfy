@@ -1,5 +1,6 @@
 import { useState } from "react";
 import Notice from "../../components/Notice";
+import { noticeTone } from "../../components/noticeTone";
 import Tabs from "../../components/Tabs";
 import { tabPanelProps } from "../../components/tabIds";
 import { strings } from "../../strings";
@@ -69,6 +70,8 @@ export default function ResultsPage() {
   const runFiles = files.filter((file) => file.included && (file.outputPath || file.status === "Error"));
   const written = runFiles.filter((file) => file.outputPath).length;
   const failedCount = runFiles.length - written;
+  const canOpenOutput = written > 0 || results.previewPaths.length > 0 || Boolean(input?.outputFolder?.trim());
+  const openNotices = (input?.notices ?? []).filter((notice) => notice.code === "output.open");
   const summary = [
     text.fileCount(written),
     ...(failedCount > 0 ? [text.failedCount(failedCount)] : []),
@@ -83,7 +86,7 @@ export default function ResultsPage() {
           <p className="sub">{summary}</p>
         </div>
         <div className="acts">
-          <button type="button" className="btn" onClick={() => void openOutput()}>
+          <button type="button" className="btn" disabled={!canOpenOutput} onClick={() => void openOutput()}>
             {text.openOutput}
           </button>
           <button type="button" className="btn" disabled={!results.hasReport} onClick={() => void exportReport()}>
@@ -96,6 +99,11 @@ export default function ResultsPage() {
       </div>
 
       {problem && <Notice tone="error">{problem}</Notice>}
+      {openNotices.map((notice, i) => (
+        <Notice key={i} tone={noticeTone[notice.level]} title={notice.title}>
+          {notice.message}
+        </Notice>
+      ))}
       {exportedTo && <p className="help saved" role="status">{text.savedTo(exportedTo)}</p>}
 
       <Tabs label={text.tabs} tabs={tabs} selected={tab} onChange={(id) => setTab(id as TabKey)} idPrefix={TABS_PREFIX} />

@@ -1116,7 +1116,7 @@ public sealed class InputSession : IDisposable
 
         if (string.IsNullOrWhiteSpace(path))
         {
-            AddNotice(new InputNotice(NoticeLevel.Warning, "No output yet", $"{name} has no output path."), publish: true);
+            AddNotice(new InputNotice(NoticeLevel.Warning, "No output yet", $"{name} has no output path.", "output.open"), publish: true);
             return;
         }
 
@@ -1132,7 +1132,7 @@ public sealed class InputSession : IDisposable
             return;
         }
 
-        AddNotice(new InputNotice(NoticeLevel.Warning, "Output not found", path), publish: true);
+        AddNotice(new InputNotice(NoticeLevel.Warning, "Output not found", path, "output.open"), publish: true);
     }
 
     /// <summary>
@@ -1168,7 +1168,7 @@ public sealed class InputSession : IDisposable
         if (string.IsNullOrEmpty(directory))
         {
             AddNotice(
-                new InputNotice(NoticeLevel.Warning, "Output folder not found", "There is no output folder to open yet."),
+                new InputNotice(NoticeLevel.Warning, "Output folder not found", "There is no output folder to open yet.", "output.open"),
                 publish: true);
             return;
         }
@@ -1186,7 +1186,7 @@ public sealed class InputSession : IDisposable
         }
         catch (IOException ex)
         {
-            AddNotice(new InputNotice(NoticeLevel.Error, "Could not open output", ex.Message), publish: true);
+            AddNotice(new InputNotice(NoticeLevel.Error, "Could not open output", ex.Message, "output.open"), publish: true);
             return;
         }
 

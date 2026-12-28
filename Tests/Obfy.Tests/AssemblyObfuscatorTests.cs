@@ -1096,9 +1096,20 @@ public class AssemblyObfuscatorTests
     {
         var module = CreateTestModule();
         var type = CreateTestType(module, "TestClass");
-        var method = CreateMethodWithMultipleInstructions(type, "PredicateMethod", 40);
+        // Use a method with no live Int32/Int64 variables so every predicate exercises runtime sources deterministically.
+        var method = new MethodDefUser(
+            "PredicateMethod",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Public | MethodAttributes.Static)
+        {
+            Body = new CilBody { InitLocals = false }
+        };
+        for (var i = 0; i < 40; i++)
+            method.Body.Instructions.Add(Instruction.Create(OpCodes.Nop));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        type.Methods.Add(method);
 
-        var obfuscator = new ControlFlowObfuscator(new Mock<ILogger<ControlFlowObfuscator>>().Object);
+        var obfuscator = new ControlFlowObfuscator(new Mock<ILogger<ControlFlowObfuscator>>().Object, seed: 42);
         var context = PipelineContext.ForAssembly(module, new ObfySettings
         {
             ControlFlow = { Enabled = true, Mode = ControlFlowMode.OpaquePredicate, Intensity = 100 }

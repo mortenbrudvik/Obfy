@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-28
+
 ### Added
 - Completed the `OBF-001`..`OBF-045` obfuscation roadmap (Waves 1–12c):
   - Multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64` via `host_core.{h,c}`, `host.c`, `host_posix.c`, `build.ps1 -Rid all`, and `build.sh`) plus self-contained bundled runtime resolution (`packing.selfContained` / `packing.runtimeRoot`) (`OBF-041` Pillars 1–2)
@@ -21,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Metadata stripping and pruning (`stripAssemblyMetadata`, `stripParameterNames`, `pruneUnusedMetadata`, `stripNullabilityAttributes`), steganographic HMAC-SHA256 watermarking (`watermark.steganographic`), compressed ALC dependency embedding and `ManagedLauncherPacker`, native Blazor Webcil (`.wasm`) container support, and Unity `link.xml` generation (`OBF-012`, `OBF-017`, `OBF-028`, `OBF-037`, `OBF-043`)
   - `.csproj`-aware Roslyn source obfuscation loading and 6-pass source obfuscation parity suite (`OBF-018`, `OBF-045`)
 - Added launch splash screen and About dialog to the desktop UI
+- Persisted the symbol map output path preference, seeded the Save dialog from the resolved path, and displayed the resolved default path as an input placeholder on the Files screen (`UI-045`)
+- Exposed `protection.nativeOffloadAbi` (`All` | `Win64` | `SysVAmd64`) in the desktop Protection screen, IPC snapshots, and documentation alongside CLI/config support
 
 ### Changed
 - The NuGet publish job (`.github/workflows/publish.yml`) now runs in the `nuget-publish` GitHub Environment: a reviewer must approve each publish before the job starts, and only `main` and `v*` tags can deploy to it (`B-31`)

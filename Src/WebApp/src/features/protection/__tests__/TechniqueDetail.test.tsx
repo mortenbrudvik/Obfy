@@ -41,8 +41,8 @@ describe("TechniqueDetail", () => {
 
     expect(screen.getByText("Turn off a kind to leave those names as they are.")).toBeTruthy();
     expect(screen.getByText(/Leave public names alone/)).toBeTruthy();
-    expect(screen.getByText(/Keeps the names of public properties on types that look bindable/)).toBeTruthy();
-    expect(screen.getByText(/It does not keep type names/)).toBeTruthy();
+    expect(screen.getByText(/Automatically preserves XAML\/BAML-referenced type names and public properties on bindable types/)).toBeTruthy();
+    expect(screen.getByText(/Enable Rewrite XAML \/ BAML below/)).toBeTruthy();
     // A select explains the value it has now.
     expect(screen.getByText(/Look-alike or non-printing characters/)).toBeTruthy();
     // The help belongs to its control, for a screen reader.

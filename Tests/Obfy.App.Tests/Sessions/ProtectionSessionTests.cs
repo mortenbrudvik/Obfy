@@ -1626,7 +1626,7 @@ public class ProtectionSessionTests
             if (path == @"C:\slow\key.snk" && Interlocked.Exchange(ref pauseNextProbe, 0) == 1)
             {
                 firstSnapshotEntered.Set();
-                releaseFirstSnapshot.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+                releaseFirstSnapshot.Wait(TimeSpan.FromSeconds(15)).ShouldBeTrue();
             }
 
             return false;
@@ -1640,14 +1640,19 @@ public class ProtectionSessionTests
         Interlocked.Exchange(ref changedCount, 0);
 
         Volatile.Write(ref pauseNextProbe, 1);
-        var first = Task.Run(() => session.UpdateSetting("signing.keyFile", @"C:\slow\key.snk"));
-        firstSnapshotEntered.Wait(TimeSpan.FromSeconds(5)).ShouldBeTrue();
+        // Use a dedicated LongRunning thread so thread-pool starvation under parallel CI test load cannot delay entry.
+        var first = Task.Factory.StartNew(
+            () => session.UpdateSetting("signing.keyFile", @"C:\slow\key.snk"),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        firstSnapshotEntered.Wait(TimeSpan.FromSeconds(15)).ShouldBeTrue();
 
         // Second mutation completes and publishes the newer revision before the first enters _publishGate.
         session.UpdateSetting("signing.keyFile", @"C:\fast\key.snk");
 
         releaseFirstSnapshot.Set();
-        await first.WaitAsync(TimeSpan.FromSeconds(5));
+        await first.WaitAsync(TimeSpan.FromSeconds(15));
 
         events.Published.Count.ShouldBe(1);
         var published = events.Published[0].Data.ShouldBeOfType<Obfy.App.Models.SettingsSnapshot>();

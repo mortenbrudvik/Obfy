@@ -1,6 +1,6 @@
 # Obfy Product Roadmap & Backlog
 
-A strategic development plan. Pipeline protection through **2.0.0** and all **45/45** hardening & technique backlog items (`OBF-001`..`OBF-045`, [Obfuscation-Backlog.md](Obfuscation-Backlog.md)) are **done** on `main` (`e462c1a`, unreleased beyond v2.0.0), including multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` packing, `JitHookMethodEncryption`, opt-in Pre-JIT `NativeOffload` (x64 leaf emitter), Tier-3 polymorphic Approach-B VM across all 4 runtime profiles, `RewriteXaml` (BAML + `.xaml`), `AntiDump` ARM64 + `dbgcore.dll`, Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, and the 6-pass `.csproj`-aware Roslyn source pipeline. Remaining work focuses on platform/CI verification (`.NET 11`, Unity player, MAUI iOS/Android), IDE/MSBuild packaging, and targeted stretch extensions.
+A strategic development plan. Pipeline protection through **2.1.0** — including all **45/45** hardening & technique backlog items (`OBF-001`..`OBF-045`, [Obfuscation-Backlog.md](Obfuscation-Backlog.md)), all **18/18** defensive reverse-engineering hardening waves (`AUD-001`–`AUD-018`, [Security-Audit-Hardening.md](Security-Audit-Hardening.md)), and all **59/59** UI backlog items ([backlog.md](../backlog.md)) — is **shipped in `v2.1.0`**, including multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` packing, `JitHookMethodEncryption`, opt-in Pre-JIT `NativeOffload` (x64 leaf emitter with `nativeOffloadAbi` targeting), Tier-3+ polymorphic Approach-B VM across all 4 runtime profiles, `RewriteXaml` (BAML + `.xaml`), `AntiDump` ARM64 + `dbgcore.dll`, Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, and the 6-pass `.csproj`-aware Roslyn source pipeline. Remaining work focuses on platform/CI verification (`.NET 11`, Unity player, MAUI iOS/Android), IDE/MSBuild packaging, and targeted stretch extensions.
 
 ---
 
@@ -18,22 +18,22 @@ Assembly pipeline (priority order):
 
 | Priority | Technique | Status |
 |----------|-----------|--------|
-| 8 | Dependency embedding (`Obfy.Embedded.*`, `DeflateStream` + salted XOR, transitive refs, caller `AssemblyLoadContext`) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
-| 10 | String encryption (salted ARX / AES-256, caller-derived salts, `cacheStrings`, `inlineStrings`, `unmanagedStrings`) | Done (`main` @ `e462c1a`) |
-| 11 | Constant encryption (stateless 4-round ARX in `Xor` mode, `.cctor`-cached `Aes256`, opt-in Int32 binary arithmetic MBA & Int32/Int64 constant-splitting MBA) | Done (`main` @ `e462c1a`) |
-| 15 | Resource encryption (hashed resource names, per-resource SHA-256 keys) | Done (`main` @ `e462c1a`) |
-| 18 | Anti-debug (targeted threshold + 500ms throttle, `kernel32`/`ntdll`, Linux `TracerPid`, macOS `sysctl`, `DOTNET_STARTUP_HOOKS`, opt-in `antiDebugStealth`) | Done (`main` @ `e462c1a`) |
-| 19 | Anti-dump (expanded PE wipe + atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch, Windows x86/x64/ARM64) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
-| 20 | Anti-decompiler (live-method `filter`/dead `switch`/irreducible loops, optional junk types, `SuppressIldasm`, decoy attributes) | Done (`main` @ `e462c1a`) |
-| 21 | Watermark (`WatermarkAttribute` or opt-in `steganographic` HMAC-SHA256 `HasFieldRVA` payload) | Done (`main` @ `e462c1a`) |
-| 22 | Anti-tamper (SHA-256, Authenticode exclusion, integrity-bound key bridge, opt-in `verifyInMemoryIl`, host digest forwarding) | Done (`main` @ `e462c1a`) |
-| 23 | Native offload (`protection.nativeOffload`, opt-in experimental pre-JIT Win64/SysV AMD64 `W^X` leaf emitter; `Default` x64 profile) | Done (`main` @ `e462c1a`) |
-| 24 | Virtualization (Tier-3 polymorphic Approach-B VM: 12 decoy traps, EH, `switch`, closed generics, structs, `byref`, static dispatch across all 4 profiles) | Done (`main` @ `e462c1a`) |
-| 25 | Method IL encryption (v2 CSPRNG ARX stream cipher, encrypted RVA table, scrub; opt-in `lazyMethodEncryption` & `win-x64` `jitHookMethodEncryption`) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
-| 30 | Control flow (`OpCodes.Switch` dispatcher, shuffled blocks, XOR-delta/branchless, EH-internal, live-var predicates, opt-in `outlineMethods`) | Done (`main` @ `e462c1a`) |
-| 40 | Reference proxy (4 buckets + internal dispersal, `_ftn`/`_fm` pointer tables, `newobj` factories, arg permutation, dummy args, optional external) | Done (`main` @ `e462c1a`; v1 in 1.3.0) |
-| 50 | Symbol renaming (`GenericParam`, `overloadInduction`, `renameEntryPoint`, `renameInternalVirtuals`, `rewriteXaml` BAML/`.xaml`, `preserveXaml`) | Done (`main` @ `e462c1a`) |
-| 90 | Metadata removal (`removeDebugInfo`, `removeAttributes`, `stripDocumentation`, `stripAssemblyMetadata`, `stripParameterNames`, `pruneUnusedMetadata`, `stripNullabilityAttributes`) | Done (`main` @ `e462c1a`) |
+| 8 | Dependency embedding (`Obfy.Embedded.*`, `DeflateStream` + salted XOR, transitive refs, caller `AssemblyLoadContext`) | Done (`v2.1.0`; v1 in 1.3.0) |
+| 10 | String encryption (salted ARX / AES-256, caller-derived salts, `cacheStrings`, `inlineStrings`, `unmanagedStrings`) | Done (`v2.1.0`) |
+| 11 | Constant encryption (stateless 4-round ARX in `Xor` mode, `.cctor`-cached `Aes256`, opt-in randomized multi-level `Int32`/`Int64` MBA covering `+`, `-`, `*`, `^`, `&`, `|`) | Done (`v2.1.0`) |
+| 15 | Resource encryption (hashed resource names, per-resource SHA-256 keys) | Done (`v2.1.0`) |
+| 18 | Anti-debug (targeted threshold + 500ms throttle, `kernel32`/`ntdll` `ProcessDebugObjectHandle`/`ProcessDebugFlags`, Linux `TracerPid`, macOS `sysctl`, `DOTNET_STARTUP_HOOKS`, opt-in `antiDebugStealth`) | Done (`v2.1.0`) |
+| 19 | Anti-dump (expanded PE wipe + atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch, Windows x86/x64/ARM64) | Done (`v2.1.0`; v1 in 1.3.0) |
+| 20 | Anti-decompiler (live-method `filter`/dead `switch`/irreducible loops, optional junk types, `SuppressIldasm`, decoy attributes) | Done (`v2.1.0`) |
+| 21 | Watermark (`WatermarkAttribute` or opt-in `steganographic` HMAC-SHA256 `HasFieldRVA` payload) | Done (`v2.1.0`) |
+| 22 | Anti-tamper (SHA-256, Authenticode exclusion, integrity-bound key bridge, opt-in `verifyInMemoryIl`, host digest forwarding) | Done (`v2.1.0`) |
+| 23 | Native offload (`protection.nativeOffload` + `nativeOffloadAbi`, opt-in experimental pre-JIT Win64/SysV AMD64 `W^X` leaf emitter with SHA-256 auth, x64 MBA, constant splitting, randomized frame/regs; `Default` x64 profile) | Done (`v2.1.0`) |
+| 24 | Virtualization (Tier-3+ polymorphic Approach-B VM: 20 cloned/diversified handlers, live-state decoy traps, scrambled static dispatch, encrypted `InitStatic` metadata, EH, `switch`, closed generics, structs, `byref`, static dispatch across all 4 profiles) | Done (`v2.1.0`) |
+| 25 | Method IL encryption (v2 CSPRNG ARX stream cipher, randomized metadata constants, encrypted RVA table, scrub; opt-in `lazyMethodEncryption` & `win-x64` `jitHookMethodEncryption`) | Done (`v2.1.0`; v1 in 1.3.0) |
+| 30 | Control flow (`OpCodes.Switch` dispatcher, shuffled blocks, `XorOffset`/`Affine`/`Feistel2` encodings, realistic bogus blocks, EH-internal, data-dependent mod-$2^{32}$ predicates, opt-in `outlineMethods`) | Done (`v2.1.0`) |
+| 40 | Reference proxy (per-build CSPRNG layout seeding, 4 buckets + internal dispersal, `_ftn`/`_fm` pointer tables with flattened `.cctor`s, `newobj` factories, arg permutation, dummy-arg index folding, optional external) | Done (`v2.1.0`; v1 in 1.3.0) |
+| 50 | Symbol renaming (`GenericParam`, `overloadInduction`, `renameEntryPoint`, `renameInternalVirtuals`, `rewriteXaml` BAML/`.xaml`, `preserveXaml`) | Done (`v2.1.0`) |
+| 90 | Metadata removal (`removeDebugInfo`, `removeAttributes`, `stripDocumentation`, `stripAssemblyMetadata`, `stripParameterNames`, `pruneUnusedMetadata`, `stripNullabilityAttributes`) | Done (`v2.1.0`) |
 
 Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEncryptor`, `SourceControlFlowObfuscator`, `SourceAntiDebug`, `SourceSymbolRenamer`, `SourceMetadataRemoval`) with `.csproj`-aware `SourceProjectContext`. `[Obfuscation]` is honored in assembly mode and across source passes (except `SourceMetadataRemoval`, which strips documentation/comments/regions directly).
 
@@ -45,7 +45,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 
 | Priority | Definition | Target |
 |----------|------------|--------|
-| **P0** | Complete — core pipeline + all Wave 1–3 hardening items (`OBF-001`..`OBF-045`) | Done on `main` (`e462c1a`) |
+| **P0** | Complete — core pipeline + `OBF-001`..`OBF-045` + `AUD-001`..`AUD-018` | Shipped in `v2.1.0` |
 | **P1** | Near-term — platform/CI verification (`.NET 11`, real players) & tooling | Next minor |
 | **P2** | Mid-term — VS Code TaskProvider, MSBuild `PackageReference`, stretch rewriting | Later minor |
 | **P3** | Later — stretch native/dump resistance (external dumpers, single-file bundle) | Future |
@@ -124,9 +124,9 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 
 ## Open work
 
-### Next tag (unreleased on `main` @ `e462c1a`)
+### Shipped in `v2.1.0` (2026-12-28)
 
-v2.0.0 shipped the native `win-x64` FDD stub and VM v1. Unreleased on `main` (`e462c1a`): **all 45/45 `OBF-001`..`OBF-045` items**, including Wave 1–12C hardening, integrity-bound keys, stateless ARX constants, `UnmanagedStrings`, `AntiMetadataAnalysis`, `RewriteXaml` (BAML + `.xaml`), Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, Tier-3 polymorphic Approach-B VM across all 4 profiles, 6-pass `.csproj`-aware source mode, `LazyMethodEncryption`, `JitHookMethodEncryption` (`win-x64`), multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` (`dotnet_root`), and opt-in Pre-JIT `NativeOffload` (x64 leaf emitter).
+v2.1.0 shipped **all 45/45 `OBF-001`..`OBF-045` items** and **all 18/18 `AUD-001`–`AUD-018` defensive hardening items**, including Waves 1–12C, integrity-bound keys, stateless ARX constants, multi-level `Int32`/`Int64` MBA, `UnmanagedStrings`, `AntiMetadataAnalysis`, `RewriteXaml` (BAML + `.xaml`), Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, Tier-3+ polymorphic Approach-B VM across all 4 profiles, 6-pass `.csproj`-aware source mode, `LazyMethodEncryption`, `JitHookMethodEncryption` (`win-x64`), multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` (`dotnet_root`), and opt-in Pre-JIT `NativeOffload` (`nativeOffloadAbi` single-ABI targeting). All **59/59** UI backlog items ([backlog.md](../backlog.md)) are also complete on `main`.
 
 ### DX-03: VS Code beyond the stub
 
@@ -159,9 +159,9 @@ Foundation, protection plus, and developer experience. See changelog 1.1.0 / 1.2
 
 Shipped: resource/constant encryption, reports, WPF UI, anti-tamper, anti-decompiler, merge, a Visual Studio extension (since removed, see DX-02), config wizard, CLI/UI tests, coverage CI, FlaUI tests.
 
-### Completed on `main` (`e462c1a`, Waves 1–12C, unreleased beyond v2.0.0) ✅
+### Shipped in `v2.1.0` (Waves 1–12C + Hardening Waves 1–3) ✅
 
-All **45/45** items in [Obfuscation-Backlog.md](Obfuscation-Backlog.md) are complete:
+All **45/45** items in [Obfuscation-Backlog.md](Obfuscation-Backlog.md) and **18/18** items in [Security-Audit-Hardening.md](Security-Audit-Hardening.md) are shipped in `v2.1.0`:
 
 - **Waves 1–2:** Critical pipeline/pass bug fixes (`OBF-001`..`OBF-015`), Integrity Encryption coupling 6 engines to `<AntiTamper>.UnmaskKey()` (5 in Waves 1–2 plus `NativeOffload` in Wave 12C), salted ARX ciphers, stateless zero-alloc constants (`Xor`), `OpCodes.Switch` + shuffled/EH-internal/branchless CFG, `ReferenceProxy` `_ftn`/`_fm` tables + permutation + dispersal, cross-platform `AntiDebug` (`ntdll`, `TracerPid`, `sysctl`, `DOTNET_STARTUP_HOOKS`, `antiDebugStealth`, 500ms throttle), `AntiDump` ARM64 + `dbgcore.dll`, `AntiTamper` Authenticode + `verifyInMemoryIl`, live-method `AntiDecompiler`, compressed encrypted `DependencyEmbedding` with ALC isolation, compressed 5-stage self-obfuscated `ManagedLauncherPacker`, and `GenericParam`/`EntryPoint`/`InternalVirtual` renaming + split metadata flags.
 - **Waves 3, 5 & 6:** `InlineStrings`, Int32 binary arithmetic MBA & Int32/Int64 constant-splitting MBA, `OutlineMethods`, `OverloadInduction`, steganographic HMAC-SHA256 watermarking, Webcil v0/v1 `.wasm` unwrap/rewrap + `UnityLinkXmlGenerator`, `LazyMethodEncryption`, and encrypted `BOOTSTRAP` + host digest forwarding.
@@ -257,5 +257,5 @@ When shipping a phase, update:
 
 ---
 
-*Last updated: December 2026 (`main` @ `e462c1a`)*
-*Based on: Competitive Analysis + `OBF-001`..`OBF-045` completion (45/45 Done) + docs refresh*
+*Last updated: December 2026 (`v2.1.0` shipped)*
+*Based on: Competitive Analysis + `OBF-001`..`OBF-045` (45/45) + `AUD-001`..`AUD-018` (18/18) + UI backlog (59/59)*

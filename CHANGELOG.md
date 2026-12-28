@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Resolved the remaining hybrid UI backlog items (`UI-006`, `UI-010`, `UI-024`, `UI-034`): updated Guide and technique copy (`preserveXaml`, 32-bit/64-bit MBA, live-method `AntiDecompiler`, closed-set/merge output defaults), added compact `@media (max-height: 680px)` empty-state spacing for 900×600 windows, disabled **Open output folder** on Results when no outputs or folder exist and surfaced `output.open` notices on Results, and disabled **Copy** on the Log tab when zero lines are visible with aligned `7.5ch` level columns
+- Stabilized `ProtectionSessionTests.StalePublish_SkipsEventPublish_ButStillInvokesChanged` against ThreadPool starvation under concurrent CI load
+
 ## [2.1.0] - 2026-12-28
 
 ### Added

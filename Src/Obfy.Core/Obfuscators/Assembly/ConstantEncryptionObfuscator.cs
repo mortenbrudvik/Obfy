@@ -256,6 +256,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         Local? tmpA = null;
         Local? tmpB = null;
         Local? tmpL = null;
+        Local? tmpL2 = null;
         HashSet<Instruction>? mbaBinaryInstructions = null;
 
         if (settings.EnableMbaExpressions)
@@ -264,6 +265,8 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 method,
                 ref tmpA,
                 ref tmpB,
+                ref tmpL,
+                ref tmpL2,
                 out mbaBinaryInstructions,
                 cancellationToken);
             if (binaryMbaCount > 0)
@@ -446,41 +449,45 @@ public class ConstantEncryptionObfuscator : IObfuscator
         }
         while (k1 == 0 || k1 == value);
 
-        var k2 = unchecked(value - k1);
-
-        // Encode value as (x ^ k2) + ((x & k2) << 1) where x = k1 ^ (long)((TickCount * (TickCount + 1)) & 1).
+        // AUD-014: Randomized multi-variant Int64 MBA constant encoding with diversified opaque-zero terms.
         // Mutating the original instruction in-place preserves any branch targets landing on it.
         var original = instructions[instructionIndex];
         original.OpCode = OpCodes.Ldc_I8;
         original.Operand = k1;
 
-        var tail = new Instruction[]
-        {
-            Instruction.Create(OpCodes.Call, tickCountMethod),
-            Instruction.Create(OpCodes.Dup),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Add),
-            Instruction.Create(OpCodes.Mul),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Conv_I8),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Stloc, tmpL),
-            Instruction.Create(OpCodes.Ldloc, tmpL),
-            Instruction.Create(OpCodes.Ldc_I8, k2),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Ldloc, tmpL),
-            Instruction.Create(OpCodes.Ldc_I8, k2),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Shl),
-            Instruction.Create(OpCodes.Add)
-        };
+        var tail = new List<Instruction>(40);
+        EmitOpaqueZero32(tail, tickCountMethod);
+        tail.Add(Instruction.Create(OpCodes.Conv_I8));
+        tail.Add(Instruction.Create(OpCodes.Xor));
+        tail.Add(Instruction.Create(OpCodes.Stloc, tmpL));
 
-        for (var j = 0; j < tail.Length; j++)
+        MbaOp op;
+        long k2;
+        switch (RandomNumberGenerator.GetInt32(3))
+        {
+            case 0:
+                op = MbaOp.Add;
+                k2 = unchecked(value - k1);
+                break;
+            case 1:
+                op = MbaOp.Sub;
+                k2 = unchecked(k1 - value);
+                break;
+            default:
+                op = MbaOp.Xor;
+                k2 = value ^ k1;
+                break;
+        }
+
+        var expr = ExpandMbaOp(op, MbaExpr.VarA, MbaExpr.Const(k2), is64: true);
+        var budget = 1;
+        expr = ExpandSecondLevel(expr, is64: true, ref budget);
+        EmitMbaExpr(tail, expr, tmpL, tmpL, is64: true);
+
+        for (var j = 0; j < tail.Count; j++)
             instructions.Insert(instructionIndex + 1 + j, tail[j]);
 
-        instructionIndex += tail.Length;
+        instructionIndex += tail.Count;
         encryptedCount++;
     }
 
@@ -499,45 +506,86 @@ public class ConstantEncryptionObfuscator : IObfuscator
         }
         while (k1 == 0 || k1 == value);
 
-        var k2 = unchecked(value - k1);
-
-        // Encode value as (x ^ k2) + ((x & k2) << 1) where x = k1 ^ ((TickCount * (TickCount + 1)) & 1).
+        // AUD-014: Randomized multi-variant Int32 MBA constant encoding with diversified opaque-zero terms.
         // Mutating the original instruction in-place preserves any branch targets landing on it.
         ObfuscatorHelpers.SetLdcI4(instructions[instructionIndex], k1);
 
-        var tail = new Instruction[]
-        {
-            Instruction.Create(OpCodes.Call, tickCountMethod),
-            Instruction.Create(OpCodes.Dup),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Add),
-            Instruction.Create(OpCodes.Mul),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Stloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.CreateLdcI4(k2),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.CreateLdcI4(k2),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Shl),
-            Instruction.Create(OpCodes.Add)
-        };
+        var tail = new List<Instruction>(40);
+        EmitOpaqueZero32(tail, tickCountMethod);
+        tail.Add(Instruction.Create(OpCodes.Xor));
+        tail.Add(Instruction.Create(OpCodes.Stloc, tmpA));
 
-        for (var j = 0; j < tail.Length; j++)
+        MbaOp op;
+        int k2;
+        switch (RandomNumberGenerator.GetInt32(3))
+        {
+            case 0:
+                op = MbaOp.Add;
+                k2 = unchecked(value - k1);
+                break;
+            case 1:
+                op = MbaOp.Sub;
+                k2 = unchecked(k1 - value);
+                break;
+            default:
+                op = MbaOp.Xor;
+                k2 = value ^ k1;
+                break;
+        }
+
+        var expr = ExpandMbaOp(op, MbaExpr.VarA, MbaExpr.Const(k2), is64: false);
+        var budget = 1;
+        expr = ExpandSecondLevel(expr, is64: false, ref budget);
+        EmitMbaExpr(tail, expr, tmpA, tmpA, is64: false);
+
+        for (var j = 0; j < tail.Count; j++)
             instructions.Insert(instructionIndex + 1 + j, tail[j]);
 
-        instructionIndex += tail.Length;
+        instructionIndex += tail.Count;
         encryptedCount++;
+    }
+
+    private static void EmitOpaqueZero32(List<Instruction> list, MemberRefUser tickCountMethod)
+    {
+        list.Add(Instruction.Create(OpCodes.Call, tickCountMethod));
+        switch (RandomNumberGenerator.GetInt32(3))
+        {
+            case 0:
+                // (t * (t + 1)) & 1 == 0
+                list.Add(Instruction.Create(OpCodes.Dup));
+                list.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                list.Add(Instruction.Create(OpCodes.Add));
+                list.Add(Instruction.Create(OpCodes.Mul));
+                list.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                list.Add(Instruction.Create(OpCodes.And));
+                break;
+            case 1:
+                // (((t | 1) * (t | 1)) - 1) & 7 == 0 (odd^2 == 1 mod 8)
+                list.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                list.Add(Instruction.Create(OpCodes.Or));
+                list.Add(Instruction.Create(OpCodes.Dup));
+                list.Add(Instruction.Create(OpCodes.Mul));
+                list.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                list.Add(Instruction.Create(OpCodes.Sub));
+                list.Add(Instruction.Create(OpCodes.Ldc_I4_7));
+                list.Add(Instruction.Create(OpCodes.And));
+                break;
+            default:
+                // (t * t) & 2 == 0 (squares mod 4 are 0 or 1)
+                list.Add(Instruction.Create(OpCodes.Dup));
+                list.Add(Instruction.Create(OpCodes.Mul));
+                list.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+                list.Add(Instruction.Create(OpCodes.And));
+                break;
+        }
     }
 
     private static int ApplyBinaryMbaExpressions(
         MethodDef method,
         ref Local? tmpA,
         ref Local? tmpB,
+        ref Local? tmpL1,
+        ref Local? tmpL2,
         out HashSet<Instruction>? syntheticInstructions,
         CancellationToken cancellationToken)
     {
@@ -551,13 +599,13 @@ public class ConstantEncryptionObfuscator : IObfuscator
         if (stateBefore is null)
             return 0;
 
-        List<(int Index, Code OpCode)>? targets = null;
+        List<(int Index, Code OpCode, bool IsInt64)>? targets = null;
         for (var i = 0; i < instructions.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var code = instructions[i].OpCode.Code;
-            if (code is not (Code.Add or Code.Sub or Code.Xor or Code.And or Code.Or))
+            if (code is not (Code.Add or Code.Sub or Code.Xor or Code.And or Code.Or or Code.Mul))
                 continue;
 
             if (i > 0 && ObfuscatorHelpers.IsPrefix(instructions[i - 1]))
@@ -569,30 +617,50 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
             if (stack[^1] == StackSlotType.Int32 && stack[^2] == StackSlotType.Int32)
             {
-                targets ??= new List<(int, Code)>();
-                targets.Add((i, code));
+                targets ??= new List<(int, Code, bool)>();
+                targets.Add((i, code, false));
+            }
+            else if (stack[^1] == StackSlotType.Int64 && stack[^2] == StackSlotType.Int64)
+            {
+                targets ??= new List<(int, Code, bool)>();
+                targets.Add((i, code, true));
             }
         }
 
         if (targets is null || targets.Count == 0)
             return 0;
 
-        tmpA ??= AddInt32Local(method);
-        tmpB ??= AddInt32Local(method);
         syntheticInstructions = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
 
         // Rewrite in reverse order so earlier indices stay valid and branch targets on the original instruction are kept.
         for (var t = targets.Count - 1; t >= 0; t--)
         {
-            var (idx, opCode) = targets[t];
+            var (idx, opCode, is64) = targets[t];
             var instr = instructions[idx];
 
+            Local localA;
+            Local localB;
+            if (is64)
+            {
+                tmpL1 ??= AddInt64Local(method);
+                tmpL2 ??= AddInt64Local(method);
+                localA = tmpL1;
+                localB = tmpL2;
+            }
+            else
+            {
+                tmpA ??= AddInt32Local(method);
+                tmpB ??= AddInt32Local(method);
+                localA = tmpA;
+                localB = tmpB;
+            }
+
             instr.OpCode = OpCodes.Stloc;
-            instr.Operand = tmpB;
+            instr.Operand = localB;
             syntheticInstructions.Add(instr);
 
-            var seq = BuildBinaryMbaSequence(opCode, tmpA, tmpB);
-            for (var j = 0; j < seq.Length; j++)
+            var seq = BuildMultiLevelBinaryMbaSequence(opCode, localA, localB, is64);
+            for (var j = 0; j < seq.Count; j++)
             {
                 instructions.Insert(idx + 1 + j, seq[j]);
                 syntheticInstructions.Add(seq[j]);
@@ -602,78 +670,282 @@ public class ConstantEncryptionObfuscator : IObfuscator
         return targets.Count;
     }
 
-    private static Instruction[] BuildBinaryMbaSequence(Code opCode, Local tmpA, Local tmpB) => opCode switch
+    private enum MbaOp : byte { Add, Sub, Xor, And, Or, Mul }
+
+    private enum MbaNodeKind : byte { VarA, VarB, Const, Not, Shl1, Bin }
+
+    private sealed class MbaExpr
     {
-        // x + y -> (x ^ y) + ((x & y) << 1)
-        Code.Add =>
-        [
-            Instruction.Create(OpCodes.Stloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Shl),
-            Instruction.Create(OpCodes.Add)
-        ],
-        // x - y -> (x ^ ~y) + ((x & ~y) << 1) + 1
-        Code.Sub =>
-        [
-            Instruction.Create(OpCodes.Stloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.Not),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.Not),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Shl),
-            Instruction.Create(OpCodes.Add),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Add)
-        ],
-        // x ^ y -> (x | y) - (x & y)
-        Code.Xor =>
-        [
-            Instruction.Create(OpCodes.Stloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.Or),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Sub)
-        ],
-        // x | y -> (x ^ y) + (x & y)
-        Code.Or =>
-        [
-            Instruction.Create(OpCodes.Stloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Add)
-        ],
-        // x & y -> (x + y) - (x | y)
-        Code.And =>
-        [
-            Instruction.Create(OpCodes.Stloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.Add),
-            Instruction.Create(OpCodes.Ldloc, tmpA),
-            Instruction.Create(OpCodes.Ldloc, tmpB),
-            Instruction.Create(OpCodes.Or),
-            Instruction.Create(OpCodes.Sub)
-        ],
-        _ => throw new ArgumentOutOfRangeException(nameof(opCode), opCode, "Unsupported MBA binary opcode.")
-    };
+        public static readonly MbaExpr VarA = new(MbaNodeKind.VarA);
+        public static readonly MbaExpr VarB = new(MbaNodeKind.VarB);
+
+        public MbaNodeKind Kind { get; }
+        public long Value { get; }
+        public MbaOp Op { get; }
+        public MbaExpr? Left { get; }
+        public MbaExpr? Right { get; }
+        public int Size { get; }
+
+        private MbaExpr(MbaNodeKind kind, long value = 0, MbaOp op = default, MbaExpr? left = null, MbaExpr? right = null)
+        {
+            Kind = kind;
+            Value = value;
+            Op = op;
+            Left = left;
+            Right = right;
+            Size = 1 + (left?.Size ?? 0) + (right?.Size ?? 0);
+        }
+
+        public static MbaExpr Const(long value) => new(MbaNodeKind.Const, value: value);
+        public static MbaExpr Not(MbaExpr child) => new(MbaNodeKind.Not, left: child);
+        public static MbaExpr Shl1(MbaExpr child) => new(MbaNodeKind.Shl1, left: child);
+        public static MbaExpr Bin(MbaOp op, MbaExpr left, MbaExpr right) => new(MbaNodeKind.Bin, op: op, left: left, right: right);
+    }
+
+    private static List<Instruction> BuildMultiLevelBinaryMbaSequence(Code opCode, Local tmpA, Local tmpB, bool is64)
+    {
+        var rootOp = opCode switch
+        {
+            Code.Add => MbaOp.Add,
+            Code.Sub => MbaOp.Sub,
+            Code.Xor => MbaOp.Xor,
+            Code.Or => MbaOp.Or,
+            Code.And => MbaOp.And,
+            Code.Mul => MbaOp.Mul,
+            _ => throw new ArgumentOutOfRangeException(nameof(opCode), opCode, "Unsupported MBA binary opcode.")
+        };
+
+        // Level 1: expand the target binary op using a randomized identity.
+        var expr = ExpandMbaOp(rootOp, MbaExpr.VarA, MbaExpr.VarB, is64);
+
+        // Level 2: recursively expand up to 2 eligible sub-operations to break 1-level textbook signatures.
+        var budget = 2;
+        expr = ExpandSecondLevel(expr, is64, ref budget);
+
+        var seq = new List<Instruction>(48)
+        {
+            Instruction.Create(OpCodes.Stloc, tmpA)
+        };
+        EmitMbaExpr(seq, expr, tmpA, tmpB, is64);
+        return seq;
+    }
+
+    private static MbaExpr ExpandMbaOp(MbaOp op, MbaExpr x, MbaExpr y, bool is64)
+    {
+        switch (op)
+        {
+            case MbaOp.Add:
+                return RandomNumberGenerator.GetInt32(4) switch
+                {
+                    // (x ^ y) + ((x & y) << 1)
+                    0 => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.Xor, x, y), MbaExpr.Shl1(MbaExpr.Bin(MbaOp.And, x, y))),
+                    // (x | y) + (x & y)
+                    1 => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.Or, x, y), MbaExpr.Bin(MbaOp.And, x, y)),
+                    // ((x | y) << 1) - (x ^ y)
+                    2 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Shl1(MbaExpr.Bin(MbaOp.Or, x, y)), MbaExpr.Bin(MbaOp.Xor, x, y)),
+                    // (x - ~y) - 1
+                    _ => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Sub, x, MbaExpr.Not(y)), MbaExpr.Const(1))
+                };
+
+            case MbaOp.Sub:
+                return RandomNumberGenerator.GetInt32(4) switch
+                {
+                    // (x ^ ~y) + ((x & ~y) << 1) + 1
+                    0 => MbaExpr.Bin(MbaOp.Add,
+                        MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.Xor, x, MbaExpr.Not(y)), MbaExpr.Shl1(MbaExpr.Bin(MbaOp.And, x, MbaExpr.Not(y)))),
+                        MbaExpr.Const(1)),
+                    // (x ^ y) - ((~x & y) << 1)
+                    1 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Xor, x, y), MbaExpr.Shl1(MbaExpr.Bin(MbaOp.And, MbaExpr.Not(x), y))),
+                    // (x & ~y) - (~x & y)
+                    2 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.And, x, MbaExpr.Not(y)), MbaExpr.Bin(MbaOp.And, MbaExpr.Not(x), y)),
+                    // (x + ~y) + 1
+                    _ => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.Add, x, MbaExpr.Not(y)), MbaExpr.Const(1))
+                };
+
+            case MbaOp.Xor:
+                return RandomNumberGenerator.GetInt32(4) switch
+                {
+                    // (x | y) - (x & y)
+                    0 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Or, x, y), MbaExpr.Bin(MbaOp.And, x, y)),
+                    // (x + y) - ((x & y) << 1)
+                    1 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Add, x, y), MbaExpr.Shl1(MbaExpr.Bin(MbaOp.And, x, y))),
+                    // ((x | y) << 1) - (x + y)
+                    2 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Shl1(MbaExpr.Bin(MbaOp.Or, x, y)), MbaExpr.Bin(MbaOp.Add, x, y)),
+                    // (x & ~y) + (~x & y)
+                    _ => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.And, x, MbaExpr.Not(y)), MbaExpr.Bin(MbaOp.And, MbaExpr.Not(x), y))
+                };
+
+            case MbaOp.Or:
+                return RandomNumberGenerator.GetInt32(4) switch
+                {
+                    // (x ^ y) + (x & y)
+                    0 => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.Xor, x, y), MbaExpr.Bin(MbaOp.And, x, y)),
+                    // (x + y) - (x & y)
+                    1 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Add, x, y), MbaExpr.Bin(MbaOp.And, x, y)),
+                    // (x & ~y) + y
+                    2 => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.And, x, MbaExpr.Not(y)), y),
+                    // (~x & y) + x
+                    _ => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.And, MbaExpr.Not(x), y), x)
+                };
+
+            case MbaOp.And:
+                return RandomNumberGenerator.GetInt32(4) switch
+                {
+                    // (x + y) - (x | y)
+                    0 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Add, x, y), MbaExpr.Bin(MbaOp.Or, x, y)),
+                    // (x | y) - (x ^ y)
+                    1 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Or, x, y), MbaExpr.Bin(MbaOp.Xor, x, y)),
+                    // (~x | y) - ~x
+                    2 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Or, MbaExpr.Not(x), y), MbaExpr.Not(x)),
+                    // (x | ~y) - ~y
+                    _ => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Or, x, MbaExpr.Not(y)), MbaExpr.Not(y))
+                };
+
+            case MbaOp.Mul:
+                switch (RandomNumberGenerator.GetInt32(3))
+                {
+                    case 0:
+                        // (~x * ~y) - (x + y) - 1 == x * y (mod 2^w)
+                        return MbaExpr.Bin(MbaOp.Sub,
+                            MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Mul, MbaExpr.Not(x), MbaExpr.Not(y)), MbaExpr.Bin(MbaOp.Add, x, y)),
+                            MbaExpr.Const(1));
+
+                    case 1:
+                    {
+                        // Bit-partition bilinear split: ((x & m) * y) + ((x & ~m) * y) == x * y (mod 2^w)
+                        var mask = GenerateNonTrivialMask(is64);
+                        return MbaExpr.Bin(MbaOp.Add,
+                            MbaExpr.Bin(MbaOp.Mul, MbaExpr.Bin(MbaOp.And, x, MbaExpr.Const(mask)), y),
+                            MbaExpr.Bin(MbaOp.Mul, MbaExpr.Bin(MbaOp.And, x, MbaExpr.Const(~mask)), y));
+                    }
+
+                    default:
+                    {
+                        // Constant-shifted bilinear: ((x + c) * y) - (c * y) == x * y (mod 2^w)
+                        var c = GenerateNonTrivialMask(is64);
+                        return MbaExpr.Bin(MbaOp.Sub,
+                            MbaExpr.Bin(MbaOp.Mul, MbaExpr.Bin(MbaOp.Add, x, MbaExpr.Const(c)), y),
+                            MbaExpr.Bin(MbaOp.Mul, MbaExpr.Const(c), y));
+                    }
+                }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(op), op, "Unsupported MBA operator.");
+        }
+    }
+
+    private static long GenerateNonTrivialMask(bool is64)
+    {
+        if (is64)
+        {
+            long v;
+            do
+            {
+                v = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+            }
+            while (v == 0 || v == -1);
+            return v;
+        }
+        else
+        {
+            int v;
+            do
+            {
+                v = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            }
+            while (v == 0 || v == -1);
+            return v;
+        }
+    }
+
+    private static MbaExpr ExpandSecondLevel(MbaExpr node, bool is64, ref int budget)
+    {
+        if (budget <= 0)
+            return node;
+
+        switch (node.Kind)
+        {
+            case MbaNodeKind.Not:
+                return MbaExpr.Not(ExpandSecondLevel(node.Left!, is64, ref budget));
+            case MbaNodeKind.Shl1:
+                return MbaExpr.Shl1(ExpandSecondLevel(node.Left!, is64, ref budget));
+            case MbaNodeKind.Bin:
+            {
+                var left = node.Left!;
+                var right = node.Right!;
+
+                // Expand eligible children first so the top-level structure also gets multi-level nesting.
+                var newLeft = TryExpandChild(left, is64, ref budget);
+                var newRight = TryExpandChild(right, is64, ref budget);
+                return ReferenceEquals(newLeft, left) && ReferenceEquals(newRight, right)
+                    ? node
+                    : MbaExpr.Bin(node.Op, newLeft, newRight);
+            }
+            default:
+                return node;
+        }
+    }
+
+    private static MbaExpr TryExpandChild(MbaExpr child, bool is64, ref int budget)
+    {
+        if (budget <= 0)
+            return child;
+
+        if (child.Kind == MbaNodeKind.Bin &&
+            child.Op != MbaOp.Mul &&
+            child.Left!.Size + child.Right!.Size <= 6)
+        {
+            budget--;
+            return ExpandMbaOp(child.Op, child.Left, child.Right, is64);
+        }
+
+        if (child.Kind is MbaNodeKind.Not or MbaNodeKind.Shl1 or MbaNodeKind.Bin)
+            return ExpandSecondLevel(child, is64, ref budget);
+
+        return child;
+    }
+
+    private static void EmitMbaExpr(List<Instruction> seq, MbaExpr node, Local tmpA, Local tmpB, bool is64)
+    {
+        switch (node.Kind)
+        {
+            case MbaNodeKind.VarA:
+                seq.Add(Instruction.Create(OpCodes.Ldloc, tmpA));
+                break;
+            case MbaNodeKind.VarB:
+                seq.Add(Instruction.Create(OpCodes.Ldloc, tmpB));
+                break;
+            case MbaNodeKind.Const:
+                if (is64)
+                    seq.Add(Instruction.Create(OpCodes.Ldc_I8, node.Value));
+                else
+                    seq.Add(Instruction.CreateLdcI4(unchecked((int)node.Value)));
+                break;
+            case MbaNodeKind.Not:
+                EmitMbaExpr(seq, node.Left!, tmpA, tmpB, is64);
+                seq.Add(Instruction.Create(OpCodes.Not));
+                break;
+            case MbaNodeKind.Shl1:
+                EmitMbaExpr(seq, node.Left!, tmpA, tmpB, is64);
+                seq.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                seq.Add(Instruction.Create(OpCodes.Shl));
+                break;
+            case MbaNodeKind.Bin:
+                EmitMbaExpr(seq, node.Left!, tmpA, tmpB, is64);
+                EmitMbaExpr(seq, node.Right!, tmpA, tmpB, is64);
+                seq.Add(Instruction.Create(node.Op switch
+                {
+                    MbaOp.Add => OpCodes.Add,
+                    MbaOp.Sub => OpCodes.Sub,
+                    MbaOp.Xor => OpCodes.Xor,
+                    MbaOp.And => OpCodes.And,
+                    MbaOp.Or => OpCodes.Or,
+                    MbaOp.Mul => OpCodes.Mul,
+                    _ => throw new ArgumentOutOfRangeException()
+                }));
+                break;
+        }
+    }
 
     internal enum StackSlotType : byte
     {

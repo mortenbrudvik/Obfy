@@ -75,6 +75,10 @@ public class NativeOffloadObfuscator : IObfuscator
 
         try
         {
+            var targetAbi = context.Settings.Protection.NativeOffloadAbi;
+            var emitWin64 = targetAbi is NativeOffloadAbi.All or NativeOffloadAbi.Win64;
+            var emitSysV = targetAbi is NativeOffloadAbi.All or NativeOffloadAbi.SysVAmd64;
+
             var attributeWarnings = context.NativeOffloadEligibleMethods is not null ? null : context.Warnings;
             var compiled = new List<(MethodDef Method, byte[] Win64, byte[] SysV, bool HasDivRem)>();
             foreach (var type in module.GetTypes())
@@ -90,17 +94,32 @@ public class NativeOffloadObfuscator : IObfuscator
                     if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, attributeWarnings))
                         continue;
 
-                    if (!IlToX64Compiler.TryCompile(method, module, NativeAbi.Win64, out var win64Code, out var hasDivRem, out var skipReason))
+                    byte[] win64Code = [];
+                    byte[] sysvCode = [];
+                    var hasDivRem = false;
+
+                    if (emitWin64)
                     {
-                        if (skipReason is not ("no IL body" or "instance method" or "special or constructor method"))
-                            context.SkippedItems.Add(SkippedItem.UnsupportedMethod(method.FullName, skipReason ?? "not eligible for native offload"));
-                        continue;
+                        if (!IlToX64Compiler.TryCompile(method, module, NativeAbi.Win64, out win64Code, out hasDivRem, out var skipReason))
+                        {
+                            if (skipReason is not ("no IL body" or "instance method" or "special or constructor method"))
+                                context.SkippedItems.Add(SkippedItem.UnsupportedMethod(method.FullName, skipReason ?? "not eligible for native offload"));
+                            continue;
+                        }
                     }
 
-                    if (!IlToX64Compiler.TryCompile(method, module, NativeAbi.SysVAmd64, out var sysvCode, out _, out skipReason))
+                    if (emitSysV)
                     {
-                        context.SkippedItems.Add(SkippedItem.UnsupportedMethod(method.FullName, skipReason ?? "SysV AMD64 compile failed"));
-                        continue;
+                        if (!IlToX64Compiler.TryCompile(method, module, NativeAbi.SysVAmd64, out sysvCode, out var sysvDivRem, out var skipReason))
+                        {
+                            if (!emitWin64 && skipReason is not ("no IL body" or "instance method" or "special or constructor method"))
+                                context.SkippedItems.Add(SkippedItem.UnsupportedMethod(method.FullName, skipReason ?? "not eligible for native offload"));
+                            else if (emitWin64)
+                                context.SkippedItems.Add(SkippedItem.UnsupportedMethod(method.FullName, skipReason ?? "SysV AMD64 compile failed"));
+                            continue;
+                        }
+
+                        hasDivRem |= sysvDivRem;
                     }
 
                     compiled.Add((method, win64Code, sysvCode, hasDivRem));
@@ -115,26 +134,35 @@ public class NativeOffloadObfuscator : IObfuscator
                 return Task.FromResult(ObfuscationResult.Successful(stats));
             }
 
-            var win64Offsets = new int[compiled.Count];
-            var sysvOffsets = new int[compiled.Count];
-            var win64Blob = PackCodeBlob(compiled.ConvertAll(static c => c.Win64), win64Offsets);
-            var sysvBlob = PackCodeBlob(compiled.ConvertAll(static c => c.SysV), sysvOffsets);
+            var win64Offsets = emitWin64 ? new int[compiled.Count] : Array.Empty<int>();
+            var sysvOffsets = emitSysV ? new int[compiled.Count] : Array.Empty<int>();
+            var win64Blob = emitWin64 ? PackCodeBlob(compiled.ConvertAll(static c => c.Win64), win64Offsets) : Array.Empty<byte>();
+            var sysvBlob = emitSysV ? PackCodeBlob(compiled.ConvertAll(static c => c.SysV), sysvOffsets) : Array.Empty<byte>();
 
             var combined = new byte[win64Blob.Length + sysvBlob.Length];
-            Buffer.BlockCopy(win64Blob, 0, combined, 0, win64Blob.Length);
-            Buffer.BlockCopy(sysvBlob, 0, combined, win64Blob.Length, sysvBlob.Length);
+            if (win64Blob.Length > 0)
+                Buffer.BlockCopy(win64Blob, 0, combined, 0, win64Blob.Length);
+            if (sysvBlob.Length > 0)
+                Buffer.BlockCopy(sysvBlob, 0, combined, win64Blob.Length, sysvBlob.Length);
 
             var key = RandomNumberGenerator.GetBytes(KeySize);
-            var win64Hash = SHA256.HashData(win64Blob);
-            var sysvHash = SHA256.HashData(sysvBlob);
-            var maskedHashes = new byte[KeySize * 2];
+            var win64Hash = emitWin64 ? SHA256.HashData(win64Blob) : Array.Empty<byte>();
+            var sysvHash = emitSysV ? SHA256.HashData(sysvBlob) : Array.Empty<byte>();
+            var maskedHashes = new byte[KeySize * ((emitWin64 ? 1 : 0) + (emitSysV ? 1 : 0))];
             byte[] encryptedBlob;
             try
             {
-                for (var i = 0; i < KeySize; i++)
+                var hashCursor = 0;
+                if (emitWin64)
                 {
-                    maskedHashes[i] = (byte)(win64Hash[i] ^ key[i]);
-                    maskedHashes[KeySize + i] = (byte)(sysvHash[i] ^ key[i]);
+                    for (var i = 0; i < KeySize; i++)
+                        maskedHashes[hashCursor + i] = (byte)(win64Hash[i] ^ key[i]);
+                    hashCursor += KeySize;
+                }
+                if (emitSysV)
+                {
+                    for (var i = 0; i < KeySize; i++)
+                        maskedHashes[hashCursor + i] = (byte)(sysvHash[i] ^ key[i]);
                 }
 
                 encryptedBlob = EncryptionHelper.EncryptBytesSaltedXor(combined, key);
@@ -152,6 +180,7 @@ public class NativeOffloadObfuscator : IObfuscator
                 var embeddedKey = DecryptorIl.MaskKey(key, bridgeSecret);
                 var helperType = InjectRuntimeHelper(
                     module,
+                    targetAbi,
                     encryptedBlob,
                     maskedHashes,
                     win64Blob.Length,
@@ -356,6 +385,7 @@ public class NativeOffloadObfuscator : IObfuscator
 
     private static TypeDef InjectRuntimeHelper(
         ModuleDef module,
+        NativeOffloadAbi targetAbi,
         byte[] encryptedBlob,
         byte[] maskedHashes,
         int win64Len,
@@ -366,6 +396,8 @@ public class NativeOffloadObfuscator : IObfuscator
         MethodDef? bridgeUnmaskMethod,
         out FieldDef fnsField)
     {
+        var emitWin64 = targetAbi is NativeOffloadAbi.All or NativeOffloadAbi.Win64;
+        var emitSysV = targetAbi is NativeOffloadAbi.All or NativeOffloadAbi.SysVAmd64;
         // Clear BeforeFieldInit so CLR executes .cctor deterministically before any thread reads _fns.
         var typeDef = new TypeDefUser(
             "Obfy.Runtime",
@@ -427,69 +459,82 @@ public class NativeOffloadObfuscator : IObfuscator
             FieldAttributes.Assembly | FieldAttributes.Static);
         typeDef.Fields.Add(fnsField);
 
-        var virtualAlloc = CreateKernel32PInvoke(
-            module,
-            "VirtualAlloc",
-            MethodSig.CreateStatic(
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.UIntPtr,
-                module.CorLibTypes.UInt32,
-                module.CorLibTypes.UInt32));
-        var virtualProtect = CreateKernel32PInvoke(
-            module,
-            "VirtualProtect",
-            MethodSig.CreateStatic(
-                module.CorLibTypes.Boolean,
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.UIntPtr,
-                module.CorLibTypes.UInt32,
-                new ByRefSig(module.CorLibTypes.UInt32)));
-        var virtualFree = CreateKernel32PInvoke(
-            module,
-            "VirtualFree",
-            MethodSig.CreateStatic(
-                module.CorLibTypes.Boolean,
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.UIntPtr,
-                module.CorLibTypes.UInt32));
-        var mmap = CreateLibcPInvoke(
-            module,
-            "mmap",
-            MethodSig.CreateStatic(
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.UIntPtr,
-                module.CorLibTypes.Int32,
-                module.CorLibTypes.Int32,
-                module.CorLibTypes.Int32,
-                module.CorLibTypes.IntPtr));
-        var mprotect = CreateLibcPInvoke(
-            module,
-            "mprotect",
-            MethodSig.CreateStatic(
-                module.CorLibTypes.Int32,
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.UIntPtr,
-                module.CorLibTypes.Int32));
-        var munmap = CreateLibcPInvoke(
-            module,
-            "munmap",
-            MethodSig.CreateStatic(
-                module.CorLibTypes.Int32,
-                module.CorLibTypes.IntPtr,
-                module.CorLibTypes.UIntPtr));
+        MethodDef? virtualAlloc = null;
+        MethodDef? virtualProtect = null;
+        MethodDef? virtualFree = null;
+        if (emitWin64)
+        {
+            virtualAlloc = CreateKernel32PInvoke(
+                module,
+                "VirtualAlloc",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.UIntPtr,
+                    module.CorLibTypes.UInt32,
+                    module.CorLibTypes.UInt32));
+            virtualProtect = CreateKernel32PInvoke(
+                module,
+                "VirtualProtect",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.Boolean,
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.UIntPtr,
+                    module.CorLibTypes.UInt32,
+                    new ByRefSig(module.CorLibTypes.UInt32)));
+            virtualFree = CreateKernel32PInvoke(
+                module,
+                "VirtualFree",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.Boolean,
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.UIntPtr,
+                    module.CorLibTypes.UInt32));
+            typeDef.Methods.Add(virtualAlloc);
+            typeDef.Methods.Add(virtualProtect);
+            typeDef.Methods.Add(virtualFree);
+        }
 
-        typeDef.Methods.Add(virtualAlloc);
-        typeDef.Methods.Add(virtualProtect);
-        typeDef.Methods.Add(virtualFree);
-        typeDef.Methods.Add(mmap);
-        typeDef.Methods.Add(mprotect);
-        typeDef.Methods.Add(munmap);
+        MethodDef? mmap = null;
+        MethodDef? mprotect = null;
+        MethodDef? munmap = null;
+        if (emitSysV)
+        {
+            mmap = CreateLibcPInvoke(
+                module,
+                "mmap",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.UIntPtr,
+                    module.CorLibTypes.Int32,
+                    module.CorLibTypes.Int32,
+                    module.CorLibTypes.Int32,
+                    module.CorLibTypes.IntPtr));
+            mprotect = CreateLibcPInvoke(
+                module,
+                "mprotect",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.Int32,
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.UIntPtr,
+                    module.CorLibTypes.Int32));
+            munmap = CreateLibcPInvoke(
+                module,
+                "munmap",
+                MethodSig.CreateStatic(
+                    module.CorLibTypes.Int32,
+                    module.CorLibTypes.IntPtr,
+                    module.CorLibTypes.UIntPtr));
+            typeDef.Methods.Add(mmap);
+            typeDef.Methods.Add(mprotect);
+            typeDef.Methods.Add(munmap);
+        }
 
         var stringEmitter = new InlineStringEmitter(module, typeDef);
         var initMethod = CreateInitMethod(
             module,
+            targetAbi,
             blobField,
             hashBlobField,
             keyField,
@@ -558,6 +603,7 @@ public class NativeOffloadObfuscator : IObfuscator
 
     private static MethodDef CreateInitMethod(
         ModuleDef module,
+        NativeOffloadAbi targetAbi,
         FieldDef blobField,
         FieldDef hashBlobField,
         FieldDef keyField,
@@ -566,14 +612,17 @@ public class NativeOffloadObfuscator : IObfuscator
         int sysvLen,
         int[] win64Offsets,
         int[] sysvOffsets,
-        MethodDef virtualAlloc,
-        MethodDef virtualProtect,
-        MethodDef virtualFree,
-        MethodDef mmap,
-        MethodDef mprotect,
-        MethodDef munmap,
+        MethodDef? virtualAlloc,
+        MethodDef? virtualProtect,
+        MethodDef? virtualFree,
+        MethodDef? mmap,
+        MethodDef? mprotect,
+        MethodDef? munmap,
         InlineStringEmitter stringEmitter)
     {
+        var emitWin64 = targetAbi is NativeOffloadAbi.All or NativeOffloadAbi.Win64;
+        var emitSysV = targetAbi is NativeOffloadAbi.All or NativeOffloadAbi.SysVAmd64;
+        var fnCount = emitWin64 ? win64Offsets.Length : sysvOffsets.Length;
         var intPtrType = FrameworkReferences.Type(module, "System", "IntPtr");
         var envType = FrameworkReferences.Type(module, "System", "Environment");
         var osType = FrameworkReferences.Type(module, "System", "OperatingSystem");
@@ -738,84 +787,88 @@ public class NativeOffloadObfuscator : IObfuscator
             ins.Add(Instruction.Create(OpCodes.Stloc, isOsx));
         }
 
+        // Enforce single-ABI runtime platform match when configured (AUD-018).
+        if (!emitSysV)
+        {
+            var winOk = Instruction.Create(OpCodes.Nop);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+            ins.Add(Instruction.Create(OpCodes.Brtrue, winOk));
+            ins.Add(Instruction.Create(OpCodes.Call, msgUnsupported));
+            ins.Add(Instruction.Create(OpCodes.Newobj, pnsCtor));
+            ins.Add(Instruction.Create(OpCodes.Throw));
+            ins.Add(winOk);
+        }
+        else if (!emitWin64)
+        {
+            var unixOk = Instruction.Create(OpCodes.Nop);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, unixOk));
+            ins.Add(Instruction.Create(OpCodes.Call, msgUnsupported));
+            ins.Add(Instruction.Create(OpCodes.Newobj, pnsCtor));
+            ins.Add(Instruction.Create(OpCodes.Throw));
+            ins.Add(unixOk);
+        }
+
         // Select platform blob lengths.
-        var toUnix = Instruction.Create(OpCodes.Nop);
-        var afterLens = Instruction.Create(OpCodes.Nop);
-        ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
-        ins.Add(Instruction.Create(OpCodes.Brfalse, toUnix));
-        InlineStringEmitter.EmitSplitInt32(body, win64Len);
-        ins.Add(Instruction.Create(OpCodes.Stloc, codeLen));
-        InlineStringEmitter.EmitSplitInt32(body, win64Len);
-        ins.Add(Instruction.Create(OpCodes.Stloc, decryptLimit));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Stloc, writeStart));
-        ins.Add(Instruction.Create(OpCodes.Br, afterLens));
-        ins.Add(toUnix);
-        InlineStringEmitter.EmitSplitInt32(body, sysvLen);
-        ins.Add(Instruction.Create(OpCodes.Stloc, codeLen));
-        InlineStringEmitter.EmitSplitInt32(body, win64Len + sysvLen);
-        ins.Add(Instruction.Create(OpCodes.Stloc, decryptLimit));
-        InlineStringEmitter.EmitSplitInt32(body, win64Len);
-        ins.Add(Instruction.Create(OpCodes.Stloc, writeStart));
-        ins.Add(afterLens);
+        if (emitWin64 && emitSysV)
+        {
+            var toUnix = Instruction.Create(OpCodes.Nop);
+            var afterLens = Instruction.Create(OpCodes.Nop);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, toUnix));
+            InlineStringEmitter.EmitSplitInt32(body, win64Len);
+            ins.Add(Instruction.Create(OpCodes.Stloc, codeLen));
+            InlineStringEmitter.EmitSplitInt32(body, win64Len);
+            ins.Add(Instruction.Create(OpCodes.Stloc, decryptLimit));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, writeStart));
+            ins.Add(Instruction.Create(OpCodes.Br, afterLens));
+            ins.Add(toUnix);
+            InlineStringEmitter.EmitSplitInt32(body, sysvLen);
+            ins.Add(Instruction.Create(OpCodes.Stloc, codeLen));
+            InlineStringEmitter.EmitSplitInt32(body, win64Len + sysvLen);
+            ins.Add(Instruction.Create(OpCodes.Stloc, decryptLimit));
+            InlineStringEmitter.EmitSplitInt32(body, win64Len);
+            ins.Add(Instruction.Create(OpCodes.Stloc, writeStart));
+            ins.Add(afterLens);
+        }
+        else
+        {
+            var singleLen = emitWin64 ? win64Len : sysvLen;
+            InlineStringEmitter.EmitSplitInt32(body, singleLen);
+            ins.Add(Instruction.Create(OpCodes.Stloc, codeLen));
+            InlineStringEmitter.EmitSplitInt32(body, singleLen);
+            ins.Add(Instruction.Create(OpCodes.Stloc, decryptLimit));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, writeStart));
+        }
 
         // Try block: allocate RW, decrypt directly into RW memory, transition to RX (W^X), populate _fns.
-        var tryStart = Instruction.Create(OpCodes.Ldloc, isWindows);
-        var unixAlloc = Instruction.Create(OpCodes.Ldloc, isOsx);
+        var tryStart = Instruction.Create(OpCodes.Nop);
         var checkKey = Instruction.Create(OpCodes.Ldsfld, keyField);
         var allocFail = Instruction.Create(OpCodes.Call, msgAllocFailed);
 
         ins.Add(tryStart);
-        ins.Add(Instruction.Create(OpCodes.Brfalse, unixAlloc));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
-        ins.Add(Instruction.Create(OpCodes.Conv_U));
-        InlineStringEmitter.EmitSplitInt32(body, 0x3000); // MEM_COMMIT | MEM_RESERVE
-        InlineStringEmitter.EmitSplitInt32(body, 0x04);   // PAGE_READWRITE
-        ins.Add(Instruction.Create(OpCodes.Call, virtualAlloc));
-        ins.Add(Instruction.Create(OpCodes.Stloc, mem));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Beq, allocFail));
-        ins.Add(Instruction.Create(OpCodes.Br, checkKey));
+        if (emitWin64 && emitSysV)
+        {
+            var unixAlloc = Instruction.Create(OpCodes.Ldloc, isOsx);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, unixAlloc));
+            EmitWin64Alloc(ins, body, codeLen, mem, virtualAlloc!, allocFail, checkKey);
 
-        ins.Add(unixAlloc);
-        var linuxFlags = Instruction.Create(OpCodes.Nop);
-        var doMmap = Instruction.Create(OpCodes.Nop);
-        ins.Add(Instruction.Create(OpCodes.Brfalse, linuxFlags));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
-        ins.Add(Instruction.Create(OpCodes.Conv_U));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_3)); // PROT_READ | PROT_WRITE
-        InlineStringEmitter.EmitSplitInt32(body, 0x1002); // Darwin MAP_PRIVATE | MAP_ANON
-        ins.Add(Instruction.Create(OpCodes.Br, doMmap));
-        ins.Add(linuxFlags);
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
-        ins.Add(Instruction.Create(OpCodes.Conv_U));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_3)); // PROT_READ | PROT_WRITE
-        InlineStringEmitter.EmitSplitInt32(body, 0x22); // Linux MAP_PRIVATE | MAP_ANONYMOUS
-        ins.Add(doMmap);
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Call, mmap));
-        ins.Add(Instruction.Create(OpCodes.Stloc, mem));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Beq, allocFail));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Bne_Un, checkKey));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_I));
-        ins.Add(Instruction.Create(OpCodes.Stloc, mem));
+            ins.Add(unixAlloc);
+            EmitUnixAlloc(ins, body, codeLen, mem, mmap!, allocFail, checkKey);
+        }
+        else if (emitWin64)
+        {
+            EmitWin64Alloc(ins, body, codeLen, mem, virtualAlloc!, allocFail, checkKey);
+        }
+        else
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isOsx));
+            EmitUnixAlloc(ins, body, codeLen, mem, mmap!, allocFail, checkKey);
+        }
+
         ins.Add(allocFail);
         ins.Add(Instruction.Create(OpCodes.Newobj, invalidOpCtor));
         ins.Add(Instruction.Create(OpCodes.Throw));
@@ -987,15 +1040,23 @@ public class NativeOffloadObfuscator : IObfuscator
         ins.Add(hashLenOk);
         ins.Add(Instruction.Create(OpCodes.Conv_I));
         ins.Add(Instruction.Create(OpCodes.Stloc, hashPtr));
-        var setSysvHashOff = Instruction.CreateLdcI4(KeySize);
         var hashOffReady = Instruction.Create(OpCodes.Ldc_I4_0);
-        ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
-        ins.Add(Instruction.Create(OpCodes.Brfalse, setSysvHashOff));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Stloc, hashOff));
-        ins.Add(Instruction.Create(OpCodes.Br, hashOffReady));
-        ins.Add(setSysvHashOff);
-        ins.Add(Instruction.Create(OpCodes.Stloc, hashOff));
+        if (emitWin64 && emitSysV)
+        {
+            var setSysvHashOff = Instruction.CreateLdcI4(KeySize);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, setSysvHashOff));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, hashOff));
+            ins.Add(Instruction.Create(OpCodes.Br, hashOffReady));
+            ins.Add(setSysvHashOff);
+            ins.Add(Instruction.Create(OpCodes.Stloc, hashOff));
+        }
+        else
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Stloc, hashOff));
+        }
 
         ins.Add(hashOffReady);
         ins.Add(Instruction.Create(OpCodes.Stloc, hashDiff));
@@ -1035,34 +1096,57 @@ public class NativeOffloadObfuscator : IObfuscator
         ins.Add(Instruction.CreateLdcI4(KeySize));
         ins.Add(Instruction.Create(OpCodes.Call, arrayClear));
 
-        var hashVerified = Instruction.Create(OpCodes.Ldloc, isWindows);
+        var hashVerified = Instruction.Create(OpCodes.Nop);
         ins.Add(Instruction.Create(OpCodes.Ldloc, hashDiff));
         ins.Add(Instruction.Create(OpCodes.Brfalse, hashVerified));
         ins.Add(integrityFail);
         ins.Add(Instruction.Create(OpCodes.Throw));
 
         // Transition RW -> RX (strict W^X).
-        var unixProtect = Instruction.Create(OpCodes.Ldloc, mem);
         var protectOk = Instruction.Create(OpCodes.Ldc_I4_1);
         var protectFail = Instruction.Create(OpCodes.Call, msgProtectFailed);
 
         ins.Add(hashVerified);
-        ins.Add(Instruction.Create(OpCodes.Brfalse, unixProtect));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
-        ins.Add(Instruction.Create(OpCodes.Conv_U));
-        InlineStringEmitter.EmitSplitInt32(body, 0x20); // PAGE_EXECUTE_READ
-        ins.Add(Instruction.Create(OpCodes.Ldloca, oldProt));
-        ins.Add(Instruction.Create(OpCodes.Call, virtualProtect));
-        ins.Add(Instruction.Create(OpCodes.Brtrue, protectOk));
-        ins.Add(Instruction.Create(OpCodes.Br, protectFail));
+        if (emitWin64 && emitSysV)
+        {
+            var unixProtect = Instruction.Create(OpCodes.Ldloc, mem);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, unixProtect));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            InlineStringEmitter.EmitSplitInt32(body, 0x20); // PAGE_EXECUTE_READ
+            ins.Add(Instruction.Create(OpCodes.Ldloca, oldProt));
+            ins.Add(Instruction.Create(OpCodes.Call, virtualProtect!));
+            ins.Add(Instruction.Create(OpCodes.Brtrue, protectOk));
+            ins.Add(Instruction.Create(OpCodes.Br, protectFail));
 
-        ins.Add(unixProtect);
-        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
-        ins.Add(Instruction.Create(OpCodes.Conv_U));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_5)); // PROT_READ | PROT_EXEC
-        ins.Add(Instruction.Create(OpCodes.Call, mprotect));
-        ins.Add(Instruction.Create(OpCodes.Brfalse, protectOk));
+            ins.Add(unixProtect);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_5)); // PROT_READ | PROT_EXEC
+            ins.Add(Instruction.Create(OpCodes.Call, mprotect!));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, protectOk));
+        }
+        else if (emitWin64)
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            InlineStringEmitter.EmitSplitInt32(body, 0x20); // PAGE_EXECUTE_READ
+            ins.Add(Instruction.Create(OpCodes.Ldloca, oldProt));
+            ins.Add(Instruction.Create(OpCodes.Call, virtualProtect!));
+            ins.Add(Instruction.Create(OpCodes.Brtrue, protectOk));
+        }
+        else
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_5)); // PROT_READ | PROT_EXEC
+            ins.Add(Instruction.Create(OpCodes.Call, mprotect!));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, protectOk));
+        }
 
         ins.Add(protectFail);
         ins.Add(Instruction.Create(OpCodes.Newobj, invalidOpCtor));
@@ -1071,24 +1155,32 @@ public class NativeOffloadObfuscator : IObfuscator
         // Mark committed and populate _fns.
         ins.Add(protectOk);
         ins.Add(Instruction.Create(OpCodes.Stloc, committed));
-        InlineStringEmitter.EmitSplitInt32(body, win64Offsets.Length);
+        InlineStringEmitter.EmitSplitInt32(body, fnCount);
         ins.Add(Instruction.Create(OpCodes.Newarr, intPtrType));
         ins.Add(Instruction.Create(OpCodes.Stloc, fnsLocal));
 
-        for (var i = 0; i < win64Offsets.Length; i++)
+        for (var i = 0; i < fnCount; i++)
         {
-            var unixOff = Instruction.Create(OpCodes.Nop);
-            var storeEntry = Instruction.Create(OpCodes.Call, intPtrAdd);
             ins.Add(Instruction.Create(OpCodes.Ldloc, fnsLocal));
             ins.Add(Instruction.CreateLdcI4(i));
             ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
-            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
-            ins.Add(Instruction.Create(OpCodes.Brfalse, unixOff));
-            InlineStringEmitter.EmitSplitInt32(body, win64Offsets[i]);
-            ins.Add(Instruction.Create(OpCodes.Br, storeEntry));
-            ins.Add(unixOff);
-            InlineStringEmitter.EmitSplitInt32(body, sysvOffsets[i]);
-            ins.Add(storeEntry);
+            if (emitWin64 && emitSysV)
+            {
+                var unixOff = Instruction.Create(OpCodes.Nop);
+                var storeEntry = Instruction.Create(OpCodes.Call, intPtrAdd);
+                ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+                ins.Add(Instruction.Create(OpCodes.Brfalse, unixOff));
+                InlineStringEmitter.EmitSplitInt32(body, win64Offsets[i]);
+                ins.Add(Instruction.Create(OpCodes.Br, storeEntry));
+                ins.Add(unixOff);
+                InlineStringEmitter.EmitSplitInt32(body, sysvOffsets[i]);
+                ins.Add(storeEntry);
+            }
+            else
+            {
+                InlineStringEmitter.EmitSplitInt32(body, emitWin64 ? win64Offsets[i] : sysvOffsets[i]);
+                ins.Add(Instruction.Create(OpCodes.Call, intPtrAdd));
+            }
             ins.Add(Instruction.Create(OpCodes.Stelem_I));
         }
 
@@ -1101,7 +1193,6 @@ public class NativeOffloadObfuscator : IObfuscator
         // Finally: scrub key buffer and release uncommitted native allocation on failure.
         var finallyStart = Instruction.Create(OpCodes.Ldsfld, keyField);
         var checkUncommitted = Instruction.Create(OpCodes.Ldloc, committed);
-        var unixFree = Instruction.Create(OpCodes.Ldloc, mem);
         var endFinally = Instruction.Create(OpCodes.Endfinally);
 
         ins.Add(finallyStart);
@@ -1125,20 +1216,43 @@ public class NativeOffloadObfuscator : IObfuscator
         ins.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
         ins.Add(Instruction.Create(OpCodes.Conv_I));
         ins.Add(Instruction.Create(OpCodes.Beq, endFinally));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
-        ins.Add(Instruction.Create(OpCodes.Brfalse, unixFree));
-        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
-        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
-        ins.Add(Instruction.Create(OpCodes.Conv_U));
-        InlineStringEmitter.EmitSplitInt32(body, 0x8000); // MEM_RELEASE
-        ins.Add(Instruction.Create(OpCodes.Call, virtualFree));
-        ins.Add(Instruction.Create(OpCodes.Pop));
-        ins.Add(Instruction.Create(OpCodes.Br, endFinally));
-        ins.Add(unixFree);
-        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
-        ins.Add(Instruction.Create(OpCodes.Conv_U));
-        ins.Add(Instruction.Create(OpCodes.Call, munmap));
-        ins.Add(Instruction.Create(OpCodes.Pop));
+
+        if (emitWin64 && emitSysV)
+        {
+            var unixFree = Instruction.Create(OpCodes.Ldloc, mem);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, isWindows));
+            ins.Add(Instruction.Create(OpCodes.Brfalse, unixFree));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            InlineStringEmitter.EmitSplitInt32(body, 0x8000); // MEM_RELEASE
+            ins.Add(Instruction.Create(OpCodes.Call, virtualFree!));
+            ins.Add(Instruction.Create(OpCodes.Pop));
+            ins.Add(Instruction.Create(OpCodes.Br, endFinally));
+            ins.Add(unixFree);
+            ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Call, munmap!));
+            ins.Add(Instruction.Create(OpCodes.Pop));
+        }
+        else if (emitWin64)
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+            ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            InlineStringEmitter.EmitSplitInt32(body, 0x8000); // MEM_RELEASE
+            ins.Add(Instruction.Create(OpCodes.Call, virtualFree!));
+            ins.Add(Instruction.Create(OpCodes.Pop));
+        }
+        else
+        {
+            ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+            ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+            ins.Add(Instruction.Create(OpCodes.Conv_U));
+            ins.Add(Instruction.Create(OpCodes.Call, munmap!));
+            ins.Add(Instruction.Create(OpCodes.Pop));
+        }
+
         ins.Add(endFinally);
 
         ins.Add(ret);
@@ -1163,6 +1277,75 @@ public class NativeOffloadObfuscator : IObfuscator
         body.OptimizeBranches();
         body.UpdateInstructionOffsets();
         return method;
+    }
+
+    private static void EmitWin64Alloc(
+        IList<Instruction> ins,
+        CilBody body,
+        Local codeLen,
+        Local mem,
+        MethodDef virtualAlloc,
+        Instruction allocFail,
+        Instruction checkKey)
+    {
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+        ins.Add(Instruction.Create(OpCodes.Conv_U));
+        InlineStringEmitter.EmitSplitInt32(body, 0x3000); // MEM_COMMIT | MEM_RESERVE
+        InlineStringEmitter.EmitSplitInt32(body, 0x04);   // PAGE_READWRITE
+        ins.Add(Instruction.Create(OpCodes.Call, virtualAlloc));
+        ins.Add(Instruction.Create(OpCodes.Stloc, mem));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Beq, allocFail));
+        ins.Add(Instruction.Create(OpCodes.Br, checkKey));
+    }
+
+    private static void EmitUnixAlloc(
+        IList<Instruction> ins,
+        CilBody body,
+        Local codeLen,
+        Local mem,
+        MethodDef mmap,
+        Instruction allocFail,
+        Instruction checkKey)
+    {
+        var linuxFlags = Instruction.Create(OpCodes.Nop);
+        var doMmap = Instruction.Create(OpCodes.Nop);
+        ins.Add(Instruction.Create(OpCodes.Brfalse, linuxFlags));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+        ins.Add(Instruction.Create(OpCodes.Conv_U));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_3)); // PROT_READ | PROT_WRITE
+        InlineStringEmitter.EmitSplitInt32(body, 0x1002); // Darwin MAP_PRIVATE | MAP_ANON
+        ins.Add(Instruction.Create(OpCodes.Br, doMmap));
+        ins.Add(linuxFlags);
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, codeLen));
+        ins.Add(Instruction.Create(OpCodes.Conv_U));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_3)); // PROT_READ | PROT_WRITE
+        InlineStringEmitter.EmitSplitInt32(body, 0x22); // Linux MAP_PRIVATE | MAP_ANONYMOUS
+        ins.Add(doMmap);
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Call, mmap));
+        ins.Add(Instruction.Create(OpCodes.Stloc, mem));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Beq, allocFail));
+        ins.Add(Instruction.Create(OpCodes.Ldloc, mem));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_M1));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Bne_Un, checkKey));
+        ins.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        ins.Add(Instruction.Create(OpCodes.Conv_I));
+        ins.Add(Instruction.Create(OpCodes.Stloc, mem));
     }
 
     private static void EmitReadLeUInt32(IList<Instruction> ins, IMethod readByte, Local ptr, int offset)

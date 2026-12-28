@@ -865,16 +865,84 @@ public class Wave9ClosedSetAndRefProxyTests : IDisposable
                         ins[i - 1].Operand is IField f &&
                         f.Name == "_ftn" &&
                         f.DeclaringType == type &&
-                        ins[i].IsLdcI4() &&
-                        matchingSlots.Contains(ins[i].GetLdcI4Value() ^ maskVal))
+                        ins[i].IsLdcI4())
                     {
-                        return proxy;
+                        var encodedSlot = ins[i].GetLdcI4Value();
+                        // Collect any dummy parameter indices XOR-folded before ldsfld _fm (AUD-017).
+                        var foldedArgIndices = new List<int>();
+                        for (var k = i + 1; k < ins.Count; k++)
+                        {
+                            if (ins[k].OpCode == OpCodes.Ldsfld && ins[k].Operand is IField mf && mf.Name == "_fm")
+                                break;
+                            if (ins[k].IsLdarg())
+                                foldedArgIndices.Add(ins[k].GetParameterIndex());
+                        }
+
+                        if (foldedArgIndices.Count == 0)
+                        {
+                            if (matchingSlots.Contains(encodedSlot ^ maskVal))
+                                return proxy;
+                        }
+                        else if (TryReadCallSiteDummyXor(module, proxy, foldedArgIndices, out var dummyXor) &&
+                                 matchingSlots.Contains(encodedSlot ^ dummyXor ^ maskVal))
+                        {
+                            return proxy;
+                        }
                     }
                 }
             }
         }
 
         throw new InvalidOperationException($"Could not find proxy targeting '{targetMethodName}'.");
+    }
+
+    private static bool TryReadCallSiteDummyXor(
+        ModuleDef module,
+        MethodDef proxy,
+        List<int> foldedArgIndices,
+        out int dummyXor)
+    {
+        var totalParams = proxy.Parameters.Count;
+        foreach (var t in module.GetTypes())
+        {
+            foreach (var m in t.Methods)
+            {
+                if (!m.HasBody)
+                    continue;
+                var ins = m.Body.Instructions;
+                for (var i = 0; i < ins.Count; i++)
+                {
+                    if (ins[i].OpCode != OpCodes.Call || !ReferenceEquals(ins[i].Operand, proxy))
+                        continue;
+
+                    // RewriteCallSite pushes each proxy parameter 0..totalParams-1 immediately before Call.
+                    if (i < totalParams)
+                        continue;
+
+                    var ok = true;
+                    var xor = 0;
+                    foreach (var argIdx in foldedArgIndices)
+                    {
+                        var pushInstr = ins[i - totalParams + argIdx];
+                        if (!pushInstr.IsLdcI4())
+                        {
+                            ok = false;
+                            break;
+                        }
+                        xor ^= pushInstr.GetLdcI4Value();
+                    }
+
+                    if (ok)
+                    {
+                        dummyXor = xor;
+                        return true;
+                    }
+                }
+            }
+        }
+
+        dummyXor = 0;
+        return false;
     }
 
     private static List<int> ExtractLoadedParameterIndices(MethodDef proxy)

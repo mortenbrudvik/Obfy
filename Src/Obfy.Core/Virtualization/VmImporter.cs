@@ -50,7 +50,8 @@ public static class VmImporter
         int[]? ehTable = null,
         byte[]? seed = null,
         IReadOnlyList<int>? localKindCounts = null,
-        IReadOnlyList<byte>? localKinds = null)
+        IReadOnlyList<byte>? localKinds = null,
+        byte[]? cloneEncodedByCanonical = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(code);
@@ -138,7 +139,9 @@ public static class VmImporter
             ehStarts ?? Array.Empty<int>(),
             ehTable ?? Array.Empty<int>(),
             localKindCounts,
-            localKinds);
+            localKinds,
+            effectiveSeed,
+            cloneEncodedByCanonical);
         RuntimeInjection.Register(context, vmType, RuntimeHelperOptions.Interpreter);
         return vmType;
     }
@@ -480,44 +483,113 @@ public static class VmImporter
         body.InitLocals = true;
         body.MaxStack = Math.Max(body.MaxStack, (ushort)8);
 
+        // Locate the live opcode local loaded right before the dispatch switch so both decoy traps
+        // and cloned handlers bind to live VM execution state (AUD-016).
+        Local? liveOpLocal = null;
+        for (var back = switchIdx - 1; back >= Math.Max(0, switchIdx - 8); back--)
+        {
+            if (body.Instructions[back].IsLdloc())
+            {
+                var candidate = body.Instructions[back].GetLocal(body.Variables);
+                if (candidate is not null &&
+                    candidate.Type.RemovePinnedAndModifiers()?.ElementType is ElementType.I4 or ElementType.U1 or ElementType.I1 or ElementType.U2 or ElementType.I2 or ElementType.U4)
+                {
+                    liveOpLocal = candidate;
+                    break;
+                }
+            }
+        }
+
         var trapSeed = HMACSHA256.HashData(seed, Encoding.ASCII.GetBytes("poly-switch-trap"));
         var decoyAnchors = new Instruction[VmSeed.BogusSwitchSlotCount];
-        var trapInstructions = new List<Instruction>(VmSeed.BogusSwitchSlotCount * 16);
+        var injectedInstructions = new List<Instruction>(VmSeed.BogusSwitchSlotCount * 16 + VmSeed.CloneSlotCount * 24);
 
+        // Build live-state-integrated decoy trap blocks (kept <= 15 instructions each so Call Fault + Throw stay tight).
         for (var b = 0; b < VmSeed.BogusSwitchSlotCount; b++)
         {
             var k1 = BinaryPrimitives.ReadInt32LittleEndian(trapSeed.AsSpan((b * 2) % (trapSeed.Length - 4)));
             var k2 = (trapSeed[(b * 3 + 5) % trapSeed.Length] | 1) + b * 17;
-            var start = Instruction.CreateLdcI4(k1);
+            var start = liveOpLocal is not null
+                ? Instruction.Create(OpCodes.Ldloc, liveOpLocal)
+                : Instruction.Create(OpCodes.Ldarg_0);
             var faultBlock = Instruction.Create(OpCodes.Call, faultMethod);
             decoyAnchors[b] = start;
 
-            trapInstructions.Add(start);
-            trapInstructions.Add(Instruction.Create(OpCodes.Stloc, trapA));
-            trapInstructions.Add(Instruction.CreateLdcI4(k2));
-            trapInstructions.Add(Instruction.Create(OpCodes.Stloc, trapB));
-            trapInstructions.Add(Instruction.Create(OpCodes.Ldloc, trapA));
-            trapInstructions.Add(Instruction.Create(OpCodes.Ldloc, trapB));
-            trapInstructions.Add((b % 4) switch
+            injectedInstructions.Add(start);
+            injectedInstructions.Add(Instruction.CreateLdcI4(k1));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Xor));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Add));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Stloc, trapA));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Ldloc, trapA));
+            injectedInstructions.Add(Instruction.CreateLdcI4(k2));
+            injectedInstructions.Add((b % 4) switch
             {
                 0 => Instruction.Create(OpCodes.Xor),
                 1 => Instruction.Create(OpCodes.Add),
                 2 => Instruction.Create(OpCodes.Sub),
                 _ => Instruction.Create(OpCodes.Mul)
             });
-            trapInstructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
-            trapInstructions.Add(Instruction.Create(OpCodes.Or));
-            trapInstructions.Add(Instruction.Create(OpCodes.Brtrue, faultBlock));
-            trapInstructions.Add(Instruction.CreateLdcI4(b));
-            trapInstructions.Add(Instruction.Create(OpCodes.Pop));
-            trapInstructions.Add(faultBlock);
-            trapInstructions.Add(Instruction.Create(OpCodes.Throw));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Or));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Brtrue, faultBlock));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Ldloc, trapA));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Stloc, trapB));
+            injectedInstructions.Add(faultBlock);
+            injectedInstructions.Add(Instruction.Create(OpCodes.Throw));
         }
 
-        for (var i = trapInstructions.Count - 1; i >= 0; i--)
-            body.Instructions.Insert(insertIdx, trapInstructions[i]);
+        // Build cloned and diversified switch handler arms for hot opcodes (AUD-016).
+        var switchTargetSet = new HashSet<Instruction>(origTargets, ReferenceEqualityComparer.Instance);
+        var ehBoundarySet = new HashSet<Instruction>(ReferenceEqualityComparer.Instance);
+        foreach (var eh in body.ExceptionHandlers)
+        {
+            if (eh.TryStart is not null) ehBoundarySet.Add(eh.TryStart);
+            if (eh.TryEnd is not null) ehBoundarySet.Add(eh.TryEnd);
+            if (eh.HandlerStart is not null) ehBoundarySet.Add(eh.HandlerStart);
+            if (eh.HandlerEnd is not null) ehBoundarySet.Add(eh.HandlerEnd);
+            if (eh.FilterStart is not null) ehBoundarySet.Add(eh.FilterStart);
+        }
 
-        var totalSlots = VmSeed.OpCount + VmSeed.BogusSwitchSlotCount;
+        var cloneSeed = HMACSHA256.HashData(seed, Encoding.ASCII.GetBytes("poly-handler-clone"));
+        var cloneAnchors = new Instruction[VmSeed.CloneSlotCount];
+        for (var c = 0; c < VmSeed.CloneSlotCount; c++)
+        {
+            var canonicalIdx = (byte)VmSeed.CloneableOps[c] - 1;
+            var origStart = origTargets[canonicalIdx];
+            var k1 = BinaryPrimitives.ReadInt32LittleEndian(cloneSeed.AsSpan((c * 3) % (cloneSeed.Length - 4)));
+            var k2 = BinaryPrimitives.ReadInt32LittleEndian(cloneSeed.AsSpan((c * 5 + 7) % (cloneSeed.Length - 4)));
+
+            // Diversified live-state prologue (mutates synthetic trapA/trapB from live op/id without net stack change).
+            var prologueStart = liveOpLocal is not null
+                ? Instruction.Create(OpCodes.Ldloc, liveOpLocal)
+                : Instruction.Create(OpCodes.Ldarg_0);
+            cloneAnchors[c] = prologueStart;
+
+            injectedInstructions.Add(prologueStart);
+            injectedInstructions.Add(Instruction.CreateLdcI4(k1));
+            injectedInstructions.Add((c & 1) == 0 ? Instruction.Create(OpCodes.Xor) : Instruction.Create(OpCodes.Add));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Ldloc, trapA));
+            injectedInstructions.Add((c & 2) == 0 ? Instruction.Create(OpCodes.Add) : Instruction.Create(OpCodes.Xor));
+            injectedInstructions.Add(Instruction.CreateLdcI4(k2));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Xor));
+            injectedInstructions.Add(Instruction.Create(OpCodes.Stloc, (c & 1) == 0 ? trapA : trapB));
+
+            if (TryExtractSimpleSwitchArm(body.Instructions, origStart, switchTargetSet, ehBoundarySet, out var armSlice))
+            {
+                foreach (var origInstr in armSlice)
+                    injectedInstructions.Add(new Instruction(origInstr.OpCode, origInstr.Operand));
+            }
+            else
+            {
+                injectedInstructions.Add(Instruction.Create(OpCodes.Br, origStart));
+            }
+        }
+
+        for (var i = injectedInstructions.Count - 1; i >= 0; i--)
+            body.Instructions.Insert(insertIdx, injectedInstructions[i]);
+
+        var totalSlots = VmSeed.TotalSwitchSlotCount;
         if (handlerPerm.Length != totalSlots)
             throw new InvalidOperationException("Virtualization failed: invalid handler permutation length.");
 
@@ -526,10 +598,49 @@ public static class VmImporter
             permutedTargets[handlerPerm[k]] = origTargets[k];
         for (var b = 0; b < VmSeed.BogusSwitchSlotCount; b++)
             permutedTargets[handlerPerm[VmSeed.OpCount + b]] = decoyAnchors[b];
+        for (var c = 0; c < VmSeed.CloneSlotCount; c++)
+            permutedTargets[handlerPerm[VmSeed.OpCount + VmSeed.BogusSwitchSlotCount + c]] = cloneAnchors[c];
 
         switchInstr.Operand = permutedTargets;
         body.OptimizeBranches();
         body.UpdateInstructionOffsets();
+    }
+
+    private static bool TryExtractSimpleSwitchArm(
+        IList<Instruction> instructions,
+        Instruction armStart,
+        HashSet<Instruction> switchTargetSet,
+        HashSet<Instruction> ehBoundarySet,
+        out List<Instruction> slice)
+    {
+        slice = new List<Instruction>(12);
+        var startIdx = instructions.IndexOf(armStart);
+        if (startIdx < 0)
+            return false;
+
+        const int maxArmLen = 20;
+        for (var i = startIdx; i < Math.Min(instructions.Count, startIdx + maxArmLen); i++)
+        {
+            var instr = instructions[i];
+            if (i > startIdx && (switchTargetSet.Contains(instr) || ehBoundarySet.Contains(instr)))
+                return false;
+
+            slice.Add(instr);
+            var flow = instr.OpCode.FlowControl;
+            if (flow == FlowControl.Branch)
+            {
+                // Clean unconditional break back to loop header (never leave/switch).
+                return instr.OpCode.Code is Code.Br or Code.Br_S && instr.Operand is Instruction;
+            }
+
+            if (flow is FlowControl.Cond_Branch or FlowControl.Return or FlowControl.Throw ||
+                instr.OpCode.Code is Code.Switch or Code.Leave or Code.Leave_S or Code.Endfinally or Code.Endfilter)
+            {
+                return false;
+            }
+        }
+
+        return false;
     }
 
     private static TypeDef CopyVmType(ModuleDef dest)
@@ -942,7 +1053,9 @@ public static class VmImporter
         int[] ehStarts,
         int[] ehTable,
         IReadOnlyList<int>? localKindCounts,
-        IReadOnlyList<byte>? localKinds)
+        IReadOnlyList<byte>? localKinds,
+        byte[] effectiveSeed,
+        byte[]? cloneEncodedByCanonical)
     {
         var existing = vmType.FindStaticConstructor();
         if (existing is not null)
@@ -972,7 +1085,7 @@ public static class VmImporter
 
         var metadata = BuildStaticDispatchers(
             vmType, dest, methods, fields, fieldIsStatic, types, returnTypes, argumentTypes, staticDispatchOnly,
-            returnTypeSigs, argumentTypeSigs, methodCallFlags);
+            returnTypeSigs, argumentTypeSigs, methodCallFlags, effectiveSeed);
 
         if (staticDispatchOnly)
             StripReflectionFallbacks(vmType);
@@ -987,6 +1100,16 @@ public static class VmImporter
                 effectiveOpMap[i] = (byte)(handlerPerm[canonical - 1] + 1);
             else
                 effectiveOpMap[i] = canonical;
+        }
+
+        if (cloneEncodedByCanonical is { Length: 256 })
+        {
+            for (var c = 0; c < VmSeed.CloneSlotCount; c++)
+            {
+                var wire = cloneEncodedByCanonical[(byte)VmSeed.CloneableOps[c]];
+                if (wire != 0)
+                    effectiveOpMap[wire] = (byte)(handlerPerm[VmSeed.OpCount + VmSeed.BogusSwitchSlotCount + c] + 1);
+            }
         }
 
         var maskedOpMap = new byte[effectiveOpMap.Length];
@@ -1044,23 +1167,26 @@ public static class VmImporter
         body.Instructions.Add(Instruction.CreateLdcI4(idMask));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, init));
 
-        EmitByteArray(body, dest, vmType, metadata.ReturnKinds, initArray, "rva_retKinds");
-        EmitByteArray(body, dest, vmType, metadata.ArgumentKinds, initArray, "rva_argKinds");
-        EmitByteArray(body, dest, vmType, metadata.MethodRetKinds, initArray, "rva_mRetKinds");
-        EmitByteArray(body, dest, vmType, metadata.MethodFlags, initArray, "rva_mFlags");
-        EmitIntArray(body, dest, vmType, metadata.MethodArgCounts, initArray, "rva_mArgCounts");
-        EmitByteArray(body, dest, vmType, metadata.MethodArgKinds, initArray, "rva_mArgKinds");
-        EmitByteArray(body, dest, vmType, metadata.FieldKinds, initArray, "rva_fieldKinds");
-        EmitByteArray(body, dest, vmType, metadata.TypeKinds, initArray, "rva_typeKinds");
+        var (staticMetaMask, staticMetaIntMask) = VmSeed.CreateStaticMetaMasks(effectiveSeed);
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.ReturnKinds, staticMetaMask, 0), initArray, "rva_retKinds");
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.ArgumentKinds, staticMetaMask, 1), initArray, "rva_argKinds");
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.MethodRetKinds, staticMetaMask, 2), initArray, "rva_mRetKinds");
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.MethodFlags, staticMetaMask, 3), initArray, "rva_mFlags");
+        EmitIntArray(body, dest, vmType, VmSeed.MaskStaticMetaInts(metadata.MethodArgCounts, staticMetaIntMask, 0), initArray, "rva_mArgCounts");
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.MethodArgKinds, staticMetaMask, 4), initArray, "rva_mArgKinds");
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.FieldKinds, staticMetaMask, 5), initArray, "rva_fieldKinds");
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.TypeKinds, staticMetaMask, 6), initArray, "rva_typeKinds");
         var effectiveLocalKindCounts = localKindCounts is not null
             ? (localKindCounts as int[] ?? localKindCounts.ToArray())
             : new int[starts.Length];
         var effectiveLocalKinds = localKinds is not null
             ? (localKinds as byte[] ?? localKinds.ToArray())
             : Array.Empty<byte>();
-        EmitIntArray(body, dest, vmType, effectiveLocalKindCounts, initArray, "rva_localKindCounts");
-        EmitByteArray(body, dest, vmType, effectiveLocalKinds, initArray, "rva_localKinds");
+        EmitIntArray(body, dest, vmType, VmSeed.MaskStaticMetaInts(effectiveLocalKindCounts, staticMetaIntMask, 1), initArray, "rva_localKindCounts");
+        EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(effectiveLocalKinds, staticMetaMask, 7), initArray, "rva_localKinds");
         body.Instructions.Add(staticDispatchOnly ? Instruction.Create(OpCodes.Ldc_I4_1) : Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.CreateLdcI4(staticMetaMask));
+        body.Instructions.Add(Instruction.CreateLdcI4(staticMetaIntMask));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, initStatic));
 
         EmitByteArray(body, dest, vmType, strPoolBlob, initArray, "rva_strPool");
@@ -1267,7 +1393,8 @@ public static class VmImporter
         bool staticDispatchOnly,
         IReadOnlyList<TypeSig>? returnTypeSigs,
         IReadOnlyList<TypeSig>? argumentTypeSigs,
-        IReadOnlyList<byte>? methodCallFlags)
+        IReadOnlyList<byte>? methodCallFlags,
+        byte[] seed)
     {
         var packR4 = vmType.FindMethod("PackR4")
             ?? throw new InvalidOperationException("Virtualization failed: Obfy.Runtime.Vm.PackR4 missing.");
@@ -1449,7 +1576,7 @@ public static class VmImporter
             }
         }
 
-        BuildStaticSwitch(vmType, "TryInvokeDirect", invokeHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryInvokeDirect", invokeHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, GetParam(vmType, "TryInvokeDirect", 4)));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
@@ -1462,7 +1589,7 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, stub.Parameters[4]));
         });
 
-        BuildStaticSwitch(vmType, "TryNewobjDirect", newobjHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryNewobjDirect", newobjHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
@@ -1473,7 +1600,7 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
         });
 
-        BuildStaticSwitch(vmType, "TryReadFieldDirect", readFieldHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryReadFieldDirect", readFieldHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
@@ -1484,20 +1611,20 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
         });
 
-        BuildStaticSwitch(vmType, "TryWriteFieldDirect", writeFieldHelpers, outParamZeroInit: null, forwardArgs: (_, body) =>
+        BuildStaticSwitch(vmType, "TryWriteFieldDirect", writeFieldHelpers, seed, outParamZeroInit: null, forwardArgs: (_, body) =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
         });
 
-        BuildStaticSwitch(vmType, "TryInitobjDirect", initobjHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryInitobjDirect", initobjHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
             body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
         }, forwardArgs: (_, body) => body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1)));
 
-        BuildStaticSwitch(vmType, "TryNewarrDirect", newarrHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryNewarrDirect", newarrHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
@@ -1508,7 +1635,7 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
         });
 
-        BuildStaticSwitch(vmType, "TryIsinstDirect", isinstHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryIsinstDirect", isinstHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
@@ -1519,7 +1646,7 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
         });
 
-        BuildStaticSwitch(vmType, "TryCastclassDirect", castclassHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryCastclassDirect", castclassHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
@@ -1530,7 +1657,7 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
         });
 
-        BuildStaticSwitch(vmType, "TryBoxDirect", boxHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryBoxDirect", boxHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
@@ -1542,7 +1669,7 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_3));
         });
 
-        BuildStaticSwitch(vmType, "TryUnboxAnyDirect", unboxAnyHelpers, outParamZeroInit: body =>
+        BuildStaticSwitch(vmType, "TryUnboxAnyDirect", unboxAnyHelpers, seed, outParamZeroInit: body =>
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_2));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
@@ -1604,6 +1731,7 @@ public static class VmImporter
         TypeDef vmType,
         string name,
         MethodDef?[] helpers,
+        byte[] seed,
         Action<CilBody>? outParamZeroInit,
         Action<MethodDef, CilBody> forwardArgs)
     {
@@ -1628,27 +1756,84 @@ public static class VmImporter
         outParamZeroInit?.Invoke(body);
 
         var fallback = Instruction.Create(OpCodes.Ldc_I4_0);
-        var cases = new Instruction[helpers.Length];
         var caseAnchors = new List<(Instruction Start, MethodDef Helper)>();
-        for (var i = 0; i < helpers.Length; i++)
+
+        // AUD-016: Scramble static dispatch switch tables using a per-build bijective power-of-2
+        // affine+XOR index map and shuffled physical case emission order.
+        var tableHash = HMACSHA256.HashData(seed, Encoding.UTF8.GetBytes("static-switch:" + name));
+        var useScrambled = helpers.Length <= 2048;
+        Instruction[] cases;
+        if (useScrambled)
         {
-            var helper = helpers[i];
-            if (helper is null)
+            var tableLen = 4;
+            while (tableLen < helpers.Length + 2)
+                tableLen <<= 1;
+            var mask = tableLen - 1;
+            var xorMask = BinaryPrimitives.ReadInt32LittleEndian(tableHash.AsSpan(0, 4)) & mask;
+            var oddMult = (BinaryPrimitives.ReadInt32LittleEndian(tableHash.AsSpan(4, 4)) | 1) & 0x7FFFFFFF;
+            var addOff = BinaryPrimitives.ReadInt32LittleEndian(tableHash.AsSpan(8, 4)) & mask;
+
+            cases = new Instruction[tableLen];
+            Array.Fill(cases, fallback);
+            for (var i = 0; i < helpers.Length; i++)
             {
-                cases[i] = fallback;
-            }
-            else
-            {
+                var helper = helpers[i];
+                if (helper is null)
+                    continue;
+                var slot = unchecked(((i ^ xorMask) * oddMult) + addOff) & mask;
                 var start = Instruction.Create(OpCodes.Nop);
-                cases[i] = start;
+                cases[slot] = start;
                 caseAnchors.Add((start, helper));
             }
+
+            // Bounds check before scrambling so out-of-range / negative indices never alias a valid slot.
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.CreateLdcI4(helpers.Length));
+            body.Instructions.Add(Instruction.Create(OpCodes.Bge_Un, fallback));
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.CreateLdcI4(xorMask));
+            body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+            body.Instructions.Add(Instruction.CreateLdcI4(oddMult));
+            body.Instructions.Add(Instruction.Create(OpCodes.Mul));
+            body.Instructions.Add(Instruction.CreateLdcI4(addOff));
+            body.Instructions.Add(Instruction.Create(OpCodes.Add));
+            body.Instructions.Add(Instruction.CreateLdcI4(mask));
+            body.Instructions.Add(Instruction.Create(OpCodes.And));
+            body.Instructions.Add(Instruction.Create(OpCodes.Switch, cases));
+        }
+        else
+        {
+            cases = new Instruction[helpers.Length];
+            for (var i = 0; i < helpers.Length; i++)
+            {
+                var helper = helpers[i];
+                if (helper is null)
+                {
+                    cases[i] = fallback;
+                }
+                else
+                {
+                    var start = Instruction.Create(OpCodes.Nop);
+                    cases[i] = start;
+                    caseAnchors.Add((start, helper));
+                }
+            }
+
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Switch, cases));
         }
 
-        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
-        body.Instructions.Add(Instruction.Create(OpCodes.Switch, cases));
         body.Instructions.Add(fallback);
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        // Shuffle physical case-block emission order deterministically from seed + table name.
+        var rng = new Random(BinaryPrimitives.ReadInt32LittleEndian(tableHash.AsSpan(12, 4)));
+        for (var i = caseAnchors.Count - 1; i > 0; i--)
+        {
+            var j = rng.Next(i + 1);
+            (caseAnchors[i], caseAnchors[j]) = (caseAnchors[j], caseAnchors[i]);
+        }
 
         foreach (var (start, helper) in caseAnchors)
         {
@@ -1658,6 +1843,8 @@ public static class VmImporter
             body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         }
 
+        body.SimplifyBranches();
+        body.OptimizeBranches();
         body.UpdateInstructionOffsets();
         stub.Body = body;
     }

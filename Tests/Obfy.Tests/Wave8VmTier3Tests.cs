@@ -31,7 +31,7 @@ public sealed class Wave8VmTier3Tests
         var permA2 = VmSeed.CreateHandlerPermutation(seedA);
         var permB = VmSeed.CreateHandlerPermutation(seedB);
 
-        var expectedLength = VmSeed.OpCount + VmSeed.BogusSwitchSlotCount;
+        var expectedLength = VmSeed.TotalSwitchSlotCount;
         permA1.Length.ShouldBe(expectedLength);
         permA1.ShouldBe(permA2);
         permA1.OrderBy(x => x).ToArray().ShouldBe(Enumerable.Range(0, expectedLength).ToArray());
@@ -58,7 +58,7 @@ public sealed class Wave8VmTier3Tests
         var switchA = GetMainDispatchSwitch(vmTypeA);
         var switchB = GetMainDispatchSwitch(vmTypeB);
 
-        var expectedSlots = VmSeed.OpCount + VmSeed.BogusSwitchSlotCount;
+        var expectedSlots = VmSeed.TotalSwitchSlotCount;
         switchA.Length.ShouldBe(expectedSlots);
         switchB.Length.ShouldBe(expectedSlots);
 
@@ -68,7 +68,7 @@ public sealed class Wave8VmTier3Tests
 
         var unmaskedMapA = ReadUnmaskedOpMap(vmTypeA);
         var realSlotsA = unmaskedMapA.Where(b => b != 0xFF).Select(b => b - 1).ToHashSet();
-        realSlotsA.Count.ShouldBe(VmSeed.OpCount);
+        realSlotsA.Count.ShouldBe(VmSeed.OpCount + VmSeed.CloneSlotCount);
 
         var decoySlotsA = Enumerable.Range(0, expectedSlots).Where(i => !realSlotsA.Contains(i)).ToArray();
         decoySlotsA.Length.ShouldBe(VmSeed.BogusSwitchSlotCount);

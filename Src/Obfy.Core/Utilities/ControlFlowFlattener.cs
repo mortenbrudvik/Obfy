@@ -697,34 +697,59 @@ internal static class ControlFlowFlattener
             allSlots[i] = i;
         Shuffle(allSlots, random);
 
-        var baseOffset = random.Next(0x1000, 0x10000000);
-        var dispatchXor = random.Next(0x1000, int.MaxValue);
+        // AUD-015: Diversify state encoding per flattened method/region across XorOffset, Affine, and 2-round Feistel.
+        var encodingKind = (StateEncodingKind)random.Next(3);
+        var stateEncoding = CreateStateEncoding(encodingKind, random);
+        var useAddTransitions = random.Next(2) == 0;
 
         var states = new int[blockCount];
         for (var b = 0; b < blockCount; b++)
-            states[b] = unchecked((allSlots[b] + baseOffset) ^ dispatchXor);
+            states[b] = EncodeState(allSlots[b], stateEncoding);
+
+        var bogusStates = new int[bogusSlots];
+        for (var k = 0; k < bogusSlots; k++)
+            bogusStates[k] = EncodeState(allSlots[blockCount + k], stateEncoding);
 
         var emitOrder = ShuffledBlockOrder(blockCount, random);
+        Local? feistelL = null;
+        Local? feistelR = null;
+        if (stateEncoding.Kind == StateEncodingKind.Feistel2)
+        {
+            feistelL = new Local(method.Module.CorLibTypes.Int32);
+            feistelR = new Local(method.Module.CorLibTypes.Int32);
+        }
         var stateVar = new Local(method.Module.CorLibTypes.Int32);
         var dispatcher = Instruction.Create(OpCodes.Nop);
         var blockHeads = new Instruction[blockCount];
         for (var b = 0; b < blockCount; b++)
             blockHeads[b] = Instruction.Create(OpCodes.Nop);
 
-        var invalidOpExType = FrameworkReferences.Type(method.Module, "System", "InvalidOperationException");
-        var invalidOpExCtor = new MemberRefUser(
-            method.Module, ".ctor", MethodSig.CreateInstance(method.Module.CorLibTypes.Void), invalidOpExType);
+        var trapCtors = BuildDiversifiedTrapCtors(method.Module);
+        var defaultTrap = Instruction.Create(OpCodes.Newobj, trapCtors[random.Next(trapCtors.Length)]);
 
-        var defaultTrap = Instruction.Create(OpCodes.Newobj, invalidOpExCtor);
-        var bogusTraps = new Instruction[bogusSlots];
+        // AUD-015: Build realistic bogus blocks (decoy state-machine loops and arithmetic + diversified throws).
+        var bogusBlocks = new List<Instruction>[bogusSlots];
+        var bogusHeads = new Instruction[bogusSlots];
         for (var k = 0; k < bogusSlots; k++)
-            bogusTraps[k] = Instruction.Create(OpCodes.Newobj, invalidOpExCtor);
+        {
+            var block = BuildRealisticBogusBlock(
+                stateVar,
+                dispatcher,
+                bogusStates[k],
+                states[random.Next(blockCount)],
+                bogusStates[(k + 1) % bogusSlots],
+                trapCtors,
+                loopBack: (k & 1) == 0,
+                random);
+            bogusBlocks[k] = block;
+            bogusHeads[k] = block[0];
+        }
 
         var switchTargets = new Instruction[switchLen];
         for (var b = 0; b < blockCount; b++)
             switchTargets[allSlots[b]] = blockHeads[b];
         for (var k = 0; k < bogusSlots; k++)
-            switchTargets[allSlots[blockCount + k]] = bogusTraps[k];
+            switchTargets[allSlots[blockCount + k]] = bogusHeads[k];
 
         var rebuilt = new List<Instruction>();
         if (catchLocal != null)
@@ -732,16 +757,19 @@ internal static class ControlFlowFlattener
         rebuilt.Add(Instruction.CreateLdcI4(states[0]));
         rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
         rebuilt.Add(dispatcher);
-        rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
-        rebuilt.Add(Instruction.CreateLdcI4(dispatchXor));
-        rebuilt.Add(Instruction.Create(OpCodes.Xor));
-        rebuilt.Add(Instruction.CreateLdcI4(baseOffset));
-        rebuilt.Add(Instruction.Create(OpCodes.Sub));
+        EmitDecodeStateToSlot(rebuilt, stateVar, stateEncoding, feistelL, feistelR);
         rebuilt.Add(Instruction.Create(OpCodes.Switch, switchTargets));
         rebuilt.Add(Instruction.Create(OpCodes.Br, defaultTrap));
 
+        // Interleave realistic bogus blocks among real blocks in emission order.
+        var bogusEmitIndex = 0;
         foreach (var b in emitOrder)
         {
+            if (bogusEmitIndex < bogusSlots && random.Next(2) == 0)
+            {
+                rebuilt.AddRange(bogusBlocks[bogusEmitIndex++]);
+            }
+
             rebuilt.Add(blockHeads[b]);
             if (b == 0 && catchLocal != null)
                 rebuilt.Add(Instruction.Create(OpCodes.Ldloc, catchLocal));
@@ -776,7 +804,7 @@ internal static class ControlFlowFlattener
 
                 case BlockExitKind.Branch:
                 case BlockExitKind.Fallthrough:
-                    EmitXorStateTransition(rebuilt, stateVar, states[b], states[exit.TargetBlock], dispatcher);
+                    EmitStateTransition(rebuilt, stateVar, states[b], states[exit.TargetBlock], dispatcher, useAddTransitions);
                     break;
 
                 case BlockExitKind.CondBranch:
@@ -795,24 +823,28 @@ internal static class ControlFlowFlattener
 
                     var trueHead = Instruction.Create(OpCodes.Nop);
                     rebuilt.Add(Instruction.Create(ToLongBranchOpCode(exit.CondBranchOpCode!), trueHead));
-                    EmitXorStateTransition(rebuilt, stateVar, states[b], states[exit.FallthroughBlock], dispatcher);
+                    EmitStateTransition(rebuilt, stateVar, states[b], states[exit.FallthroughBlock], dispatcher, useAddTransitions);
                     rebuilt.Add(trueHead);
-                    EmitXorStateTransition(rebuilt, stateVar, states[b], states[exit.TargetBlock], dispatcher);
+                    EmitStateTransition(rebuilt, stateVar, states[b], states[exit.TargetBlock], dispatcher, useAddTransitions);
                     break;
                 }
             }
         }
 
+        while (bogusEmitIndex < bogusSlots)
+            rebuilt.AddRange(bogusBlocks[bogusEmitIndex++]);
+
         rebuilt.Add(defaultTrap);
         rebuilt.Add(Instruction.Create(OpCodes.Throw));
-        foreach (var bogus in bogusTraps)
-        {
-            rebuilt.Add(bogus);
-            rebuilt.Add(Instruction.Create(OpCodes.Throw));
-        }
 
         if (catchLocal != null)
             body.Variables.Add(catchLocal);
+        if (feistelL != null)
+        {
+            body.Variables.Add(feistelL);
+            body.Variables.Add(feistelR!);
+        }
+        // Keep stateVar as the last variable added so callers/tests inspecting Variables.Last() locate it.
         body.Variables.Add(stateVar);
         body.InitLocals = true;
 
@@ -961,18 +993,245 @@ internal static class ControlFlowFlattener
         return true;
     }
 
-    private static void EmitXorStateTransition(
+    private static void EmitStateTransition(
         List<Instruction> rebuilt,
         Local stateVar,
         int currentState,
         int nextState,
-        Instruction dispatcher)
+        Instruction dispatcher,
+        bool useAdd)
     {
         rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
-        rebuilt.Add(Instruction.CreateLdcI4(currentState ^ nextState));
-        rebuilt.Add(Instruction.Create(OpCodes.Xor));
+        if (useAdd)
+        {
+            rebuilt.Add(Instruction.CreateLdcI4(unchecked(nextState - currentState)));
+            rebuilt.Add(Instruction.Create(OpCodes.Add));
+        }
+        else
+        {
+            rebuilt.Add(Instruction.CreateLdcI4(currentState ^ nextState));
+            rebuilt.Add(Instruction.Create(OpCodes.Xor));
+        }
         rebuilt.Add(Instruction.Create(OpCodes.Stloc, stateVar));
         rebuilt.Add(Instruction.Create(OpCodes.Br, dispatcher));
+    }
+
+    internal enum StateEncodingKind : byte
+    {
+        XorOffset = 0,
+        Affine = 1,
+        Feistel2 = 2
+    }
+
+    private readonly record struct StateEncoding(
+        StateEncodingKind Kind,
+        int ParamA,
+        int ParamB,
+        int ParamC,
+        int ParamD);
+
+    private static StateEncoding CreateStateEncoding(StateEncodingKind kind, Random random)
+    {
+        switch (kind)
+        {
+            case StateEncodingKind.XorOffset:
+            {
+                var baseOffset = random.Next(0x1000, 0x10000000);
+                var dispatchXor = random.Next(0x1000, int.MaxValue);
+                return new StateEncoding(kind, baseOffset, dispatchXor, 0, 0);
+            }
+
+            case StateEncodingKind.Affine:
+            {
+                var mult = (random.Next(0x1000, 0x3FFFFFFF) << 1) | 1; // guaranteed odd -> invertible mod 2^32
+                var inv = ModInverse32(mult);
+                var add = random.Next(0x1000, int.MaxValue);
+                return new StateEncoding(kind, mult, inv, add, 0);
+            }
+
+            case StateEncodingKind.Feistel2:
+            {
+                var salt = random.Next(0x10000, 0x3FFFFFFF);
+                var k1 = random.Next(1, 0xFFFF);
+                var k2 = random.Next(1, 0xFFFF);
+                var fMult = (random.Next(0x100, 0x3FFF) << 1) | 1;
+                return new StateEncoding(kind, salt, k1, k2, fMult);
+            }
+
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind), kind, null);
+        }
+    }
+
+    private static int ModInverse32(int oddValue)
+    {
+        unchecked
+        {
+            var a = (uint)oddValue;
+            var x = a; // Newton-Raphson mod 2^32 (converges in 5 iterations)
+            for (var i = 0; i < 5; i++)
+                x *= 2u - a * x;
+            return (int)x;
+        }
+    }
+
+    private static uint FeistelRoundF(uint x, uint key, uint mult) =>
+        unchecked((((x * mult) ^ key) + (x >> 5)) & 0xFFFFu);
+
+    private static int EncodeState(int slot, in StateEncoding enc)
+    {
+        unchecked
+        {
+            switch (enc.Kind)
+            {
+                case StateEncodingKind.XorOffset:
+                    return (slot + enc.ParamA) ^ enc.ParamB;
+
+                case StateEncodingKind.Affine:
+                    return slot * enc.ParamA + enc.ParamC;
+
+                case StateEncodingKind.Feistel2:
+                {
+                    var u = (uint)(slot + enc.ParamA);
+                    var l0 = u >> 16;
+                    var r0 = u & 0xFFFFu;
+                    var l1 = r0;
+                    var r1 = l0 ^ FeistelRoundF(r0, (uint)enc.ParamB, (uint)enc.ParamD);
+                    var l2 = r1;
+                    var r2 = l1 ^ FeistelRoundF(r1, (uint)enc.ParamC, (uint)enc.ParamD);
+                    return (int)((l2 << 16) | r2);
+                }
+
+                default:
+                    throw new ArgumentOutOfRangeException();
+            }
+        }
+    }
+
+    private static void EmitDecodeStateToSlot(
+        List<Instruction> rebuilt,
+        Local stateVar,
+        in StateEncoding enc,
+        Local? feistelL,
+        Local? feistelR)
+    {
+        switch (enc.Kind)
+        {
+            case StateEncodingKind.XorOffset:
+                rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
+                rebuilt.Add(Instruction.CreateLdcI4(enc.ParamB));
+                rebuilt.Add(Instruction.Create(OpCodes.Xor));
+                rebuilt.Add(Instruction.CreateLdcI4(enc.ParamA));
+                rebuilt.Add(Instruction.Create(OpCodes.Sub));
+                break;
+
+            case StateEncodingKind.Affine:
+                // slot = (state - add) * inv
+                rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
+                rebuilt.Add(Instruction.CreateLdcI4(enc.ParamC));
+                rebuilt.Add(Instruction.Create(OpCodes.Sub));
+                rebuilt.Add(Instruction.CreateLdcI4(enc.ParamB));
+                rebuilt.Add(Instruction.Create(OpCodes.Mul));
+                break;
+
+            case StateEncodingKind.Feistel2:
+                // Inverse 2-round 16-bit Feistel network:
+                // r1 = l2 = (uint)state >> 16
+                // l1 = r2 ^ F(r1, k2) = (state & 0xFFFF) ^ F(r1, k2)
+                // r0 = l1
+                // l0 = r1 ^ F(r0, k1)
+                // slot = ((l0 << 16) | r0) - salt
+                rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
+                rebuilt.Add(Instruction.CreateLdcI4(16));
+                rebuilt.Add(Instruction.Create(OpCodes.Shr_Un));
+                rebuilt.Add(Instruction.Create(OpCodes.Stloc, feistelR!)); // feistelR = r1
+
+                rebuilt.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
+                rebuilt.Add(Instruction.CreateLdcI4(0xFFFF));
+                rebuilt.Add(Instruction.Create(OpCodes.And));
+                EmitFeistelF(rebuilt, feistelR!, enc.ParamC, enc.ParamD);
+                rebuilt.Add(Instruction.Create(OpCodes.Xor));
+                rebuilt.Add(Instruction.Create(OpCodes.Stloc, feistelL!)); // feistelL = l1 = r0
+
+                rebuilt.Add(Instruction.Create(OpCodes.Ldloc, feistelR!));
+                EmitFeistelF(rebuilt, feistelL!, enc.ParamB, enc.ParamD);
+                rebuilt.Add(Instruction.Create(OpCodes.Xor)); // stack: l0
+                rebuilt.Add(Instruction.CreateLdcI4(16));
+                rebuilt.Add(Instruction.Create(OpCodes.Shl));
+                rebuilt.Add(Instruction.Create(OpCodes.Ldloc, feistelL!));
+                rebuilt.Add(Instruction.Create(OpCodes.Or));
+                rebuilt.Add(Instruction.CreateLdcI4(enc.ParamA));
+                rebuilt.Add(Instruction.Create(OpCodes.Sub));
+                break;
+        }
+    }
+
+    private static void EmitFeistelF(List<Instruction> rebuilt, Local inputLocal, int key, int mult)
+    {
+        // (((x * mult) ^ key) + ((uint)x >> 5)) & 0xFFFF
+        rebuilt.Add(Instruction.Create(OpCodes.Ldloc, inputLocal));
+        rebuilt.Add(Instruction.CreateLdcI4(mult));
+        rebuilt.Add(Instruction.Create(OpCodes.Mul));
+        rebuilt.Add(Instruction.CreateLdcI4(key));
+        rebuilt.Add(Instruction.Create(OpCodes.Xor));
+        rebuilt.Add(Instruction.Create(OpCodes.Ldloc, inputLocal));
+        rebuilt.Add(Instruction.CreateLdcI4(5));
+        rebuilt.Add(Instruction.Create(OpCodes.Shr_Un));
+        rebuilt.Add(Instruction.Create(OpCodes.Add));
+        rebuilt.Add(Instruction.CreateLdcI4(0xFFFF));
+        rebuilt.Add(Instruction.Create(OpCodes.And));
+    }
+
+    private static MemberRefUser[] BuildDiversifiedTrapCtors(ModuleDef module) =>
+    [
+        CreateDefaultExCtor(module, "InvalidOperationException"),
+        CreateDefaultExCtor(module, "ArgumentOutOfRangeException"),
+        CreateDefaultExCtor(module, "NotSupportedException"),
+        CreateDefaultExCtor(module, "FormatException")
+    ];
+
+    private static MemberRefUser CreateDefaultExCtor(ModuleDef module, string exName) => new(
+        module,
+        ".ctor",
+        MethodSig.CreateInstance(module.CorLibTypes.Void),
+        FrameworkReferences.Type(module, "System", exName));
+
+    private static List<Instruction> BuildRealisticBogusBlock(
+        Local stateVar,
+        Instruction dispatcher,
+        int thisBogusState,
+        int realTargetState,
+        int otherBogusState,
+        MemberRefUser[] trapCtors,
+        bool loopBack,
+        Random random)
+    {
+        var block = new List<Instruction>(14);
+        var noise = random.Next(0x100, 0x7FFF0000);
+        if (loopBack)
+        {
+            // Realistic unreachable state-machine block: mixes stateVar and transitions to another state via dispatcher.
+            var targetState = random.Next(2) == 0 ? realTargetState : otherBogusState;
+            block.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
+            block.Add(Instruction.CreateLdcI4(noise));
+            block.Add(Instruction.Create(OpCodes.Xor));
+            block.Add(Instruction.CreateLdcI4(noise ^ thisBogusState ^ targetState));
+            block.Add(Instruction.Create(OpCodes.Xor));
+            block.Add(Instruction.Create(OpCodes.Stloc, stateVar));
+            block.Add(Instruction.Create(OpCodes.Br, dispatcher));
+        }
+        else
+        {
+            // Realistic unreachable computation + diversified trap throw.
+            block.Add(Instruction.Create(OpCodes.Ldloc, stateVar));
+            block.Add(Instruction.CreateLdcI4(noise));
+            block.Add(Instruction.Create(OpCodes.Add));
+            block.Add(Instruction.Create(OpCodes.Stloc, stateVar));
+            block.Add(Instruction.Create(OpCodes.Newobj, trapCtors[random.Next(trapCtors.Length)]));
+            block.Add(Instruction.Create(OpCodes.Throw));
+        }
+
+        return block;
     }
 
     private static int[] ShuffledBlockOrder(int blockCount, Random random)

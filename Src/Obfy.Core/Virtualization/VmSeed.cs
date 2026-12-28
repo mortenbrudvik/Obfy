@@ -14,12 +14,45 @@ public static class VmSeed
 {
     internal const int OpCount = 117;
     internal const int BogusSwitchSlotCount = 12;
+
+    /// <summary>
+    /// Hot canonical opcodes that receive cloned and diversified handler switch arms (AUD-016).
+    /// </summary>
+    internal static readonly VmOp[] CloneableOps =
+    [
+        VmOp.LdcI4,
+        VmOp.Ldarg,
+        VmOp.Starg,
+        VmOp.Ldloc,
+        VmOp.Stloc,
+        VmOp.Dup,
+        VmOp.Pop,
+        VmOp.Add,
+        VmOp.Sub,
+        VmOp.Mul,
+        VmOp.And,
+        VmOp.Or,
+        VmOp.Xor,
+        VmOp.Not,
+        VmOp.Neg,
+        VmOp.Shl,
+        VmOp.Shr,
+        VmOp.Ceq,
+        VmOp.Clt,
+        VmOp.Cgt
+    ];
+
+    internal static int CloneSlotCount => CloneableOps.Length;
+    internal static int TotalSwitchSlotCount => OpCount + BogusSwitchSlotCount + CloneSlotCount;
+
     private const uint ConstantPoolDomain = 0x434F4E53u;
     private const uint StringPoolDomain = 0x53545250u;
     private static readonly byte[] OpMapLabel = Encoding.UTF8.GetBytes("opmap");
+    private static readonly byte[] OpMapCloneLabel = Encoding.UTF8.GetBytes("opmap-clone");
     private static readonly byte[] PolySwitchLabel = Encoding.UTF8.GetBytes("poly-switch");
     private static readonly byte[] XorLabel = Encoding.UTF8.GetBytes("xor");
     private static readonly byte[] MasksLabel = Encoding.UTF8.GetBytes("masks");
+    private static readonly byte[] StaticMetaLabel = Encoding.UTF8.GetBytes("static-meta");
     private static readonly byte[] PoolLabel = Encoding.UTF8.GetBytes("pool");
     private static readonly byte[] PoolMaskLabel = Encoding.UTF8.GetBytes("poolmask");
 
@@ -67,15 +100,16 @@ public static class VmSeed
     }
 
     /// <summary>
-    /// Builds a per-build polymorphic jump-table permutation of <c>OpCount + BogusSwitchSlotCount</c>
+    /// Builds a per-build polymorphic jump-table permutation of <see cref="TotalSwitchSlotCount"/>
     /// switch slots derived from <c>HMACSHA256(seed, "poly-switch")</c>. Indices <c>0..OpCount-1</c>
     /// hold the randomized switch slot for each canonical <see cref="VmOp"/> (<c>(byte)op - 1</c>);
-    /// indices <c>OpCount..totalSlots-1</c> hold the randomized slots for decoy trap blocks.
+    /// indices <c>OpCount..OpCount+BogusSwitchSlotCount-1</c> hold the randomized slots for decoy
+    /// trap blocks; remaining indices hold cloned/diversified handler slots for <see cref="CloneableOps"/>.
     /// </summary>
     public static int[] CreateHandlerPermutation(byte[] seed)
     {
         ArgumentNullException.ThrowIfNull(seed);
-        const int totalSlots = OpCount + BogusSwitchSlotCount;
+        var totalSlots = TotalSwitchSlotCount;
         var perm = new int[totalSlots];
         for (var i = 0; i < totalSlots; i++)
             perm[i] = i;
@@ -89,6 +123,74 @@ public static class VmSeed
         }
 
         return perm;
+    }
+
+    /// <summary>
+    /// Allocates a distinct secondary encoded wire byte from unused <paramref name="opMap"/> slots
+    /// for each canonical opcode in <see cref="CloneableOps"/>. Returns a 256-byte lookup table
+    /// indexed by canonical opcode value (<c>0</c> when not cloned).
+    /// </summary>
+    internal static byte[] CreateCloneEncodedBytes(byte[] seed, byte[] opMap)
+    {
+        ArgumentNullException.ThrowIfNull(seed);
+        ArgumentNullException.ThrowIfNull(opMap);
+        if (opMap.Length != 256)
+            throw new ArgumentException("opMap must be 256 bytes.", nameof(opMap));
+
+        var free = new List<byte>(256 - OpCount);
+        for (var b = 1; b < 255; b++)
+        {
+            if (opMap[b] == 0xFF)
+                free.Add((byte)b);
+        }
+
+        using var hmac = new HMACSHA256(seed);
+        var stream = new HmacByteStream(hmac, OpMapCloneLabel);
+        for (var i = free.Count - 1; i >= 1; i--)
+        {
+            var j = stream.NextByte() % (i + 1);
+            (free[i], free[j]) = (free[j], free[i]);
+        }
+
+        var cloneByCanonical = new byte[256];
+        for (var c = 0; c < CloneableOps.Length; c++)
+            cloneByCanonical[(byte)CloneableOps[c]] = free[c];
+        return cloneByCanonical;
+    }
+
+    internal static (byte ByteMask, int IntMask) CreateStaticMetaMasks(byte[] seed)
+    {
+        ArgumentNullException.ThrowIfNull(seed);
+        var hash = HMACSHA256.HashData(seed, StaticMetaLabel);
+        var byteMask = hash[0] == 0 ? (byte)0x6D : hash[0];
+        var intMask = BinaryPrimitives.ReadInt32LittleEndian(hash.AsSpan(4, 4));
+        if (intMask == 0)
+            intMask = unchecked((int)0x4B7A39E5);
+        return (byteMask, intMask);
+    }
+
+    internal static byte[] MaskStaticMetaBytes(byte[] src, byte mask, int salt)
+    {
+        if (src.Length == 0 || mask == 0)
+            return src;
+
+        var dst = new byte[src.Length];
+        var saltByte = unchecked((byte)(salt * 53));
+        for (var i = 0; i < src.Length; i++)
+            dst[i] = (byte)(src[i] ^ unchecked((byte)(mask ^ saltByte ^ (i * 37))));
+        return dst;
+    }
+
+    internal static int[] MaskStaticMetaInts(int[] src, int mask, int salt)
+    {
+        if (src.Length == 0 || mask == 0)
+            return src;
+
+        var dst = new int[src.Length];
+        var saltMix = unchecked(salt * 0x517CC1B7);
+        for (var i = 0; i < src.Length; i++)
+            dst[i] = src[i] ^ (mask ^ unchecked((int)((uint)(i + 1) * 0x9E3779B9u)) ^ saltMix);
+        return dst;
     }
 
     public static byte[] CreateXorKey(byte[] seed)
@@ -266,7 +368,13 @@ public static class VmSeed
         Apply(blob, starts, opMap, xorKey);
     }
 
-    public static void Apply(byte[] blob, int[] starts, byte[] opMap, byte[] xorKey)
+    public static void Apply(
+        byte[] blob,
+        int[] starts,
+        byte[] opMap,
+        byte[] xorKey,
+        byte[]? cloneEncodedByCanonical = null,
+        byte[]? seed = null)
     {
         ArgumentNullException.ThrowIfNull(blob);
         ArgumentNullException.ThrowIfNull(starts);
@@ -301,6 +409,10 @@ public static class VmSeed
                 inverse[internalOp] = (byte)encoded;
         }
 
+        var cloneSelectorSeed = seed is { Length: >= 4 }
+            ? BinaryPrimitives.ReadUInt32LittleEndian(seed.AsSpan(0, 4))
+            : 0u;
+
         for (var m = 0; m < starts.Length; m++)
         {
             var start = starts[m];
@@ -310,7 +422,11 @@ public static class VmSeed
                 var size = VmIsa.EncodedSize(blob, i);
                 if (i + size > end)
                     throw new ArgumentException("Instruction crosses method boundary.", nameof(blob));
-                blob[i] = inverse[blob[i]];
+                var canonical = blob[i];
+                var useClone = cloneEncodedByCanonical is { Length: 256 } &&
+                               cloneEncodedByCanonical[canonical] != 0 &&
+                               (unchecked((cloneSelectorSeed ^ ((uint)i * 0x9E3779B9u) ^ ((uint)m * 0x85EBCA6Bu)) >> 15) & 1u) != 0;
+                blob[i] = useClone ? cloneEncodedByCanonical![canonical] : inverse[canonical];
                 i += size;
             }
 

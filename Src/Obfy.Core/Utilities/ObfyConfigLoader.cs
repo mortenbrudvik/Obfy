@@ -165,6 +165,7 @@ public static class ObfyConfigLoader
             || normalized.Protection.JitHookMethodEncryption != preset.Protection.JitHookMethodEncryption
             || normalized.Protection.AntiMetadataAnalysis != preset.Protection.AntiMetadataAnalysis
             || normalized.Protection.NativeOffload != preset.Protection.NativeOffload
+            || normalized.Protection.NativeOffloadAbi != preset.Protection.NativeOffloadAbi
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes
             || normalized.Metadata.StripAssemblyMetadata != preset.Metadata.StripAssemblyMetadata

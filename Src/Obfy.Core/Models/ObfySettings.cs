@@ -272,6 +272,7 @@ public class ObfySettings
         Protection.JitHookMethodEncryption = false;
         Protection.AntiMetadataAnalysis = false;
         Protection.NativeOffload = false;
+        Protection.NativeOffloadAbi = NativeOffloadAbi.All;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
@@ -761,12 +762,20 @@ public class ProtectionSettings
 
     /// <summary>
     /// Opt-in experimental pre-JIT native offloading for eligible pure static primitive leaf methods.
-    /// Compiles each eligible method ahead of time to position-independent Win64 and SysV AMD64 machine
-    /// code, stores both blobs encrypted in a <c>HasFieldRVA</c> buffer, maps the host-ABI blob into
-    /// strict <c>W^X</c> memory (<c>RW</c> then <c>RX</c>) at runtime, and replaces the IL body with
-    /// an unmanaged <c>calli</c> stub. Available on <see cref="RuntimeProfile.Default"/> (x64) only.
+    /// Compiles each eligible method ahead of time to position-independent Win64 and/or SysV AMD64
+    /// machine code, stores the blob encrypted in a <c>HasFieldRVA</c> buffer, maps the host-ABI blob
+    /// into strict <c>W^X</c> memory (<c>RW</c> then <c>RX</c>) at runtime, and replaces the IL body
+    /// with an unmanaged <c>calli</c> stub. Available on <see cref="RuntimeProfile.Default"/> (x64) only.
     /// </summary>
     public bool NativeOffload { get; set; } = false;
+
+    /// <summary>
+    /// Target ABI(s) emitted when <see cref="NativeOffload"/> is enabled: <see cref="NativeOffloadAbi.All"/>
+    /// (both Win64 and SysV AMD64), <see cref="NativeOffloadAbi.Win64"/> (Windows x64 only), or
+    /// <see cref="NativeOffloadAbi.SysVAmd64"/> (Linux/macOS x64 only). Single-ABI targeting halves
+    /// embedded native payload size and removes unused platform P/Invokes and code blobs.
+    /// </summary>
+    public NativeOffloadAbi NativeOffloadAbi { get; set; } = NativeOffloadAbi.All;
 
     public ProtectionSettings Clone() => new()
     {
@@ -781,8 +790,33 @@ public class ProtectionSettings
         LazyMethodEncryption = LazyMethodEncryption,
         JitHookMethodEncryption = JitHookMethodEncryption,
         AntiMetadataAnalysis = AntiMetadataAnalysis,
-        NativeOffload = NativeOffload
+        NativeOffload = NativeOffload,
+        NativeOffloadAbi = NativeOffloadAbi
     };
+}
+
+/// <summary>
+/// Target native x64 ABI selection for <see cref="ProtectionSettings.NativeOffload"/>.
+/// </summary>
+public enum NativeOffloadAbi
+{
+    /// <summary>
+    /// Emit both Win64 and SysV AMD64 native blobs (portable across Windows, Linux, and macOS x64).
+    /// </summary>
+    [System.ComponentModel.Description("All (Win64 + SysV)")]
+    All,
+
+    /// <summary>
+    /// Emit only the Win64 native blob (Windows x64 only; omits SysV code and libc P/Invokes).
+    /// </summary>
+    [System.ComponentModel.Description("Win64 only")]
+    Win64,
+
+    /// <summary>
+    /// Emit only the SysV AMD64 native blob (Linux/macOS x64 only; omits Win64 code and kernel32 P/Invokes).
+    /// </summary>
+    [System.ComponentModel.Description("SysV AMD64 only")]
+    SysVAmd64
 }
 
 /// <summary>

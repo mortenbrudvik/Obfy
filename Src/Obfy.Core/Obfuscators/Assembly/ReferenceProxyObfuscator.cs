@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 using Microsoft.Extensions.Logging;
@@ -42,11 +45,11 @@ public class ReferenceProxyObfuscator : IObfuscator
     {
         var module = context.RequireModule();
         var stats = new ObfuscationStatistics();
-        var random = Random.Shared;
+        var buildSalt = RandomNumberGenerator.GetBytes(32);
 
         try
         {
-            var buckets = CreateModuleBuckets(random);
+            var buckets = CreateModuleBuckets();
             var dispersalTargets = CollectDispersalTargets(module, context);
             var containerPool = BuildContainerPool(buckets, dispersalTargets);
             var nestedProxies = new Dictionary<TypeDef, TypeDef>();
@@ -115,8 +118,9 @@ public class ReferenceProxyObfuscator : IObfuscator
                             if (realParamTypes == null)
                                 continue;
 
-                            var layout = ProxyLayout.Create(realParamTypes, key);
+                            var layout = ProxyLayout.Create(realParamTypes, key, buildSalt);
                             MethodDef? proxy;
+                            int? dummyFoldKey = null;
 
                             if (home == ProxyHome.Nested)
                             {
@@ -135,7 +139,8 @@ public class ReferenceProxyObfuscator : IObfuscator
                                         bucket: null,
                                         usePointerTable: false,
                                         layout,
-                                        realParamTypes);
+                                        realParamTypes,
+                                        out dummyFoldKey);
 
                                 if (proxy == null)
                                     continue;
@@ -145,7 +150,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                             }
                             else
                             {
-                                var slot = PeekContainerSlot(containerPool, random);
+                                var slot = PeekContainerSlot(containerPool);
                                 var hostType = slot.DispersedOwner ?? slot.PointerBucket.Type;
                                 var methodName = NextUniqueProxyName(hostType, isNewobj ? "F" : "P");
                                 var usePointerTable = false;
@@ -169,7 +174,8 @@ public class ReferenceProxyObfuscator : IObfuscator
                                         slot.PointerBucket,
                                         usePointerTable,
                                         layout,
-                                        realParamTypes);
+                                        realParamTypes,
+                                        out dummyFoldKey);
                                 }
 
                                 if (proxy == null)
@@ -195,7 +201,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                             }
 
                             generatedProxies.Add(proxy);
-                            entry = new ProxyEntry(proxy, layout, realParamTypes);
+                            entry = new ProxyEntry(proxy, layout, realParamTypes, dummyFoldKey);
                             proxies[key] = entry;
                             created++;
                         }
@@ -206,8 +212,8 @@ public class ReferenceProxyObfuscator : IObfuscator
                             entry.Proxy,
                             entry.Layout,
                             entry.RealParamTypes,
+                            entry.DummyFoldKey,
                             localPool,
-                            random,
                             out var addedDummyArgs);
                         if (addedDummyArgs > maxAddedDummyArgs)
                             maxAddedDummyArgs = addedDummyArgs;
@@ -236,7 +242,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                 }
             }
 
-            FinalizeModuleBuckets(buckets, module, random);
+            FinalizeModuleBuckets(buckets, module);
 
             _logger.LogInformation("Created {Count} reference proxies", created);
             return Task.FromResult(ObfuscationResult.Successful(stats));
@@ -251,7 +257,8 @@ public class ReferenceProxyObfuscator : IObfuscator
     private sealed record ProxyEntry(
         MethodDef Proxy,
         ProxyLayout Layout,
-        List<TypeSig> RealParamTypes);
+        List<TypeSig> RealParamTypes,
+        int? DummyFoldKey);
 
     private sealed class ModuleProxyBucket(string name, int mask)
     {
@@ -261,7 +268,7 @@ public class ReferenceProxyObfuscator : IObfuscator
         public FieldDef? FtnField { get; set; }
         public FieldDef? MaskField { get; set; }
         public bool HasExternalReaders { get; set; }
-        public List<(IMethod Target, Instruction IndexInstr)> PointerEntries { get; } = new();
+        public List<(IMethod Target, Instruction IndexInstr, int DummyFoldKey)> PointerEntries { get; } = new();
     }
 
     private sealed class ProxyContainerSlot(ModuleProxyBucket pointerBucket, TypeDef? dispersedOwner)
@@ -271,13 +278,16 @@ public class ReferenceProxyObfuscator : IObfuscator
         public bool Used { get; set; }
     }
 
-    private static ModuleProxyBucket[] CreateModuleBuckets(Random random)
+    private static int NextCsprngInt32() =>
+        BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+
+    private static ModuleProxyBucket[] CreateModuleBuckets()
     {
         var buckets = new ModuleProxyBucket[ModuleProxyBucketCount];
         for (var i = 0; i < ModuleProxyBucketCount; i++)
         {
             var name = i == 0 ? "<RefProxy>" : $"<RefProxy{i}>";
-            buckets[i] = new ModuleProxyBucket(name, random.Next(0x1000, int.MaxValue));
+            buckets[i] = new ModuleProxyBucket(name, RandomNumberGenerator.GetInt32(0x1000, int.MaxValue));
         }
         return buckets;
     }
@@ -357,7 +367,7 @@ public class ReferenceProxyObfuscator : IObfuscator
         return pool;
     }
 
-    private static ProxyContainerSlot PeekContainerSlot(List<ProxyContainerSlot> pool, Random random)
+    private static ProxyContainerSlot PeekContainerSlot(List<ProxyContainerSlot> pool)
     {
         for (var i = 0; i < pool.Count; i++)
         {
@@ -365,7 +375,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                 return pool[i];
         }
 
-        return pool[random.Next(pool.Count)];
+        return pool[RandomNumberGenerator.GetInt32(pool.Count)];
     }
 
     private static string NextUniqueProxyName(TypeDef? owner, string prefix)
@@ -425,7 +435,7 @@ public class ReferenceProxyObfuscator : IObfuscator
             FieldAttributes.Private | FieldAttributes.Static);
     }
 
-    private static void FinalizeModuleBuckets(ModuleProxyBucket[] buckets, ModuleDef module, Random random)
+    private static void FinalizeModuleBuckets(ModuleProxyBucket[] buckets, ModuleDef module)
     {
         foreach (var bucket in buckets)
         {
@@ -438,7 +448,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                 perm[i] = i;
             for (var i = count - 1; i > 0; i--)
             {
-                var j = random.Next(i + 1);
+                var j = RandomNumberGenerator.GetInt32(i + 1);
                 (perm[i], perm[j]) = (perm[j], perm[i]);
             }
 
@@ -446,9 +456,9 @@ public class ReferenceProxyObfuscator : IObfuscator
             for (var i = 0; i < count; i++)
             {
                 var slot = perm[i];
-                var (target, indexInstr) = bucket.PointerEntries[i];
+                var (target, indexInstr, dummyFoldKey) = bucket.PointerEntries[i];
                 targetBySlot[slot] = target;
-                ObfuscatorHelpers.SetLdcI4(indexInstr, slot ^ bucket.Mask);
+                ObfuscatorHelpers.SetLdcI4(indexInstr, slot ^ bucket.Mask ^ dummyFoldKey);
             }
 
             if (bucket.HasExternalReaders)
@@ -469,27 +479,71 @@ public class ReferenceProxyObfuscator : IObfuscator
             var body = new CilBody
             {
                 InitLocals = true,
-                KeepOldMaxStack = true,
+                KeepOldMaxStack = false,
                 MaxStack = 8
             };
             cctor.Body = body;
-
-            body.Instructions.Add(Instruction.CreateLdcI4(bucket.Mask));
-            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, bucket.MaskField!));
-
-            body.Instructions.Add(Instruction.CreateLdcI4(count));
-            body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.IntPtr.TypeDefOrRef));
-            for (var slot = 0; slot < count; slot++)
-            {
-                body.Instructions.Add(Instruction.Create(OpCodes.Dup));
-                body.Instructions.Add(Instruction.CreateLdcI4(slot));
-                body.Instructions.Add(Instruction.Create(OpCodes.Ldftn, targetBySlot[slot]));
-                body.Instructions.Add(Instruction.Create(OpCodes.Stelem_I));
-            }
-            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, bucket.FtnField!));
-            body.Instructions.Add(Instruction.Create(OpCodes.Ret));
-            body.UpdateInstructionOffsets();
             bucket.Type.Methods.Add(cctor);
+
+            // AUD-017: Shuffle slot initialization order and flatten the pointer-table .cctor into a CFF state machine.
+            var arrLocal = new Local(new SZArraySig(module.CorLibTypes.IntPtr));
+            body.Variables.Add(arrLocal);
+
+            var writeOrder = new int[count];
+            for (var i = 0; i < count; i++)
+                writeOrder[i] = i;
+            for (var i = count - 1; i > 0; i--)
+            {
+                var j = RandomNumberGenerator.GetInt32(i + 1);
+                (writeOrder[i], writeOrder[j]) = (writeOrder[j], writeOrder[i]);
+            }
+
+            var blockBodies = new List<List<Instruction>>(count + 2);
+            blockBodies.Add(
+            [
+                Instruction.CreateLdcI4(bucket.Mask),
+                Instruction.Create(OpCodes.Stsfld, bucket.MaskField!),
+                Instruction.CreateLdcI4(count),
+                Instruction.Create(OpCodes.Newarr, module.CorLibTypes.IntPtr.TypeDefOrRef),
+                Instruction.Create(OpCodes.Stloc, arrLocal)
+            ]);
+
+            var chunkSize = count > 24 ? 2 : 1;
+            for (var idx = 0; idx < count; idx += chunkSize)
+            {
+                var block = new List<Instruction>(chunkSize * 4);
+                var end = Math.Min(count, idx + chunkSize);
+                for (var k = idx; k < end; k++)
+                {
+                    var slot = writeOrder[k];
+                    block.Add(Instruction.Create(OpCodes.Ldloc, arrLocal));
+                    block.Add(Instruction.CreateLdcI4(slot));
+                    block.Add(Instruction.Create(OpCodes.Ldftn, targetBySlot[slot]));
+                    block.Add(Instruction.Create(OpCodes.Stelem_I));
+                }
+                blockBodies.Add(block);
+            }
+
+            blockBodies.Add(
+            [
+                Instruction.Create(OpCodes.Ldloc, arrLocal),
+                Instruction.Create(OpCodes.Stsfld, bucket.FtnField!),
+                Instruction.Create(OpCodes.Ret)
+            ]);
+
+            var exits = new List<ControlFlowFlattener.BlockExit>(blockBodies.Count);
+            for (var b = 0; b < blockBodies.Count; b++)
+            {
+                exits.Add(b + 1 < blockBodies.Count
+                    ? new ControlFlowFlattener.BlockExit(ControlFlowFlattener.BlockExitKind.Fallthrough, TargetBlock: b + 1)
+                    : new ControlFlowFlattener.BlockExit(ControlFlowFlattener.BlockExitKind.ReturnOrThrow));
+            }
+
+            var flattenRng = new Random(NextCsprngInt32());
+            ControlFlowFlattener.FlattenPreparedBlocks(cctor, blockBodies, exits, flattenRng);
+            body.SimplifyBranches();
+            body.OptimizeBranches();
+            body.UpdateInstructionOffsets();
         }
     }
 
@@ -1052,8 +1106,10 @@ public class ReferenceProxyObfuscator : IObfuscator
         ModuleProxyBucket? bucket,
         bool usePointerTable,
         ProxyLayout layout,
-        IList<TypeSig> realParamTypes)
+        IList<TypeSig> realParamTypes,
+        out int? dummyFoldKey)
     {
+        dummyFoldKey = null;
         var sig = target.MethodSig;
         if (sig == null || target.DeclaringType == null)
             return null;
@@ -1119,10 +1175,26 @@ public class ReferenceProxyObfuscator : IObfuscator
             var indexInstr = Instruction.CreateLdcI4(0);
             body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bucket.FtnField!));
             body.Instructions.Add(indexInstr);
+
+            // AUD-017: Fold dummy arguments into the pointer-table index so dummy parameters are live.
+            var foldKey = 0;
+            if (layout.DummySlots.Length > 0)
+            {
+                foldKey = NextCsprngInt32();
+                if (foldKey == 0)
+                    foldKey = 0x5A3C9E17;
+                dummyFoldKey = foldKey;
+                foreach (var dummySlot in layout.DummySlots)
+                {
+                    EmitLoadArgument(body, proxy, dummySlot);
+                    body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+                }
+            }
+
             body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, bucket.MaskField!));
             body.Instructions.Add(Instruction.Create(OpCodes.Xor));
             body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_I));
-            bucket.PointerEntries.Add((target, indexInstr));
+            bucket.PointerEntries.Add((target, indexInstr, foldKey));
         }
         else
         {
@@ -1194,8 +1266,8 @@ public class ReferenceProxyObfuscator : IObfuscator
         MethodDef proxy,
         ProxyLayout layout,
         IList<TypeSig> realParamTypes,
+        int? dummyFoldKey,
         Dictionary<TypeSig, List<Local>> localPool,
-        Random random,
         out int addedDummyArgs)
     {
         var instr = callerBody.Instructions[callIndex];
@@ -1207,6 +1279,9 @@ public class ReferenceProxyObfuscator : IObfuscator
             instr.Operand = proxy;
             return 0;
         }
+
+        var dummyValues = BuildCallSiteDummyValues(layout.DummyCount, dummyFoldKey);
+        var dummyCursor = 0;
 
         var replacement = new List<Instruction>(layout.TotalCount + layout.RealCount + 1);
         if (layout.NeedsSpillToLocals)
@@ -1223,14 +1298,14 @@ public class ReferenceProxyObfuscator : IObfuscator
                 var realIdx = layout.ProxyToRealIndex[s];
                 replacement.Add(realIdx >= 0
                     ? Instruction.Create(OpCodes.Ldloc, locals[realIdx])
-                    : Instruction.CreateLdcI4(NextDummyInt(random)));
+                    : Instruction.CreateLdcI4(dummyValues[dummyCursor++]));
             }
         }
         else
         {
             var startSlot = layout.RealCount == 1 ? 1 : 0;
             for (var s = startSlot; s < layout.TotalCount; s++)
-                replacement.Add(Instruction.CreateLdcI4(NextDummyInt(random)));
+                replacement.Add(Instruction.CreateLdcI4(dummyValues[dummyCursor++]));
         }
 
         replacement.Add(Instruction.Create(OpCodes.Call, proxy));
@@ -1243,6 +1318,32 @@ public class ReferenceProxyObfuscator : IObfuscator
             callerBody.Instructions.Insert(callIndex + r, replacement[r]);
 
         return replacement.Count - 1;
+    }
+
+    private static int[] BuildCallSiteDummyValues(int dummyCount, int? dummyFoldKey)
+    {
+        var values = new int[dummyCount];
+        if (dummyCount == 0)
+            return values;
+
+        if (!dummyFoldKey.HasValue)
+        {
+            for (var i = 0; i < dummyCount; i++)
+                values[i] = NextCsprngInt32();
+            return values;
+        }
+
+        // Split dummyFoldKey across all dummy arguments via fresh per-call-site XOR shares so
+        // every call site pushes distinct constants whose XOR equals dummyFoldKey.
+        var acc = 0;
+        for (var i = 0; i < dummyCount - 1; i++)
+        {
+            var share = NextCsprngInt32();
+            values[i] = share;
+            acc ^= share;
+        }
+        values[dummyCount - 1] = acc ^ dummyFoldKey.Value;
+        return values;
     }
 
     private static Local[] AcquireLocalsForCallSite(
@@ -1280,9 +1381,6 @@ public class ReferenceProxyObfuscator : IObfuscator
         return result;
     }
 
-    private static int NextDummyInt(Random random) =>
-        unchecked(random.Next() ^ ((random.Next() & 1) == 0 ? 0x5A3C9E17 : 0x2468ACE1));
-
     private sealed class TypeSigEqualityComparer : IEqualityComparer<TypeSig>
     {
         public static readonly TypeSigEqualityComparer Instance = new();
@@ -1299,6 +1397,7 @@ public class ReferenceProxyObfuscator : IObfuscator
         public int TotalCount => RealCount + DummyCount;
         public int[] ProxyToRealIndex { get; }
         public int[] RealToProxySlot { get; }
+        public int[] DummySlots { get; }
         public bool NeedsSpillToLocals { get; }
 
         private ProxyLayout(
@@ -1306,12 +1405,14 @@ public class ReferenceProxyObfuscator : IObfuscator
             int dummyCount,
             int[] proxyToRealIndex,
             int[] realToProxySlot,
+            int[] dummySlots,
             bool needsSpillToLocals)
         {
             RealCount = realCount;
             DummyCount = dummyCount;
             ProxyToRealIndex = proxyToRealIndex;
             RealToProxySlot = realToProxySlot;
+            DummySlots = dummySlots;
             NeedsSpillToLocals = needsSpillToLocals;
         }
 
@@ -1324,18 +1425,20 @@ public class ReferenceProxyObfuscator : IObfuscator
                 proxyToReal[i] = i;
                 realToSlot[i] = i;
             }
-            return new ProxyLayout(realCount, 0, proxyToReal, realToSlot, needsSpillToLocals: false);
+            return new ProxyLayout(realCount, 0, proxyToReal, realToSlot, Array.Empty<int>(), needsSpillToLocals: false);
         }
 
-        public static ProxyLayout Create(IList<TypeSig> realParamTypes, string seedKey)
+        public static ProxyLayout Create(IList<TypeSig> realParamTypes, string seedKey, byte[] buildSalt)
         {
             var realCount = realParamTypes.Count;
             if (realCount == 0 || !IsEligibleForPermutation(realParamTypes))
                 return Identity(realCount);
 
-            var seed = StableHash(seedKey);
+            // AUD-017: Derive per-build CSPRNG layout permutation from buildSalt + proxy key.
+            var digest = HMACSHA256.HashData(buildSalt, Encoding.UTF8.GetBytes(seedKey));
+            var seed = BinaryPrimitives.ReadUInt32LittleEndian(digest.AsSpan(0, 4));
             var rng = new Random(unchecked((int)seed));
-            var dummyCount = (seed & 1u) == 0 ? 1 : 2;
+            var dummyCount = (digest[4] & 1) == 0 ? 1 : 2;
             var total = realCount + dummyCount;
 
             var realOrder = new int[realCount];
@@ -1382,12 +1485,15 @@ public class ReferenceProxyObfuscator : IObfuscator
 
             var proxyToReal = new int[total];
             var realToSlot = new int[realCount];
+            var dummySlots = new int[dummyCount];
             var realCursor = 0;
+            var dummyCursor = 0;
             for (var s = 0; s < total; s++)
             {
                 if (isDummySlot[s])
                 {
                     proxyToReal[s] = -1;
+                    dummySlots[dummyCursor++] = s;
                 }
                 else
                 {
@@ -1399,7 +1505,7 @@ public class ReferenceProxyObfuscator : IObfuscator
 
             // If R == 1 and real arg occupies slot 0, the argument is already at stack bottom.
             var needsSpill = realCount >= 2 || proxyToReal[0] != 0;
-            return new ProxyLayout(realCount, dummyCount, proxyToReal, realToSlot, needsSpill);
+            return new ProxyLayout(realCount, dummyCount, proxyToReal, realToSlot, dummySlots, needsSpill);
         }
 
         public TypeSig[] BuildProxyParamTypes(IList<TypeSig> realParamTypes, ModuleDef module)
@@ -1494,20 +1600,6 @@ public class ReferenceProxyObfuscator : IObfuscator
             }
 
             return false;
-        }
-
-        private static uint StableHash(string text)
-        {
-            unchecked
-            {
-                var hash = 2166136261u;
-                foreach (var ch in text)
-                {
-                    hash ^= ch;
-                    hash *= 16777619u;
-                }
-                return hash;
-            }
         }
     }
 

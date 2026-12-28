@@ -165,6 +165,11 @@
           "default": false,
           "description": "Experimental opt-in pre-JIT native offloading for eligible pure static primitive leaf methods using encrypted Win64/SysV AMD64 blobs mapped into strict W^X memory. Default x64 runtime profile only."
         },
+        "nativeOffloadAbi": {
+          "$ref": "#/$defs/nativeOffloadAbi",
+          "default": "All",
+          "description": "Target native x64 ABI(s) emitted when nativeOffload is enabled: All (Win64 + SysV AMD64), Win64 (Windows x64 only), or SysVAmd64 (Linux/macOS x64 only)."
+        },
         "antiTamper": {
           "type": "object",
           "description": "Verify assembly integrity at runtime against a SHA-256 hash of the PE on disk. Gated off NativeAot / UnityIl2Cpp / BlazorWasm.",
@@ -464,6 +469,10 @@
     "encryptionAlgorithm": {
       "type": "string",
       "enum": ["Xor", "xor", "Aes256", "aes256"]
+    },
+    "nativeOffloadAbi": {
+      "type": "string",
+      "enum": ["All", "all", "Win64", "win64", "SysVAmd64", "sysvAmd64", "sysvamd64"]
     }
   }
 }

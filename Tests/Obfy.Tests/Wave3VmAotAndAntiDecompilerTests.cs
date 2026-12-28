@@ -634,8 +634,9 @@ public sealed class Wave3VmAotAndAntiDecompilerTests : IDisposable
             returnTypeSigs: returnTypeSigs,
             argumentTypeSigs: argumentTypeSigs);
 
-        var retKinds = vmType.Fields.Single(f => f.Name == "rva_retKinds").InitialValue!;
-        var argKinds = vmType.Fields.Single(f => f.Name == "rva_argKinds").InitialValue!;
+        var metaByteMask = ReadInitStaticByteMask(vmType);
+        var retKinds = VmSeed.MaskStaticMetaBytes(vmType.Fields.Single(f => f.Name == "rva_retKinds").InitialValue!, metaByteMask, 0);
+        var argKinds = VmSeed.MaskStaticMetaBytes(vmType.Fields.Single(f => f.Name == "rva_argKinds").InitialValue!, metaByteMask, 1);
         retKinds[0].ShouldBe(VmStaticDispatchRules.VmKindUnknown);
         retKinds[1].ShouldBe(VmStaticDispatchRules.VmKindRef);
         argKinds[0].ShouldBe(VmStaticDispatchRules.VmKindUnknown);
@@ -691,10 +692,21 @@ public sealed class Wave3VmAotAndAntiDecompilerTests : IDisposable
         defRes.Success.ShouldBeTrue(defRes.ErrorMessage);
 
         var defVm = defModule.Types.Single(t => t.FullName == "Obfy.Runtime.Vm");
-        var typeKinds = defVm.Fields.Single(f => f.Name == "rva_typeKinds").InitialValue!;
+        var defMetaByteMask = ReadInitStaticByteMask(defVm);
+        var typeKinds = VmSeed.MaskStaticMetaBytes(defVm.Fields.Single(f => f.Name == "rva_typeKinds").InitialValue!, defMetaByteMask, 6);
         typeKinds.Length.ShouldBe(1);
         (typeKinds[0] & 0x20).ShouldBe(0, "Unresolved external enum must not be marked canBoxUnbox.");
         defVm.Methods.Any(m => m.Name.String.StartsWith("<du_", StringComparison.Ordinal)).ShouldBeFalse();
+    }
+
+    private static byte ReadInitStaticByteMask(TypeDef vmType)
+    {
+        var cctor = vmType.FindStaticConstructor()!;
+        var callIdx = cctor.Body.Instructions
+            .Select((instr, idx) => (instr, idx))
+            .Single(x => x.instr.OpCode == OpCodes.Call && x.instr.Operand is IMethod m && m.Name == "InitStatic")
+            .idx;
+        return (byte)cctor.Body.Instructions[callIdx - 2].GetLdcI4Value();
     }
 
     [Theory]

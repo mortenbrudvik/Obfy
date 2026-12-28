@@ -805,7 +805,9 @@ public static class Vm
         byte[] typeKinds,
         int[] localKindCounts,
         byte[] localKinds,
-        bool staticDispatchOnly)
+        bool staticDispatchOnly,
+        byte staticMetaMask,
+        int staticMetaIntMask)
     {
         if (returnKinds == null) throw new ArgumentNullException();
         if (argumentKinds == null) throw new ArgumentNullException();
@@ -818,42 +820,77 @@ public static class Vm
         if (localKindCounts == null) throw new ArgumentNullException();
         if (localKinds == null) throw new ArgumentNullException();
 
-        var offsets = new int[methodArgCounts.Length];
+        var unmaskedRetKinds = UnmaskStaticMetaBytes(returnKinds, staticMetaMask, 0);
+        var unmaskedArgKinds = UnmaskStaticMetaBytes(argumentKinds, staticMetaMask, 1);
+        var unmaskedMethodRetKinds = UnmaskStaticMetaBytes(methodRetKinds, staticMetaMask, 2);
+        var unmaskedMethodFlags = UnmaskStaticMetaBytes(methodFlags, staticMetaMask, 3);
+        var unmaskedMethodArgCounts = UnmaskStaticMetaInts(methodArgCounts, staticMetaIntMask, 0);
+        var unmaskedMethodArgKinds = UnmaskStaticMetaBytes(methodArgKinds, staticMetaMask, 4);
+        var unmaskedFieldKinds = UnmaskStaticMetaBytes(fieldKinds, staticMetaMask, 5);
+        var unmaskedTypeKinds = UnmaskStaticMetaBytes(typeKinds, staticMetaMask, 6);
+        var unmaskedLocalKindCounts = UnmaskStaticMetaInts(localKindCounts, staticMetaIntMask, 1);
+        var unmaskedLocalKinds = UnmaskStaticMetaBytes(localKinds, staticMetaMask, 7);
+
+        var offsets = new int[unmaskedMethodArgCounts.Length];
         var total = 0;
-        for (var i = 0; i < methodArgCounts.Length; i++)
+        for (var i = 0; i < unmaskedMethodArgCounts.Length; i++)
         {
-            if (methodArgCounts[i] < 0)
+            if (unmaskedMethodArgCounts[i] < 0)
                 throw new ArgumentException();
             offsets[i] = total;
-            total += methodArgCounts[i];
+            total += unmaskedMethodArgCounts[i];
         }
 
-        var localOffsets = new int[localKindCounts.Length];
+        var localOffsets = new int[unmaskedLocalKindCounts.Length];
         var localTotal = 0;
-        for (var i = 0; i < localKindCounts.Length; i++)
+        for (var i = 0; i < unmaskedLocalKindCounts.Length; i++)
         {
-            if (localKindCounts[i] < 0)
+            if (unmaskedLocalKindCounts[i] < 0)
                 throw new ArgumentException();
             localOffsets[i] = localTotal;
-            localTotal += localKindCounts[i];
+            localTotal += unmaskedLocalKindCounts[i];
         }
-        if (localTotal > localKinds.Length)
+        if (localTotal > unmaskedLocalKinds.Length)
             throw new ArgumentException();
 
-        _returnKinds = returnKinds;
-        _argumentKinds = argumentKinds;
-        _methodRetKinds = methodRetKinds;
-        _methodFlags = methodFlags;
-        _methodArgCounts = methodArgCounts;
+        _returnKinds = unmaskedRetKinds;
+        _argumentKinds = unmaskedArgKinds;
+        _methodRetKinds = unmaskedMethodRetKinds;
+        _methodFlags = unmaskedMethodFlags;
+        _methodArgCounts = unmaskedMethodArgCounts;
         _methodArgOffsets = offsets;
-        _methodArgKinds = methodArgKinds;
-        _fieldKinds = fieldKinds;
-        _typeKinds = typeKinds;
-        _localKindCounts = localKindCounts;
+        _methodArgKinds = unmaskedMethodArgKinds;
+        _fieldKinds = unmaskedFieldKinds;
+        _typeKinds = unmaskedTypeKinds;
+        _localKindCounts = unmaskedLocalKindCounts;
         _localKindOffsets = localOffsets;
-        _localKinds = localKinds;
+        _localKinds = unmaskedLocalKinds;
         _staticDispatchOnly = staticDispatchOnly;
         _hasStaticMetadata = true;
+    }
+
+    static byte[] UnmaskStaticMetaBytes(byte[] src, byte mask, int salt)
+    {
+        if (src.Length == 0 || mask == 0)
+            return src;
+
+        var dst = new byte[src.Length];
+        var saltByte = unchecked((byte)(salt * 53));
+        for (var i = 0; i < src.Length; i++)
+            dst[i] = (byte)(src[i] ^ unchecked((byte)(mask ^ saltByte ^ (i * 37))));
+        return dst;
+    }
+
+    static int[] UnmaskStaticMetaInts(int[] src, int mask, int salt)
+    {
+        if (src.Length == 0 || mask == 0)
+            return src;
+
+        var dst = new int[src.Length];
+        var saltMix = unchecked(salt * 0x517CC1B7);
+        for (var i = 0; i < src.Length; i++)
+            dst[i] = src[i] ^ (mask ^ unchecked((int)((uint)(i + 1) * 0x9E3779B9u)) ^ saltMix);
+        return dst;
     }
 
     static VmValue[] AllocateLocals(int id)

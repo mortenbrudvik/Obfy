@@ -50,7 +50,14 @@ internal sealed class X64Assembler
 
     private readonly record struct Rel32Fixup(int PatchOffset, int TargetLabel);
 
-    private readonly record struct JumpTable(int LeaDispOffset, int[] TargetLabels);
+    private readonly record struct JumpTable(
+        int LeaDispOffset,
+        int[] TargetLabels,
+        int FallthroughLabel,
+        int TableLength,
+        int OddMult,
+        int AddOffset,
+        int EntryMask);
 
     public int Position => _code.Count;
 
@@ -298,6 +305,38 @@ internal sealed class X64Assembler
         EmitModRm(0b11, dst, src);
     }
 
+    public void ImulR32Imm32(X64Reg dst, X64Reg src, int imm)
+    {
+        EmitRexOpt(dst, X64Reg.Rax, src);
+        EmitByte(0x69);
+        EmitModRm(0b11, dst, src);
+        EmitInt32(imm);
+    }
+
+    public void AddR32Imm32(X64Reg dst, int imm)
+    {
+        EmitRexOpt(X64Reg.Rax, X64Reg.Rax, dst);
+        EmitByte(0x81);
+        EmitModRm(0b11, 0, Low3(dst));
+        EmitInt32(imm);
+    }
+
+    public void AndR32Imm32(X64Reg dst, int imm)
+    {
+        EmitRexOpt(X64Reg.Rax, X64Reg.Rax, dst);
+        EmitByte(0x81);
+        EmitModRm(0b11, 4, Low3(dst));
+        EmitInt32(imm);
+    }
+
+    public void XorR32Imm32(X64Reg dst, int imm)
+    {
+        EmitRexOpt(X64Reg.Rax, X64Reg.Rax, dst);
+        EmitByte(0x81);
+        EmitModRm(0b11, 6, Low3(dst));
+        EmitInt32(imm);
+    }
+
     public void Neg32(X64Reg dst)
     {
         EmitRexOpt(X64Reg.Rax, X64Reg.Rax, dst);
@@ -434,11 +473,14 @@ internal sealed class X64Assembler
     public void Test32(X64Reg lhs, X64Reg rhs) => EmitAlu32(0x85, lhs, rhs);
     public void Test64(X64Reg lhs, X64Reg rhs) => EmitAlu64(0x85, lhs, rhs);
 
-    public void SetccAl(X64Cond cond)
+    public void SetccAl(X64Cond cond) => SetccR8(cond, X64Reg.Rax);
+
+    public void SetccR8(X64Cond cond, X64Reg dst)
     {
+        EmitRexByteRegOpt(X64Reg.Rax, dst);
         EmitByte(0x0F);
         EmitByte((byte)(0x90 | (byte)cond));
-        EmitByte(0xC0);
+        EmitModRm(0b11, 0, Low3(dst));
     }
 
     public void MovzxEaxAl() => MovzxR32R8(X64Reg.Rax, X64Reg.Rax);
@@ -459,15 +501,37 @@ internal sealed class X64Assembler
     }
 
     /// <summary>
-    /// Emits a position-independent RIP-relative switch dispatch for index in <c>EAX</c>.
-    /// Clobbers <c>R10</c> and <c>R11</c>.
+    /// Emits a position-independent RIP-relative switch dispatch for index in <c>EAX</c>,
+    /// with power-of-2 affine slot permutation and XOR-masked 32-bit jump-table displacements (AUD-018).
+    /// Clobbers <c>RAX</c>, <c>R10</c>, and <c>R11</c>.
     /// </summary>
-    public void EmitSwitchDispatch(int[] targetLabels, int fallthroughLabel)
+    public void EmitSwitchDispatch(
+        int[] targetLabels,
+        int fallthroughLabel,
+        int oddMult = 1,
+        int addOffset = 0,
+        int entryMask = 0)
     {
         // Zero-extend EAX -> RAX before bounds check and scaled indexing.
         MovR32R32(X64Reg.Rax, X64Reg.Rax);
         CmpR32Imm32(X64Reg.Rax, targetLabels.Length);
         Jcc(X64Cond.AE, fallthroughLabel);
+
+        var useScrambled = targetLabels.Length <= 2048 && (oddMult != 1 || addOffset != 0 || entryMask != 0);
+        var tableLen = targetLabels.Length;
+        if (useScrambled)
+        {
+            oddMult |= 1;
+            tableLen = 4;
+            while (tableLen < targetLabels.Length + 2)
+                tableLen <<= 1;
+            var mask = tableLen - 1;
+
+            // slot = ((idx * oddMult) + addOffset) & (tableLen - 1)
+            ImulR32Imm32(X64Reg.Rax, X64Reg.Rax, oddMult);
+            AddR32Imm32(X64Reg.Rax, addOffset);
+            AndR32Imm32(X64Reg.Rax, mask);
+        }
 
         // lea r10, [rip + tableDisp32]
         EmitByte(0x4C);
@@ -475,13 +539,37 @@ internal sealed class X64Assembler
         EmitByte(0x15);
         var leaDispOffset = _code.Count;
         EmitInt32(0);
-        _jumpTables.Add(new JumpTable(leaDispOffset, targetLabels));
+        _jumpTables.Add(new JumpTable(
+            leaDispOffset,
+            targetLabels,
+            fallthroughLabel,
+            tableLen,
+            useScrambled ? oddMult : 1,
+            useScrambled ? addOffset : 0,
+            useScrambled ? entryMask : 0));
 
-        // movsxd r11, dword ptr [r10 + rax*4]
-        EmitByte(0x4D);
-        EmitByte(0x63);
-        EmitByte(0x1C);
-        EmitByte(0x82);
+        if (useScrambled && entryMask != 0)
+        {
+            // mov r11d, dword ptr [r10 + rax*4]
+            EmitByte(0x45);
+            EmitByte(0x8B);
+            EmitByte(0x1C);
+            EmitByte(0x82);
+
+            // xor r11d, entryMask
+            XorR32Imm32(X64Reg.R11, entryMask);
+
+            // movsxd r11, r11d
+            MovsxR64R32(X64Reg.R11, X64Reg.R11);
+        }
+        else
+        {
+            // movsxd r11, dword ptr [r10 + rax*4]
+            EmitByte(0x4D);
+            EmitByte(0x63);
+            EmitByte(0x1C);
+            EmitByte(0x82);
+        }
 
         // add r10, r11
         Add64(X64Reg.R10, X64Reg.R11);
@@ -503,10 +591,34 @@ internal sealed class X64Assembler
             var leaDisp = checked(tableStart - (table.LeaDispOffset + 4));
             PatchInt32(table.LeaDispOffset, leaDisp);
 
-            foreach (var targetLabel in table.TargetLabels)
+            if (table.TableLength != table.TargetLabels.Length ||
+                table.OddMult != 1 ||
+                table.AddOffset != 0 ||
+                table.EntryMask != 0)
             {
-                var targetOffset = ResolveLabel(targetLabel);
-                EmitInt32(checked(targetOffset - tableStart));
+                var fallthroughOffset = ResolveLabel(table.FallthroughLabel);
+                var decoyEntry = checked(fallthroughOffset - tableStart) ^ table.EntryMask;
+                var entries = new int[table.TableLength];
+                Array.Fill(entries, decoyEntry);
+
+                var mask = table.TableLength - 1;
+                for (var i = 0; i < table.TargetLabels.Length; i++)
+                {
+                    var slot = unchecked((i * table.OddMult) + table.AddOffset) & mask;
+                    var targetOffset = ResolveLabel(table.TargetLabels[i]);
+                    entries[slot] = checked(targetOffset - tableStart) ^ table.EntryMask;
+                }
+
+                for (var i = 0; i < entries.Length; i++)
+                    EmitInt32(entries[i]);
+            }
+            else
+            {
+                foreach (var targetLabel in table.TargetLabels)
+                {
+                    var targetOffset = ResolveLabel(targetLabel);
+                    EmitInt32(checked(targetOffset - tableStart));
+                }
             }
         }
 

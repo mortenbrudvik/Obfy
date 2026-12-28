@@ -1044,10 +1044,10 @@ public class AssemblyObfuscatorTests
         // Act
         var result = await obfuscator.ObfuscateAsync(context);
 
-        // Assert - Switch mode flattens this linear method and adds exactly one state variable
+        // Assert - Switch mode flattens this linear method and adds state variable(s) (1 for XorOffset/Affine, 3 for Feistel2)
         result.Success.ShouldBeTrue();
         result.Statistics.MethodsControlFlowObfuscated.ShouldBe(1);
-        method.Body.Variables.Count.ShouldBe(originalVarCount + 1);
+        method.Body.Variables.Count.ShouldBeGreaterThanOrEqualTo(originalVarCount + 1);
     }
 
     [Fact]
@@ -1075,20 +1075,20 @@ public class AssemblyObfuscatorTests
         instructions[1].OpCode.ShouldBe(OpCodes.Stloc);
         Equals(instructions[1].Operand, stateVar).ShouldBeTrue();
 
-        var xorDeltas = new List<int>();
+        var stateDeltas = new List<int>();
         for (var i = 2; i < instructions.Count - 2; i++)
         {
             if (instructions[i].OpCode == OpCodes.Ldloc && Equals(instructions[i].Operand, stateVar) &&
                 TryReadLdcI4(instructions[i + 1]) is { } delta &&
-                instructions[i + 2].OpCode == OpCodes.Xor &&
+                (instructions[i + 2].OpCode == OpCodes.Xor || instructions[i + 2].OpCode == OpCodes.Add) &&
                 instructions[i + 3].OpCode == OpCodes.Stloc && Equals(instructions[i + 3].Operand, stateVar))
             {
-                xorDeltas.Add(delta);
+                stateDeltas.Add(delta);
             }
         }
 
-        xorDeltas.Count.ShouldBeGreaterThan(0);
-        xorDeltas.Distinct().Count().ShouldBeGreaterThan(1);
+        stateDeltas.Count.ShouldBeGreaterThan(0);
+        stateDeltas.Distinct().Count().ShouldBeGreaterThan(1);
     }
 
     [Fact]

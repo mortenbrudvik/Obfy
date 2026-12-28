@@ -40,7 +40,7 @@ Both protected outputs (`out-dll` and `out-packed`) executed cleanly and produce
 | --- | --- | --- | --- |
 | Wave 1 | Managed Leak & Fingerprint Elimination | `Done` | `AUD-001`–`AUD-006` |
 | Wave 2 | NativeHost, Packer & Runtime Integrity Hardening | `Done` | `AUD-007`–`AUD-013` |
-| Wave 3 | Deep VM, CFF, MBA & x64 Diversification | `Planned` | `AUD-014`–`AUD-018` |
+| Wave 3 | Deep VM, CFF, MBA & x64 Diversification | `Done` | `AUD-014`–`AUD-018` |
 
 ### Hardening Wave 1 — Managed Leak & Fingerprint Elimination (`Done`)
 
@@ -65,7 +65,7 @@ Both protected outputs (`out-dll` and `out-packed`) executed cleanly and produce
 | `AUD-012` | Host & In-Memory Integrity | Pin/authenticate `Obfy.PackedHostDigest` in `AntiTamper.VerifyPackedHostDigest()`, fold `VerifyInMemoryIl` into `_bridge` (reserving slots for critical helpers and `HasFieldRVA` blobs), and expand `host_core.c` `binding_hash` section coverage (`.rdata`/`.pdata`, `.init_array`/`.data.rel.ro`, `__mod_init_func`/`__DATA_CONST`). |
 | `AUD-013` | JIT-Hook Self-Defense | Harden the `host.c` JIT hook with `clrjit` `.text` bounds and prologue detour verification, read-only sealing of `g_jit_entries`/`g_orig_compile_method`, and periodic anti-debug re-checks. |
 
-### Hardening Wave 3 — Deep VM, CFF, MBA & x64 Diversification (`Planned`)
+### Hardening Wave 3 — Deep VM, CFF, MBA & x64 Diversification (`Done`)
 
 | ID | Area | Finding & Hardening Action |
 | --- | --- | --- |

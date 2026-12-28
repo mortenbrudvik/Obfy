@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
 using dnlib.DotNet;
 using dnlib.DotNet.Emit;
 
@@ -26,6 +28,12 @@ internal static class IlToX64Compiler
 
     private static readonly X64Reg[] SysVArgRegs =
         [X64Reg.Rdi, X64Reg.Rsi, X64Reg.Rdx, X64Reg.Rcx, X64Reg.R8, X64Reg.R9];
+
+    private static readonly X64Reg[] ScratchRegPool =
+        [X64Reg.Rax, X64Reg.Rcx, X64Reg.Rdx, X64Reg.R8, X64Reg.R9, X64Reg.R10, X64Reg.R11];
+
+    private static readonly X64Reg[] NonRcxScratchPool =
+        [X64Reg.Rax, X64Reg.Rdx, X64Reg.R8, X64Reg.R9, X64Reg.R10, X64Reg.R11];
 
     private enum StackKind : byte
     {
@@ -616,28 +624,34 @@ internal static class IlToX64Compiler
         var localDisp = new int[localCount];
         var evalDisp = new int[maxStack];
 
-        var nextSlot = 8;
-        for (var i = 0; i < totalParamCount; i++)
+        // AUD-018: Randomize frame slot layout with optional decoy padding slots while staying within MaxFrameSize.
+        var usedSlots = totalParamCount + localCount + maxStack;
+        var maxSlotsAllowed = MaxFrameSize / 8;
+        var maxExtraPad = Math.Min(4, Math.Max(0, maxSlotsAllowed - usedSlots));
+        var padSlots = maxExtraPad > 0 ? RandomNumberGenerator.GetInt32(1, maxExtraPad + 1) : 0;
+        var totalSlots = usedSlots + padSlots;
+        var allDisps = new int[totalSlots];
+        for (var i = 0; i < totalSlots; i++)
+            allDisps[i] = -((i + 1) * 8);
+        for (var i = totalSlots - 1; i > 0; i--)
         {
-            paramDisp[i] = -nextSlot;
-            nextSlot += 8;
+            var j = RandomNumberGenerator.GetInt32(i + 1);
+            (allDisps[i], allDisps[j]) = (allDisps[j], allDisps[i]);
         }
+
+        var slotCursor = 0;
+        for (var i = 0; i < totalParamCount; i++)
+            paramDisp[i] = allDisps[slotCursor++];
 
         var faultSlotDisp = plan.HasDivRem ? paramDisp[paramCount] : 0;
 
         for (var i = 0; i < localCount; i++)
-        {
-            localDisp[i] = -nextSlot;
-            nextSlot += 8;
-        }
+            localDisp[i] = allDisps[slotCursor++];
 
         for (var i = 0; i < maxStack; i++)
-        {
-            evalDisp[i] = -nextSlot;
-            nextSlot += 8;
-        }
+            evalDisp[i] = allDisps[slotCursor++];
 
-        var usedBytes = nextSlot - 8;
+        var usedBytes = totalSlots * 8;
         var frameSize = (usedBytes + 15) & ~15;
 
         asm.EmitPrologue(frameSize);
@@ -649,11 +663,12 @@ internal static class IlToX64Compiler
             asm.MovRbpFromR64(paramDisp[i], argRegs[i]);
 
         var stackArgBase = abi == NativeAbi.Win64 ? 0x30 : 0x10;
+        var stackCopyReg = PickOneFrom(X64Reg.Rax, X64Reg.R10, X64Reg.R11);
         for (var i = regArgCount; i < totalParamCount; i++)
         {
             var callerDisp = stackArgBase + (i - regArgCount) * 8;
-            asm.MovR64FromRbp(X64Reg.Rax, callerDisp);
-            asm.MovRbpFromR64(paramDisp[i], X64Reg.Rax);
+            asm.MovR64FromRbp(stackCopyReg, callerDisp);
+            asm.MovRbpFromR64(paramDisp[i], stackCopyReg);
         }
 
         var faultEpilogueLabel = plan.HasDivRem ? asm.DefineLabel() : -1;
@@ -665,17 +680,19 @@ internal static class IlToX64Compiler
             if (pType is ElementType.I8 or ElementType.U8 or ElementType.I or ElementType.U)
                 continue;
 
-            asm.MovR64FromRbp(X64Reg.Rax, paramDisp[i]);
-            NormalizeValueInRax(asm, pType, canonicalizeBool: true);
-            asm.MovRbpFromR64(paramDisp[i], X64Reg.Rax);
+            var rNorm = PickScratchReg();
+            asm.MovR64FromRbp(rNorm, paramDisp[i]);
+            NormalizeValueInReg(asm, rNorm, pType, canonicalizeBool: true);
+            asm.MovRbpFromR64(paramDisp[i], rNorm);
         }
 
         // Zero-initialize all locals (.locals init semantics).
         if (localCount > 0)
         {
-            asm.Xor32(X64Reg.Rax, X64Reg.Rax);
+            var rZero = PickScratchReg();
+            asm.Xor32(rZero, rZero);
             for (var i = 0; i < localCount; i++)
-                asm.MovRbpFromR64(localDisp[i], X64Reg.Rax);
+                asm.MovRbpFromR64(localDisp[i], rZero);
         }
 
         var labels = new int[plan.Instructions.Length];
@@ -703,9 +720,10 @@ internal static class IlToX64Compiler
                 case Code.Ldarg_3:
                     {
                         TryGetArgIndex(instr, code, paramCount, out var argIdx, out _);
-                        asm.MovR64FromRbp(X64Reg.Rax, paramDisp[argIdx]);
-                        NormalizeValueInRax(asm, plan.ParamTypes[argIdx], canonicalizeBool: false);
-                        asm.MovRbpFromR64(evalDisp[depth], X64Reg.Rax);
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, paramDisp[argIdx]);
+                        NormalizeValueInReg(asm, r, plan.ParamTypes[argIdx], canonicalizeBool: false);
+                        asm.MovRbpFromR64(evalDisp[depth], r);
                         break;
                     }
 
@@ -713,9 +731,10 @@ internal static class IlToX64Compiler
                 case Code.Starg_S:
                     {
                         TryGetArgIndex(instr, code, paramCount, out var argIdx, out _);
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                        NormalizeValueInRax(asm, plan.ParamTypes[argIdx], canonicalizeBool: true);
-                        asm.MovRbpFromR64(paramDisp[argIdx], X64Reg.Rax);
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        NormalizeValueInReg(asm, r, plan.ParamTypes[argIdx], canonicalizeBool: true);
+                        asm.MovRbpFromR64(paramDisp[argIdx], r);
                         break;
                     }
 
@@ -727,9 +746,10 @@ internal static class IlToX64Compiler
                 case Code.Ldloc_3:
                     {
                         TryGetLocalIndex(instr, code, localCount, out var locIdx, out _);
-                        asm.MovR64FromRbp(X64Reg.Rax, localDisp[locIdx]);
-                        NormalizeValueInRax(asm, plan.LocalTypes[locIdx], canonicalizeBool: false);
-                        asm.MovRbpFromR64(evalDisp[depth], X64Reg.Rax);
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, localDisp[locIdx]);
+                        NormalizeValueInReg(asm, r, plan.LocalTypes[locIdx], canonicalizeBool: false);
+                        asm.MovRbpFromR64(evalDisp[depth], r);
                         break;
                     }
 
@@ -741,9 +761,10 @@ internal static class IlToX64Compiler
                 case Code.Stloc_3:
                     {
                         TryGetLocalIndex(instr, code, localCount, out var locIdx, out _);
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                        NormalizeValueInRax(asm, plan.LocalTypes[locIdx], canonicalizeBool: true);
-                        asm.MovRbpFromR64(localDisp[locIdx], X64Reg.Rax);
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        NormalizeValueInReg(asm, r, plan.LocalTypes[locIdx], canonicalizeBool: true);
+                        asm.MovRbpFromR64(localDisp[locIdx], r);
                         break;
                     }
 
@@ -759,40 +780,68 @@ internal static class IlToX64Compiler
                 case Code.Ldc_I4_7:
                 case Code.Ldc_I4_8:
                 case Code.Ldc_I4_M1:
-                    asm.MovR32Imm(X64Reg.Rax, instr.GetLdcI4Value());
-                    asm.MovRbpFromR64(evalDisp[depth], X64Reg.Rax);
-                    break;
+                    {
+                        PickTwoScratchRegs(out var rDst, out var rTmp);
+                        EmitSplitConst32(asm, rDst, rTmp, instr.GetLdcI4Value());
+                        asm.MovRbpFromR64(evalDisp[depth], rDst);
+                        break;
+                    }
 
                 case Code.Ldc_I8:
-                    asm.MovR64Imm(X64Reg.Rax, (long)instr.Operand);
-                    asm.MovRbpFromR64(evalDisp[depth], X64Reg.Rax);
-                    break;
+                    {
+                        PickTwoScratchRegs(out var rDst, out var rTmp);
+                        EmitSplitConst64(asm, rDst, rTmp, (long)instr.Operand);
+                        asm.MovRbpFromR64(evalDisp[depth], rDst);
+                        break;
+                    }
 
                 case Code.Dup:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    asm.MovRbpFromR64(evalDisp[depth], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        asm.MovRbpFromR64(evalDisp[depth], r);
+                        break;
+                    }
 
                 case Code.Pop:
                     break;
 
                 case Code.Add:
                 case Code.Sub:
-                case Code.Mul:
-                case Code.Div:
-                case Code.Div_Un:
-                case Code.Rem:
-                case Code.Rem_Un:
                 case Code.And:
                 case Code.Or:
                 case Code.Xor:
                     {
                         var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        PickFourScratchRegs(out var rLhs, out var rRhs, out var rT1, out var rT2);
+                        asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
+                        asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
+                        EmitMbaBinaryOp(asm, code, is64, rLhs, rRhs, rT1, rT2);
+                        asm.MovRbpFromR64(evalDisp[depth - 2], rT1);
+                        break;
+                    }
+
+                case Code.Mul:
+                    {
+                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        PickTwoScratchRegs(out var rLhs, out var rRhs);
+                        asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
+                        asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
+                        if (is64) asm.Imul64(rLhs, rRhs); else asm.Imul32(rLhs, rRhs);
+                        asm.MovRbpFromR64(evalDisp[depth - 2], rLhs);
+                        break;
+                    }
+
+                case Code.Div:
+                case Code.Div_Un:
+                case Code.Rem:
+                case Code.Rem_Un:
+                    {
+                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
                         asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(X64Reg.Rcx, evalDisp[depth - 1]);
-                        if (code is Code.Div or Code.Rem or Code.Div_Un or Code.Rem_Un)
-                            EmitDivRemFaultGuards(asm, code, is64, faultSlotDisp, faultEpilogueLabel);
-                        EmitBinaryOp(asm, code, is64);
+                        EmitDivRemFaultGuards(asm, code, is64, faultSlotDisp, faultEpilogueLabel);
+                        EmitDivRemOp(asm, code, is64);
                         asm.MovRbpFromR64(evalDisp[depth - 2], X64Reg.Rax);
                         break;
                     }
@@ -800,18 +849,20 @@ internal static class IlToX64Compiler
                 case Code.Neg:
                     {
                         var is64 = entry.Stack[depth - 1] == StackKind.I8;
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                        if (is64) asm.Neg64(X64Reg.Rax); else asm.Neg32(X64Reg.Rax);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        if (is64) asm.Neg64(r); else asm.Neg32(r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
                         break;
                     }
 
                 case Code.Not:
                     {
                         var is64 = entry.Stack[depth - 1] == StackKind.I8;
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                        if (is64) asm.Not64(X64Reg.Rax); else asm.Not32(X64Reg.Rax);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        if (is64) asm.Not64(r); else asm.Not32(r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
                         break;
                     }
 
@@ -820,70 +871,92 @@ internal static class IlToX64Compiler
                 case Code.Shr_Un:
                     {
                         var is64 = entry.Stack[depth - 2] == StackKind.I8;
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 2]);
+                        var rVal = NonRcxScratchPool[RandomNumberGenerator.GetInt32(NonRcxScratchPool.Length)];
+                        asm.MovR64FromRbp(rVal, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(X64Reg.Rcx, evalDisp[depth - 1]);
                         switch (code)
                         {
                             case Code.Shl:
-                                if (is64) asm.Shl64ByCl(X64Reg.Rax); else asm.Shl32ByCl(X64Reg.Rax);
+                                if (is64) asm.Shl64ByCl(rVal); else asm.Shl32ByCl(rVal);
                                 break;
                             case Code.Shr:
-                                if (is64) asm.Sar64ByCl(X64Reg.Rax); else asm.Sar32ByCl(X64Reg.Rax);
+                                if (is64) asm.Sar64ByCl(rVal); else asm.Sar32ByCl(rVal);
                                 break;
                             case Code.Shr_Un:
-                                if (is64) asm.Shr64ByCl(X64Reg.Rax); else asm.Shr32ByCl(X64Reg.Rax);
+                                if (is64) asm.Shr64ByCl(rVal); else asm.Shr32ByCl(rVal);
                                 break;
                         }
-                        asm.MovRbpFromR64(evalDisp[depth - 2], X64Reg.Rax);
+                        asm.MovRbpFromR64(evalDisp[depth - 2], rVal);
                         break;
                     }
 
                 case Code.Conv_I1:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    asm.MovsxR32R8(X64Reg.Rax, X64Reg.Rax);
-                    asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        asm.MovsxR32R8(r, r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        break;
+                    }
 
                 case Code.Conv_U1:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    asm.MovzxR32R8(X64Reg.Rax, X64Reg.Rax);
-                    asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        asm.MovzxR32R8(r, r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        break;
+                    }
 
                 case Code.Conv_I2:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    asm.MovsxR32R16(X64Reg.Rax, X64Reg.Rax);
-                    asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        asm.MovsxR32R16(r, r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        break;
+                    }
 
                 case Code.Conv_U2:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    asm.MovzxR32R16(X64Reg.Rax, X64Reg.Rax);
-                    asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        asm.MovzxR32R16(r, r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        break;
+                    }
 
                 case Code.Conv_I4:
                 case Code.Conv_U4:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    asm.MovR32R32(X64Reg.Rax, X64Reg.Rax);
-                    asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        asm.MovR32R32(r, r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        break;
+                    }
 
                 case Code.Conv_I8:
                 case Code.Conv_I:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    if (entry.Stack[depth - 1] == StackKind.I4)
-                        asm.MovsxR64R32(X64Reg.Rax, X64Reg.Rax);
-                    asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        if (entry.Stack[depth - 1] == StackKind.I4)
+                            asm.MovsxR64R32(r, r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        break;
+                    }
 
                 case Code.Conv_U8:
                 case Code.Conv_U:
-                    asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                    if (entry.Stack[depth - 1] == StackKind.I4)
-                        asm.MovR32R32(X64Reg.Rax, X64Reg.Rax);
-                    asm.MovRbpFromR64(evalDisp[depth - 1], X64Reg.Rax);
-                    break;
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        if (entry.Stack[depth - 1] == StackKind.I4)
+                            asm.MovR32R32(r, r);
+                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        break;
+                    }
 
                 case Code.Ceq:
                 case Code.Cgt:
@@ -892,12 +965,13 @@ internal static class IlToX64Compiler
                 case Code.Clt_Un:
                     {
                         var is64 = entry.Stack[depth - 2] == StackKind.I8;
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 2]);
-                        asm.MovR64FromRbp(X64Reg.Rcx, evalDisp[depth - 1]);
-                        if (is64) asm.Cmp64(X64Reg.Rax, X64Reg.Rcx); else asm.Cmp32(X64Reg.Rax, X64Reg.Rcx);
-                        asm.SetccAl(GetCompareCondition(code));
-                        asm.MovzxEaxAl();
-                        asm.MovRbpFromR64(evalDisp[depth - 2], X64Reg.Rax);
+                        PickTwoScratchRegs(out var rLhs, out var rRhs);
+                        asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
+                        asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
+                        if (is64) asm.Cmp64(rLhs, rRhs); else asm.Cmp32(rLhs, rRhs);
+                        asm.SetccR8(GetCompareCondition(code), rLhs);
+                        asm.MovzxR32R8(rLhs, rLhs);
+                        asm.MovRbpFromR64(evalDisp[depth - 2], rLhs);
                         break;
                     }
 
@@ -912,8 +986,9 @@ internal static class IlToX64Compiler
                 case Code.Brtrue_S:
                     {
                         var is64 = entry.Stack[depth - 1] == StackKind.I8;
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                        if (is64) asm.Test64(X64Reg.Rax, X64Reg.Rax); else asm.Test32(X64Reg.Rax, X64Reg.Rax);
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                        if (is64) asm.Test64(r, r); else asm.Test32(r, r);
                         var cond = code is Code.Brfalse or Code.Brfalse_S ? X64Cond.E : X64Cond.NE;
                         asm.Jcc(cond, labels[plan.IndexByInstr[(Instruction)instr.Operand]]);
                         break;
@@ -941,9 +1016,10 @@ internal static class IlToX64Compiler
                 case Code.Blt_Un_S:
                     {
                         var is64 = entry.Stack[depth - 2] == StackKind.I8;
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 2]);
-                        asm.MovR64FromRbp(X64Reg.Rcx, evalDisp[depth - 1]);
-                        if (is64) asm.Cmp64(X64Reg.Rax, X64Reg.Rcx); else asm.Cmp32(X64Reg.Rax, X64Reg.Rcx);
+                        PickTwoScratchRegs(out var rLhs, out var rRhs);
+                        asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
+                        asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
+                        if (is64) asm.Cmp64(rLhs, rRhs); else asm.Cmp32(rLhs, rRhs);
                         asm.Jcc(GetBranchCondition(code), labels[plan.IndexByInstr[(Instruction)instr.Operand]]);
                         break;
                     }
@@ -955,7 +1031,10 @@ internal static class IlToX64Compiler
                         for (var i = 0; i < targets.Length; i++)
                             targetLabels[i] = labels[plan.IndexByInstr[targets[i]]];
                         asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 1]);
-                        asm.EmitSwitchDispatch(targetLabels, labels[idx + 1]);
+                        var oddMult = (NextNonZeroInt32() | 1) & 0x7FFFFFFF;
+                        var addOff = NextNonZeroInt32();
+                        var entryMask = NextNonZeroInt32();
+                        asm.EmitSwitchDispatch(targetLabels, labels[idx + 1], oddMult, addOff, entryMask);
                         break;
                     }
 
@@ -963,7 +1042,7 @@ internal static class IlToX64Compiler
                     if (plan.ReturnType != ElementType.Void)
                     {
                         asm.MovR64FromRbp(X64Reg.Rax, evalDisp[0]);
-                        NormalizeValueInRax(asm, plan.ReturnType, canonicalizeBool: true);
+                        NormalizeValueInReg(asm, X64Reg.Rax, plan.ReturnType, canonicalizeBool: true);
                     }
                     asm.EmitEpilogue();
                     break;
@@ -977,6 +1056,224 @@ internal static class IlToX64Compiler
         }
 
         return asm.ToArray();
+    }
+
+    private static int NextNonZeroInt32()
+    {
+        int value;
+        do
+        {
+            value = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+        }
+        while (value == 0);
+        return value;
+    }
+
+    private static long NextNonZeroInt64()
+    {
+        long value;
+        do
+        {
+            value = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+        }
+        while (value == 0);
+        return value;
+    }
+
+    private static X64Reg PickOneFrom(params X64Reg[] regs) =>
+        regs[RandomNumberGenerator.GetInt32(regs.Length)];
+
+    private static X64Reg PickScratchReg() =>
+        ScratchRegPool[RandomNumberGenerator.GetInt32(ScratchRegPool.Length)];
+
+    private static void PickTwoScratchRegs(out X64Reg r0, out X64Reg r1)
+    {
+        var i0 = RandomNumberGenerator.GetInt32(ScratchRegPool.Length);
+        var i1 = (i0 + 1 + RandomNumberGenerator.GetInt32(ScratchRegPool.Length - 1)) % ScratchRegPool.Length;
+        r0 = ScratchRegPool[i0];
+        r1 = ScratchRegPool[i1];
+    }
+
+    private static void PickFourScratchRegs(out X64Reg r0, out X64Reg r1, out X64Reg r2, out X64Reg r3)
+    {
+        Span<int> idx = [0, 1, 2, 3, 4, 5, 6];
+        for (var i = 0; i < 4; i++)
+        {
+            var j = i + RandomNumberGenerator.GetInt32(idx.Length - i);
+            (idx[i], idx[j]) = (idx[j], idx[i]);
+        }
+        r0 = ScratchRegPool[idx[0]];
+        r1 = ScratchRegPool[idx[1]];
+        r2 = ScratchRegPool[idx[2]];
+        r3 = ScratchRegPool[idx[3]];
+    }
+
+    private static void EmitSplitConst32(X64Assembler asm, X64Reg dst, X64Reg tmp, int imm)
+    {
+        var k = NextNonZeroInt32();
+        switch (RandomNumberGenerator.GetInt32(3))
+        {
+            case 0:
+                // dst = (imm ^ k) ^ k
+                asm.MovR32Imm(dst, imm ^ k);
+                asm.MovR32Imm(tmp, k);
+                asm.Xor32(dst, tmp);
+                break;
+            case 1:
+                // dst = (imm - k) + k
+                asm.MovR32Imm(dst, unchecked(imm - k));
+                asm.MovR32Imm(tmp, k);
+                asm.Add32(dst, tmp);
+                break;
+            default:
+                // dst = (~(~(imm + k))) - k
+                asm.MovR32Imm(dst, ~unchecked(imm + k));
+                asm.Not32(dst);
+                asm.MovR32Imm(tmp, k);
+                asm.Sub32(dst, tmp);
+                break;
+        }
+    }
+
+    private static void EmitSplitConst64(X64Assembler asm, X64Reg dst, X64Reg tmp, long imm)
+    {
+        var k = NextNonZeroInt64();
+        switch (RandomNumberGenerator.GetInt32(3))
+        {
+            case 0:
+                asm.MovR64Imm(dst, imm ^ k);
+                asm.MovR64Imm(tmp, k);
+                asm.Xor64(dst, tmp);
+                break;
+            case 1:
+                asm.MovR64Imm(dst, unchecked(imm - k));
+                asm.MovR64Imm(tmp, k);
+                asm.Add64(dst, tmp);
+                break;
+            default:
+                asm.MovR64Imm(dst, ~unchecked(imm + k));
+                asm.Not64(dst);
+                asm.MovR64Imm(tmp, k);
+                asm.Sub64(dst, tmp);
+                break;
+        }
+    }
+
+    private static void EmitMbaBinaryOp(
+        X64Assembler asm,
+        Code code,
+        bool is64,
+        X64Reg a,
+        X64Reg b,
+        X64Reg t1,
+        X64Reg t2)
+    {
+        void Mov(X64Reg d, X64Reg s) { if (is64) asm.MovR64R64(d, s); else asm.MovR32R32(d, s); }
+        void Add(X64Reg d, X64Reg s) { if (is64) asm.Add64(d, s); else asm.Add32(d, s); }
+        void Sub(X64Reg d, X64Reg s) { if (is64) asm.Sub64(d, s); else asm.Sub32(d, s); }
+        void And(X64Reg d, X64Reg s) { if (is64) asm.And64(d, s); else asm.And32(d, s); }
+        void Or(X64Reg d, X64Reg s) { if (is64) asm.Or64(d, s); else asm.Or32(d, s); }
+        void Xor(X64Reg d, X64Reg s) { if (is64) asm.Xor64(d, s); else asm.Xor32(d, s); }
+        void Not(X64Reg d) { if (is64) asm.Not64(d); else asm.Not32(d); }
+
+        switch (code)
+        {
+            case Code.Add:
+                switch (RandomNumberGenerator.GetInt32(3))
+                {
+                    case 0:
+                        // (a ^ b) + ((a & b) << 1)
+                        Mov(t1, a); Xor(t1, b);
+                        Mov(t2, a); And(t2, b); Add(t2, t2);
+                        Add(t1, t2);
+                        break;
+                    case 1:
+                        // (a | b) + (a & b)
+                        Mov(t1, a); Or(t1, b);
+                        Mov(t2, a); And(t2, b);
+                        Add(t1, t2);
+                        break;
+                    default:
+                        // ((a | b) << 1) - (a ^ b)
+                        Mov(t1, a); Or(t1, b); Add(t1, t1);
+                        Mov(t2, a); Xor(t2, b);
+                        Sub(t1, t2);
+                        break;
+                }
+                break;
+
+            case Code.Sub:
+                switch (RandomNumberGenerator.GetInt32(2))
+                {
+                    case 0:
+                        // (a ^ b) - ((~a & b) << 1)
+                        Mov(t1, a); Xor(t1, b);
+                        Mov(t2, a); Not(t2); And(t2, b); Add(t2, t2);
+                        Sub(t1, t2);
+                        break;
+                    default:
+                        // (a & ~b) - (~a & b)
+                        Mov(t1, b); Not(t1); And(t1, a);
+                        Mov(t2, a); Not(t2); And(t2, b);
+                        Sub(t1, t2);
+                        break;
+                }
+                break;
+
+            case Code.Xor:
+                switch (RandomNumberGenerator.GetInt32(2))
+                {
+                    case 0:
+                        // (a | b) - (a & b)
+                        Mov(t1, a); Or(t1, b);
+                        Mov(t2, a); And(t2, b);
+                        Sub(t1, t2);
+                        break;
+                    default:
+                        // (a + b) - ((a & b) << 1)
+                        Mov(t1, a); Add(t1, b);
+                        Mov(t2, a); And(t2, b); Add(t2, t2);
+                        Sub(t1, t2);
+                        break;
+                }
+                break;
+
+            case Code.Or:
+                switch (RandomNumberGenerator.GetInt32(2))
+                {
+                    case 0:
+                        // (a ^ b) + (a & b)
+                        Mov(t1, a); Xor(t1, b);
+                        Mov(t2, a); And(t2, b);
+                        Add(t1, t2);
+                        break;
+                    default:
+                        // (a + b) - (a & b)
+                        Mov(t1, a); Add(t1, b);
+                        Mov(t2, a); And(t2, b);
+                        Sub(t1, t2);
+                        break;
+                }
+                break;
+
+            case Code.And:
+                switch (RandomNumberGenerator.GetInt32(2))
+                {
+                    case 0:
+                        // (a + b) - (a | b)
+                        Mov(t1, a); Add(t1, b);
+                        Mov(t2, a); Or(t2, b);
+                        Sub(t1, t2);
+                        break;
+                    default:
+                        // (a | b) - (a ^ b)
+                        Mov(t1, a); Or(t1, b);
+                        Mov(t2, a); Xor(t2, b);
+                        Sub(t1, t2);
+                        break;
+                }
+                break;
+        }
     }
 
     private static void EmitDivRemFaultGuards(
@@ -1021,28 +1318,10 @@ internal static class IlToX64Compiler
         asm.MarkLabel(noOverflowLabel);
     }
 
-    private static void EmitBinaryOp(X64Assembler asm, Code code, bool is64)
+    private static void EmitDivRemOp(X64Assembler asm, Code code, bool is64)
     {
         switch (code)
         {
-            case Code.Add:
-                if (is64) asm.Add64(X64Reg.Rax, X64Reg.Rcx); else asm.Add32(X64Reg.Rax, X64Reg.Rcx);
-                break;
-            case Code.Sub:
-                if (is64) asm.Sub64(X64Reg.Rax, X64Reg.Rcx); else asm.Sub32(X64Reg.Rax, X64Reg.Rcx);
-                break;
-            case Code.Mul:
-                if (is64) asm.Imul64(X64Reg.Rax, X64Reg.Rcx); else asm.Imul32(X64Reg.Rax, X64Reg.Rcx);
-                break;
-            case Code.And:
-                if (is64) asm.And64(X64Reg.Rax, X64Reg.Rcx); else asm.And32(X64Reg.Rax, X64Reg.Rcx);
-                break;
-            case Code.Or:
-                if (is64) asm.Or64(X64Reg.Rax, X64Reg.Rcx); else asm.Or32(X64Reg.Rax, X64Reg.Rcx);
-                break;
-            case Code.Xor:
-                if (is64) asm.Xor64(X64Reg.Rax, X64Reg.Rcx); else asm.Xor32(X64Reg.Rax, X64Reg.Rcx);
-                break;
             case Code.Div:
                 if (is64) { asm.Cqo(); asm.Idiv64(X64Reg.Rcx); }
                 else { asm.Cdq(); asm.Idiv32(X64Reg.Rcx); }
@@ -1063,34 +1342,34 @@ internal static class IlToX64Compiler
         }
     }
 
-    private static void NormalizeValueInRax(X64Assembler asm, ElementType type, bool canonicalizeBool)
+    private static void NormalizeValueInReg(X64Assembler asm, X64Reg reg, ElementType type, bool canonicalizeBool)
     {
         switch (type)
         {
             case ElementType.Boolean:
-                asm.MovzxR32R8(X64Reg.Rax, X64Reg.Rax);
+                asm.MovzxR32R8(reg, reg);
                 if (canonicalizeBool)
                 {
-                    asm.Test32(X64Reg.Rax, X64Reg.Rax);
-                    asm.SetccAl(X64Cond.NE);
+                    asm.Test32(reg, reg);
+                    asm.SetccR8(X64Cond.NE, reg);
                 }
                 break;
             case ElementType.U1:
-                asm.MovzxR32R8(X64Reg.Rax, X64Reg.Rax);
+                asm.MovzxR32R8(reg, reg);
                 break;
             case ElementType.I1:
-                asm.MovsxR32R8(X64Reg.Rax, X64Reg.Rax);
+                asm.MovsxR32R8(reg, reg);
                 break;
             case ElementType.U2:
             case ElementType.Char:
-                asm.MovzxR32R16(X64Reg.Rax, X64Reg.Rax);
+                asm.MovzxR32R16(reg, reg);
                 break;
             case ElementType.I2:
-                asm.MovsxR32R16(X64Reg.Rax, X64Reg.Rax);
+                asm.MovsxR32R16(reg, reg);
                 break;
             case ElementType.I4:
             case ElementType.U4:
-                asm.MovR32R32(X64Reg.Rax, X64Reg.Rax);
+                asm.MovR32R32(reg, reg);
                 break;
         }
     }

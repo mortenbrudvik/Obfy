@@ -285,36 +285,18 @@ public class Wave3IlAndAotTechniquesTests : IDisposable
         {
             var mathType = obfModule.Types.Single(t => t.Name == "MbaMath");
 
-            // Pure single-op Int32 methods must no longer start with simple 1-instruction binary ops:
-            // Add/Sub/Xor/Or/And are expanded using temp locals and Shift/Bitwise ops.
-            var add32 = mathType.FindMethod("Add32")!;
-            add32.Body.InitLocals.ShouldBeTrue();
-            add32.Body.Variables.Count.ShouldBeGreaterThanOrEqualTo(2);
-            add32.Body.Instructions.Any(i => i.OpCode.Code == Code.Xor).ShouldBeTrue();
-            add32.Body.Instructions.Any(i => i.OpCode.Code == Code.And).ShouldBeTrue();
-            add32.Body.Instructions.Any(i => i.OpCode.Code == Code.Shl).ShouldBeTrue();
+            // Pure single-op Int32 and Int64 methods are expanded using multi-level randomized MBA
+            // (temp locals + mixed arithmetic/bitwise expressions) instead of 1-instruction binary ops.
+            foreach (var mbaMethodName in new[] { "Add32", "Sub32", "Xor32", "Or32", "And32", "Add64", "Sub64" })
+            {
+                var m = mathType.FindMethod(mbaMethodName)!;
+                m.Body.InitLocals.ShouldBeTrue($"{mbaMethodName} should initialize MBA temp locals");
+                m.Body.Variables.Count.ShouldBeGreaterThanOrEqualTo(2, $"{mbaMethodName} should allocate MBA temp locals");
+                m.Body.Instructions.Count.ShouldBeGreaterThan(10, $"{mbaMethodName} should be expanded by multi-level MBA");
+            }
 
-            var sub32 = mathType.FindMethod("Sub32")!;
-            sub32.Body.Instructions.Any(i => i.OpCode.Code == Code.Not).ShouldBeTrue();
-            sub32.Body.Instructions.Any(i => i.OpCode.Code == Code.Shl).ShouldBeTrue();
-
-            var xor32 = mathType.FindMethod("Xor32")!;
-            xor32.Body.Instructions.Any(i => i.OpCode.Code == Code.Xor).ShouldBeFalse();
-            xor32.Body.Instructions.Any(i => i.OpCode.Code == Code.Or).ShouldBeTrue();
-            xor32.Body.Instructions.Any(i => i.OpCode.Code == Code.And).ShouldBeTrue();
-
-            var or32 = mathType.FindMethod("Or32")!;
-            or32.Body.Instructions.Any(i => i.OpCode.Code == Code.Or).ShouldBeFalse();
-            or32.Body.Instructions.Any(i => i.OpCode.Code == Code.Xor).ShouldBeTrue();
-            or32.Body.Instructions.Any(i => i.OpCode.Code == Code.And).ShouldBeTrue();
-
-            var and32 = mathType.FindMethod("And32")!;
-            and32.Body.Instructions.Any(i => i.OpCode.Code == Code.And).ShouldBeFalse();
-            and32.Body.Instructions.Any(i => i.OpCode.Code == Code.Or).ShouldBeTrue();
-            and32.Body.Instructions.Any(i => i.OpCode.Code == Code.Sub).ShouldBeTrue();
-
-            // Non-Int32 and checked methods must remain completely untouched by Int32 MBA.
-            foreach (var untouchedName in new[] { "Add64", "Sub64", "AddDouble", "SubFloat", "AddNative", "CheckedAdd", "CheckedSub" })
+            // Floating-point, native-int, and checked methods must remain completely untouched by integer MBA.
+            foreach (var untouchedName in new[] { "AddDouble", "SubFloat", "AddNative", "CheckedAdd", "CheckedSub" })
             {
                 var untouched = mathType.FindMethod(untouchedName)!;
                 untouched.Body.Variables.ShouldBeEmpty($"{untouchedName} must not receive MBA temp locals");

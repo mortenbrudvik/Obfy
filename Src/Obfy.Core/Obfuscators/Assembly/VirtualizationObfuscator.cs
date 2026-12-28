@@ -144,6 +144,7 @@ public class VirtualizationObfuscator : IObfuscator
             var starts = PrefixSums(encoded);
             var seed = VmSeed.Compute(context);
             var opMap = VmSeed.CreateOpMap(seed);
+            var cloneEncodedByCanonical = VmSeed.CreateCloneEncodedBytes(seed, opMap);
             var xorKey = VmSeed.CreateXorKey(seed);
             var (opMapMask, xorKeyMask, idMask) = VmSeed.CreateMasks(seed);
             var poolKey = VmSeed.CreatePoolKey(seed);
@@ -151,7 +152,7 @@ public class VirtualizationObfuscator : IObfuscator
             var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
             var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
             var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
-            VmSeed.Apply(blob, starts, opMap, xorKey);
+            VmSeed.Apply(blob, starts, opMap, xorKey, cloneEncodedByCanonical, seed);
 
             var localCounts = new byte[encoded.Count];
             var maxStacks = new byte[encoded.Count];
@@ -196,7 +197,7 @@ public class VirtualizationObfuscator : IObfuscator
                     opMapMask, xorKeyMask, idMask, tables.FieldIsStatic, staticDispatchOnly,
                     returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags,
                     strPoolBlob, constPoolBlob, poolKey, poolKeyMask, ehStarts, ehTable, seed,
-                    localKindCounts, localKinds);
+                    localKindCounts, localKinds, cloneEncodedByCanonical);
                 run = vmType.FindMethod("Run")
                     ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
             }

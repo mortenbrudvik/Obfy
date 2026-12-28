@@ -237,14 +237,14 @@ public class Wave2VmAndPackerHardeningTests
         var rawUsed = opMapBlob.Where(b => b != 0xFF).OrderBy(b => b).ToArray();
         rawUsed.ShouldNotBe(Enumerable.Range(1, VmSeed.OpCount).Select(i => (byte)i).ToArray());
 
-        // Unmasking opMap recovers OpCount distinct permuted switch indices in 1..(OpCount + BogusSwitchSlotCount).
+        // Unmasking opMap recovers OpCount + CloneSlotCount distinct permuted switch indices in 1..TotalSwitchSlotCount.
         var unmaskedOpMap = new byte[256];
         for (var i = 0; i < 256; i++)
             unmaskedOpMap[i] = (byte)(opMapBlob[i] ^ (byte)(opMapMask ^ (i * 31)));
         var mappedSlots = unmaskedOpMap.Where(b => b != 0xFF).OrderBy(b => b).ToArray();
-        mappedSlots.Length.ShouldBe(VmSeed.OpCount);
-        mappedSlots.Distinct().Count().ShouldBe(VmSeed.OpCount);
-        mappedSlots.ShouldAllBe(b => b >= 1 && b <= VmSeed.OpCount + VmSeed.BogusSwitchSlotCount);
+        mappedSlots.Length.ShouldBe(VmSeed.OpCount + VmSeed.CloneSlotCount);
+        mappedSlots.Distinct().Count().ShouldBe(VmSeed.OpCount + VmSeed.CloneSlotCount);
+        mappedSlots.ShouldAllBe(b => b >= 1 && b <= VmSeed.TotalSwitchSlotCount);
 
         // Raw xorKey differs from the unmasked key.
         var unmaskedXorKey = new byte[8];

@@ -123,7 +123,7 @@ public sealed class BoundedPathProbeTests
         var expected = new FileInfo(typeof(BoundedPathProbeTests).Assembly.Location);
 
         var probe = new BoundedPathProbe(
-            timeout: TimeSpan.FromMilliseconds(1000),
+            timeout: TimeSpan.FromMilliseconds(50),
             timedOutCooldown: TimeSpan.FromSeconds(30),
             timeProvider: time,
             resolveLink: _ =>
@@ -137,7 +137,10 @@ public sealed class BoundedPathProbeTests
                 }
 
                 return expected;
-            });
+            },
+            timeoutProvider: () => Volatile.Read(ref block)
+                ? TimeSpan.FromMilliseconds(50)
+                : TimeSpan.FromSeconds(15));
 
         try
         {

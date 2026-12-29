@@ -68,6 +68,7 @@ public sealed class BoundedPathProbe : IPathProbe
     }
 
     private readonly TimeSpan _timeout;
+    private readonly Func<TimeSpan>? _timeoutProvider;
     private readonly TimeSpan _timedOutCooldown;
     private readonly TimeProvider _timeProvider;
     private readonly Func<string, bool> _fileExists;
@@ -88,9 +89,11 @@ public sealed class BoundedPathProbe : IPathProbe
         TimeProvider? timeProvider = null,
         Func<string, bool>? fileExists = null,
         Func<string, bool>? directoryExists = null,
-        Func<string, FileSystemInfo?>? resolveLink = null)
+        Func<string, FileSystemInfo?>? resolveLink = null,
+        Func<TimeSpan>? timeoutProvider = null)
     {
         _timeout = timeout ?? TimeSpan.FromSeconds(2);
+        _timeoutProvider = timeoutProvider;
         _timedOutCooldown = timedOutCooldown ?? TimeSpan.FromSeconds(30);
         _timeProvider = timeProvider ?? TimeProvider.System;
         _fileExists = fileExists ?? File.Exists;
@@ -149,7 +152,8 @@ public sealed class BoundedPathProbe : IPathProbe
         if (joinedInFlight)
             OnJoinedInFlight?.Invoke();
 
-        if (task.Wait(_timeout))
+        var currentTimeout = _timeoutProvider?.Invoke() ?? _timeout;
+        if (task.Wait(currentTimeout))
         {
             lock (entry)
             {

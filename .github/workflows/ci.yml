@@ -110,7 +110,13 @@ jobs:
       run: dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -o ./artifacts
 
     - name: Pack Attributes package
-      run: dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -o ./artifacts
+      shell: pwsh
+      run: |
+        # ilammy/msvc-dev-cmd exports Platform=x64 for the rest of the job; the solution build maps it to AnyCPU
+        # (bin\Release\...), so clear Platform before a project-level --no-build pack.
+        Remove-Item Env:Platform -ErrorAction SilentlyContinue
+        dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -o ./artifacts
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Upload NuGet package
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

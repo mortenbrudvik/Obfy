@@ -88,7 +88,12 @@ jobs:
       run: dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
 
     - name: Pack Attributes package
-      run: dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
+      shell: pwsh
+      run: |
+        # ilammy/msvc-dev-cmd exports Platform=x64 for the rest of the job; clear it before project-level --no-build pack.
+        Remove-Item Env:Platform -ErrorAction SilentlyContinue
+        dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: NuGet login (OIDC)
       uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1

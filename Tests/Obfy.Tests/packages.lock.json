@@ -216,6 +216,9 @@
           "NLog.Extensions.Logging": "[6.3.0, )"
         }
       },
+      "obfy.attributes": {
+        "type": "Project"
+      },
       "obfy.core": {
         "type": "Project",
         "dependencies": {

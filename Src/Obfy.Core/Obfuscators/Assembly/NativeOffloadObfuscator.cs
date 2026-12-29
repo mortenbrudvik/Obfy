@@ -48,16 +48,19 @@ public class NativeOffloadObfuscator : IObfuscator
             return cached;
 
         var eligible = new HashSet<MethodDef>();
+        var attributedOnly = context.Settings.Protection.NativeOffloadTargetMode == ProtectionTargetMode.AttributedOnly;
         foreach (var type in module.GetTypes())
         {
             if (type.IsGlobalModuleType || RuntimeInjection.IsInjectedHelper(context, type))
                 continue;
-            if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings))
+            if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.NativeOffload, context.Warnings))
                 continue;
 
             foreach (var method in type.Methods)
             {
-                if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
+                if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.NativeOffload, context.Warnings))
+                    continue;
+                if (attributedOnly && !ObfuscationAttributeRules.HasExplicitInclude(method, ObfuscationFeature.NativeOffload, context.Settings))
                     continue;
 
                 if (IlToX64Compiler.CheckEligibility(method, module).Eligible)
@@ -82,18 +85,21 @@ public class NativeOffloadObfuscator : IObfuscator
             var emitArm64 = targetAbi is NativeOffloadAbi.All or NativeOffloadAbi.Arm64;
 
             var attributeWarnings = context.NativeOffloadEligibleMethods is not null ? null : context.Warnings;
+            var attributedOnly = context.Settings.Protection.NativeOffloadTargetMode == ProtectionTargetMode.AttributedOnly;
             var compiled = new List<(MethodDef Method, byte[] Win64, byte[] SysV, byte[] Arm64, bool HasDivRem)>();
             foreach (var type in module.GetTypes())
             {
                 if (type.IsGlobalModuleType || RuntimeInjection.IsInjectedHelper(context, type))
                     continue;
-                if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, attributeWarnings))
+                if (!ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.NativeOffload, attributeWarnings))
                     continue;
 
                 foreach (var method in type.Methods)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, attributeWarnings))
+                    if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.NativeOffload, attributeWarnings))
+                        continue;
+                    if (attributedOnly && !ObfuscationAttributeRules.HasExplicitInclude(method, ObfuscationFeature.NativeOffload, context.Settings))
                         continue;
 
                     if (!IlToX64Compiler.TryVerify(method, module, out var plan, out var skipReason))

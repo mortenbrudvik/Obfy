@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+
+    <PackageId>Obfy.Attributes</PackageId>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+
+    <Authors>Obfy Contributors</Authors>
+    <Description>Declarative protection and exclusion attributes for Obfy ([ObfyKeep], [ObfyVirtualize], [ObfyNativeOffload], [ObfyEncryptMethod], [ObfyEncryptStrings], [ObfyControlFlow], [ObfyExclude], [ObfyInclude]). Automatically stripped from protected binaries during obfuscation.</Description>
+    <PackageTags>obfuscation;attributes;dotnet;csharp;security;protection;virtualization;msbuild;nuget</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/mortenbrudvik/Obfy</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/mortenbrudvik/Obfy</PackageProjectUrl>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

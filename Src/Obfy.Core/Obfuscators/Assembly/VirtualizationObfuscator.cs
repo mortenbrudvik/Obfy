@@ -223,6 +223,7 @@ public class VirtualizationObfuscator : IObfuscator
     internal static List<MethodDef> CollectCandidates(ModuleDef module, PipelineContext context)
     {
         var candidates = new List<MethodDef>();
+        var attributedOnly = context.Settings.Virtualization.TargetMode == ProtectionTargetMode.AttributedOnly;
         var nativeOffloadSelected = NativeOffloadObfuscator.SelectEligibleSet(context);
         foreach (var type in module.GetTypes())
         {
@@ -235,6 +236,8 @@ public class VirtualizationObfuscator : IObfuscator
                 if (context.OffloadedNativeMethods.Contains(method) || nativeOffloadSelected.Contains(method))
                     continue;
                 if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.Virtualization, context.Warnings))
+                    continue;
+                if (attributedOnly && !ObfuscationAttributeRules.HasExplicitInclude(method, ObfuscationFeature.Virtualization, context.Settings))
                     continue;
                 candidates.Add(method);
             }

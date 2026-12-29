@@ -33,7 +33,8 @@ internal sealed class SourceScope
     public bool HasInclusions => _inclusions.HasAny;
 
     public bool IsExcludedByAttribute(ISymbol symbol, ObfuscationFeature feature) =>
-        ObfuscationAttributeRules.IsExcluded(symbol, feature, _warnings);
+        ObfuscationAttributeRules.IsExcluded(symbol, feature, _warnings) ||
+        MemberRuleEvaluator.MatchesAnyRule(symbol, _exclusions.Rules, feature);
 
     /// <summary>
     /// A member (or the code inside it) may be transformed: not excluded by namespace, type, method or

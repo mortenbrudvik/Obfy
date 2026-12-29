@@ -42,6 +42,7 @@ public class MethodEncryptionObfuscator : IObfuscator
         try
         {
             var targets = new List<MethodDef>();
+            var attributedOnly = context.Settings.Protection.MethodEncryptionTargetMode == ProtectionTargetMode.AttributedOnly;
             var genericSkipped = 0;
             var considered = 0;
             foreach (var type in module.GetTypes())
@@ -51,13 +52,15 @@ public class MethodEncryptionObfuscator : IObfuscator
                 if (type.IsGlobalModuleType)
                     continue;
                 var isHelper = RuntimeInjection.IsInjectedHelper(context, type);
-                if (!isHelper && !ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.All, context.Warnings))
+                if (!isHelper && !ObfuscationAttributeRules.AllowType(type, context.Settings, ObfuscationFeature.MethodEncryption, context.Warnings))
                     continue;
 
                 foreach (var method in type.Methods)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (!isHelper && !ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
+                    if (!isHelper && !ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.MethodEncryption, context.Warnings))
+                        continue;
+                    if (!isHelper && attributedOnly && !ObfuscationAttributeRules.HasExplicitInclude(method, ObfuscationFeature.MethodEncryption, context.Settings))
                         continue;
                     if (context.OffloadedNativeMethods.Contains(method))
                         continue;

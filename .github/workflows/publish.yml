@@ -87,6 +87,9 @@ jobs:
     - name: Pack MSBuild package
       run: dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
 
+    - name: Pack Attributes package
+      run: dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
+
     - name: NuGet login (OIDC)
       uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
       id: login
@@ -100,7 +103,7 @@ jobs:
       run: |
         $version = "${{ steps.version.outputs.version }}"
         $lower = $version.ToLowerInvariant()
-        foreach ($id in @("obfy", "obfy.msbuild")) {
+        foreach ($id in @("obfy", "obfy.msbuild", "obfy.attributes")) {
           $url = "https://api.nuget.org/v3-flatcontainer/$id/$lower/$id.$lower.nupkg"
           $existing = Invoke-WebRequest -Uri $url -Method Head -SkipHttpErrorCheck
           if ($existing.StatusCode -eq 200) {
@@ -115,7 +118,7 @@ jobs:
           throw "NUGET_API_KEY is missing from the NuGet login step."
         }
 
-        foreach ($name in @("Obfy.$version.nupkg", "Obfy.MSBuild.$version.nupkg")) {
+        foreach ($name in @("Obfy.$version.nupkg", "Obfy.MSBuild.$version.nupkg", "Obfy.Attributes.$version.nupkg")) {
           if (-not (Test-Path (Join-Path ./artifacts $name))) {
             throw "Expected package '$name' was not produced in ./artifacts."
           }

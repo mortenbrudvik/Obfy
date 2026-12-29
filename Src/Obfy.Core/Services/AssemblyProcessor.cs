@@ -290,6 +290,18 @@ public class AssemblyProcessor : IAssemblyProcessor
             metadataFlags &= ~MetadataFlags.PreserveFieldRids;
         }
 
+        // Strip Obfy.Attributes.* declarative custom attributes before writing so protected binaries
+        // carry zero Obfy markers and do not require Obfy.Attributes.dll at runtime.
+        var strippedObfyAttrs = context.Settings.Metadata.StripObfyAttributes
+            ? ObfyAttributeStripper.Strip(context.Module)
+            : 0;
+        if (strippedObfyAttrs > 0)
+        {
+            // Drop PreserveTypeRefRids so dnlib omits unreferenced Obfy.Attributes TypeRef + AssemblyRef rows.
+            metadataFlags &= ~MetadataFlags.PreserveTypeRefRids;
+            _logger.LogDebug("Stripped {Count} Obfy.Attributes custom attributes before write", strippedObfyAttrs);
+        }
+
         var writerOptions = new ModuleWriterOptions(context.Module)
         {
             // Keep the row ids of the tables whose tokens reflection can see (see OutputMetadataFlags) unless

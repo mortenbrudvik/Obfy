@@ -1262,7 +1262,10 @@ public class MetadataRemovalObfuscator : IObfuscator
             }
 
             return ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.All) ||
-                   ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.Renaming);
+                   ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.Renaming) ||
+                   ObfuscationAttributeRules.IsExcluded(type, ObfuscationFeature.Pruning) ||
+                   MemberRuleEvaluator.MatchesAnyRule(type, _context.Settings.Exclusions.Rules, ObfuscationFeature.Pruning) ||
+                   MemberRuleEvaluator.MatchesAnyRule(type, _context.Settings.Exclusions.Rules, ObfuscationFeature.Renaming);
         }
 
         private bool IsMethodProtectedByRules(MethodDef method) =>
@@ -1270,7 +1273,10 @@ public class MetadataRemovalObfuscator : IObfuscator
             ObfuscatorHelpers.HasExcludedAttribute(method, _context.Settings.Exclusions) ||
             ObfuscatorHelpers.IsComVisibleTrue(method) ||
             ObfuscationAttributeRules.IsExcluded(method, ObfuscationFeature.All) ||
-            ObfuscationAttributeRules.IsExcluded(method, ObfuscationFeature.Renaming);
+            ObfuscationAttributeRules.IsExcluded(method, ObfuscationFeature.Renaming) ||
+            ObfuscationAttributeRules.IsExcluded(method, ObfuscationFeature.Pruning) ||
+            MemberRuleEvaluator.MatchesAnyRule(method, _context.Settings.Exclusions.Rules, ObfuscationFeature.Pruning) ||
+            MemberRuleEvaluator.MatchesAnyRule(method, _context.Settings.Exclusions.Rules, ObfuscationFeature.Renaming);
 
         private static bool HasMeaningfulCustomAttribute(IHasCustomAttribute provider)
         {

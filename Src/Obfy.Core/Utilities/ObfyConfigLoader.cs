@@ -166,6 +166,8 @@ public static class ObfyConfigLoader
             || normalized.Protection.AntiMetadataAnalysis != preset.Protection.AntiMetadataAnalysis
             || normalized.Protection.NativeOffload != preset.Protection.NativeOffload
             || normalized.Protection.NativeOffloadAbi != preset.Protection.NativeOffloadAbi
+            || normalized.Protection.NativeOffloadTargetMode != preset.Protection.NativeOffloadTargetMode
+            || normalized.Protection.MethodEncryptionTargetMode != preset.Protection.MethodEncryptionTargetMode
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes
             || normalized.Metadata.StripAssemblyMetadata != preset.Metadata.StripAssemblyMetadata
@@ -174,11 +176,13 @@ public static class ObfyConfigLoader
             || normalized.Metadata.StripNullabilityAttributes != preset.Metadata.StripNullabilityAttributes
             || normalized.Metadata.EmitPrivatePdb != preset.Metadata.EmitPrivatePdb
             || !string.Equals(normalized.Metadata.PrivatePdbDirectory, preset.Metadata.PrivatePdbDirectory, StringComparison.Ordinal)
+            || normalized.Metadata.StripObfyAttributes != preset.Metadata.StripObfyAttributes
             || normalized.ResourceEncryption.Enabled != preset.ResourceEncryption.Enabled
             || normalized.ConstantEncryption.Enabled != preset.ConstantEncryption.Enabled
             || normalized.ConstantEncryption.Algorithm != preset.ConstantEncryption.Algorithm
             || normalized.ConstantEncryption.EnableMbaExpressions != preset.ConstantEncryption.EnableMbaExpressions
             || normalized.Virtualization.Enabled != preset.Virtualization.Enabled
+            || normalized.Virtualization.TargetMode != preset.Virtualization.TargetMode
             || normalized.Packing.Enabled != preset.Packing.Enabled
             || !string.Equals(normalized.Packing.HostPath, preset.Packing.HostPath, StringComparison.Ordinal)
             || normalized.Packing.SelfContained != preset.Packing.SelfContained

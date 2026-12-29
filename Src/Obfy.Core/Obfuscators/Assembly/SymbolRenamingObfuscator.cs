@@ -3720,7 +3720,10 @@ public class SymbolRenamingObfuscator : IObfuscator
             ObfuscationAttributeRules.ApplyToMembers(type, ObfuscationFeature.Renaming))
             return true;
 
-        if (!isRenamableInjectedHelper && !ObfuscationAttributeRules.TypeMayContainInclusions(type, inclusions))
+        if (MemberRuleEvaluator.MatchesAnyRule(type, exclusions.Rules, ObfuscationFeature.Renaming))
+            return true;
+
+        if (!isRenamableInjectedHelper && !ObfuscationAttributeRules.TypeMayContainInclusions(type, inclusions, ObfuscationFeature.Renaming))
             return true;
 
         return false;
@@ -3954,10 +3957,11 @@ public class SymbolRenamingObfuscator : IObfuscator
     private static bool IsMemberProtected(IMemberDef member, ExclusionRules exclusions, ICollection<string> warnings) =>
         ObfuscatorHelpers.HasExcludedAttribute(member, exclusions) ||
         ObfuscatorHelpers.IsComVisibleTrue(member) ||
-        ObfuscationAttributeRules.IsExcluded(member, ObfuscationFeature.Renaming, warnings);
+        ObfuscationAttributeRules.IsExcluded(member, ObfuscationFeature.Renaming, warnings) ||
+        MemberRuleEvaluator.MatchesAnyRule(member, exclusions.Rules, ObfuscationFeature.Renaming);
 
     private static bool TypeMatchedInclusions(TypeDef type, InclusionRules inclusions) =>
-        ObfuscationAttributeRules.MatchesInclusions(type, null, inclusions);
+        ObfuscationAttributeRules.MatchesInclusions(type, null, inclusions, ObfuscationFeature.Renaming);
 
     private static bool IsMethodPreservedForXaml(
         MethodDef method,

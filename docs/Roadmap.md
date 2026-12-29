@@ -196,7 +196,7 @@ Gap analysis against the top commercial .NET obfuscators (**.NET Reactor**, **Ba
 | ID | Feature | Priority | Effort | Value | Status |
 |----|---------|----------|--------|-------|--------|
 | COMP-01 | Stack-trace de-obfuscator (`obfy decode-trace` CLI + Desktop UI + SDK, `overloadInduction`/async/generic disambiguation) & remapped private Portable PDBs | P1 | Medium | Very High | ✅ Done |
-| COMP-02 | `Obfy.Attributes` NuGet package (stripped at obfuscation time: `[ObfyVirtualize]`, `[ObfyNativeOffload]`, `[ObfyEncryptMethod]`, `[ObfyKeep]`, etc.) & metadata-aware selector rules (attribute, base type, interface, visibility) | P1 | Medium | Very High | Open |
+| COMP-02 | `Obfy.Attributes` NuGet package (stripped at obfuscation time: `[ObfyVirtualize]`, `[ObfyNativeOffload]`, `[ObfyEncryptMethod]`, `[ObfyKeep]`, etc.) & metadata-aware selector rules (attribute, base type, interface, visibility) | P1 | Medium | Very High | ✅ Done |
 | COMP-03 | Framework auto-exclusion intelligence (EF Core, ASP.NET Core/SignalR, gRPC/Protobuf, MessagePack, MediatR, LINQ expression trees, Avalonia AXAML) & pre-flight Reflection Risk Analyzer | P1 | Medium-High | Very High | Open |
 | COMP-04 | Native-hosted VM interpreter core (`vm_core.c` in `Obfy.NativeHost` across all 4 RIDs) & polymorphic per-build native host (randomized key-schedule bytecode + anti-hook prologue checks) | P1 | Very High | Very High | Open |
 | COMP-05 | VM coverage expansion (`.ctor`, `Nullable<T>`, `nint`/`nuint`, open generics, `async`/`await` state machines, `filter` EH, rolling per-instruction keystream) & generic method IL encryption | P1 | High | Very High | Open |

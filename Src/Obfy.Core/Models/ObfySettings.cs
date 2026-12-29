@@ -273,6 +273,8 @@ public class ObfySettings
         Protection.AntiMetadataAnalysis = false;
         Protection.NativeOffload = false;
         Protection.NativeOffloadAbi = NativeOffloadAbi.All;
+        Protection.NativeOffloadTargetMode = ProtectionTargetMode.All;
+        Protection.MethodEncryptionTargetMode = ProtectionTargetMode.All;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
@@ -281,11 +283,13 @@ public class ObfySettings
         Metadata.StripNullabilityAttributes = false;
         Metadata.EmitPrivatePdb = false;
         Metadata.PrivatePdbDirectory = null;
+        Metadata.StripObfyAttributes = true;
         ResourceEncryption.Enabled = resourceEncryption;
         ConstantEncryption.Enabled = constantEncryption;
         ConstantEncryption.Algorithm = EncryptionAlgorithm.Xor;
         ConstantEncryption.EnableMbaExpressions = false;
         Virtualization.Enabled = false;
+        Virtualization.TargetMode = ProtectionTargetMode.All;
         Packing.Enabled = false;
         Packing.HostPath = null;
         Packing.SelfContained = false;
@@ -780,6 +784,20 @@ public class ProtectionSettings
     /// </summary>
     public NativeOffloadAbi NativeOffloadAbi { get; set; } = NativeOffloadAbi.All;
 
+    /// <summary>
+    /// Controls whether <see cref="NativeOffload"/> compiles all eligible leaf methods or only
+    /// types/methods decorated with <c>[ObfyNativeOffload]</c> / <c>[ObfyInclude(ObfyFeature.NativeOffload)]</c>
+    /// (or matching an <c>inclusions.rules</c> selector).
+    /// </summary>
+    public ProtectionTargetMode NativeOffloadTargetMode { get; set; } = ProtectionTargetMode.All;
+
+    /// <summary>
+    /// Controls whether <see cref="MethodEncryption"/> encrypts all eligible methods or only
+    /// types/methods decorated with <c>[ObfyEncryptMethod]</c> / <c>[ObfyInclude(ObfyFeature.MethodEncryption)]</c>
+    /// (or matching an <c>inclusions.rules</c> selector).
+    /// </summary>
+    public ProtectionTargetMode MethodEncryptionTargetMode { get; set; } = ProtectionTargetMode.All;
+
     public ProtectionSettings Clone() => new()
     {
         AntiDebug = AntiDebug,
@@ -794,7 +812,9 @@ public class ProtectionSettings
         JitHookMethodEncryption = JitHookMethodEncryption,
         AntiMetadataAnalysis = AntiMetadataAnalysis,
         NativeOffload = NativeOffload,
-        NativeOffloadAbi = NativeOffloadAbi
+        NativeOffloadAbi = NativeOffloadAbi,
+        NativeOffloadTargetMode = NativeOffloadTargetMode,
+        MethodEncryptionTargetMode = MethodEncryptionTargetMode
     };
 }
 
@@ -969,6 +989,13 @@ public class MetadataSettings
     /// </summary>
     public string? PrivatePdbDirectory { get; set; }
 
+    /// <summary>
+    /// Whether to strip <c>Obfy.Attributes.*</c> custom attributes and unreferenced <c>Obfy.Attributes</c>
+    /// assembly references after obfuscation so protected binaries carry zero Obfy markers and do not need
+    /// <c>Obfy.Attributes.dll</c> at runtime. Defaults to <see langword="true"/>.
+    /// </summary>
+    public bool StripObfyAttributes { get; set; } = true;
+
     public MetadataSettings Clone() => new()
     {
         RemoveDebugInfo = RemoveDebugInfo,
@@ -979,7 +1006,8 @@ public class MetadataSettings
         PruneUnusedMetadata = PruneUnusedMetadata,
         StripNullabilityAttributes = StripNullabilityAttributes,
         EmitPrivatePdb = EmitPrivatePdb,
-        PrivatePdbDirectory = PrivatePdbDirectory
+        PrivatePdbDirectory = PrivatePdbDirectory,
+        StripObfyAttributes = StripObfyAttributes
     };
 }
 
@@ -1017,12 +1045,19 @@ public class ExclusionRules
         "XmlAttributeAttribute"
     };
 
+    /// <summary>
+    /// Metadata-aware exclusion selector rules matching by attribute, base type, interface, visibility,
+    /// return type, or name patterns, optionally scoped to specific features.
+    /// </summary>
+    public List<MemberSelectorRule> Rules { get; set; } = new();
+
     public ExclusionRules Clone() => new()
     {
         Namespaces = ObfySettings.CloneList(Namespaces),
         Types = ObfySettings.CloneList(Types),
         Methods = ObfySettings.CloneList(Methods),
-        Attributes = ObfySettings.CloneList(Attributes)
+        Attributes = ObfySettings.CloneList(Attributes),
+        Rules = Rules is null ? null! : Rules.Select(static r => r.Clone()).ToList()
     };
 }
 
@@ -1039,15 +1074,25 @@ public class InclusionRules
 
     public List<string> Methods { get; set; } = new();
 
+    /// <summary>
+    /// Metadata-aware inclusion selector rules matching by attribute, base type, interface, visibility,
+    /// return type, or name patterns, optionally scoped to specific features.
+    /// </summary>
+    public List<MemberSelectorRule> Rules { get; set; } = new();
+
     [JsonIgnore]
     public bool HasAny =>
-        (Namespaces?.Count ?? 0) > 0 || (Types?.Count ?? 0) > 0 || (Methods?.Count ?? 0) > 0;
+        (Namespaces?.Count ?? 0) > 0 ||
+        (Types?.Count ?? 0) > 0 ||
+        (Methods?.Count ?? 0) > 0 ||
+        (Rules?.Any(static r => r is not null && r.HasAnyPredicate) ?? false);
 
     public InclusionRules Clone() => new()
     {
         Namespaces = ObfySettings.CloneList(Namespaces),
         Types = ObfySettings.CloneList(Types),
-        Methods = ObfySettings.CloneList(Methods)
+        Methods = ObfySettings.CloneList(Methods),
+        Rules = Rules is null ? null! : Rules.Select(static r => r.Clone()).ToList()
     };
 }
 
@@ -1184,10 +1229,18 @@ public class VirtualizationSettings
     [Range(1, 256)]
     public int MaxMethods { get; set; } = 32;
 
+    /// <summary>
+    /// Controls whether virtualization selects all eligible methods or only types/methods decorated with
+    /// <c>[ObfyVirtualize]</c> / <c>[ObfyInclude(ObfyFeature.Virtualization)]</c> (or matching an
+    /// <c>inclusions.rules</c> selector).
+    /// </summary>
+    public ProtectionTargetMode TargetMode { get; set; } = ProtectionTargetMode.All;
+
     public VirtualizationSettings Clone() => new()
     {
         Enabled = Enabled,
-        MaxMethods = MaxMethods
+        MaxMethods = MaxMethods,
+        TargetMode = TargetMode
     };
 }
 

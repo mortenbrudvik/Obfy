@@ -451,6 +451,7 @@ Thresholds prevent encrypting ubiquitous values like 0, 1, and -1 which appear f
 | `stripNullabilityAttributes` | bool | `false` | Strip compiler-generated `NullableAttribute` and `NullableContextAttribute` annotations (split out from `removeAttributes`). |
 | `emitPrivatePdb` | bool | `false` | Emit a remapped private Portable PDB matching the obfuscated assembly's final `MethodDef` tokens and IL offsets when a sibling input `.pdb` is present. Strips `DebuggableAttribute` and stores only the filename (never local paths) in the public PE's CodeView record for private symbol-server matching. |
 | `privatePdbDirectory` | string? | `null` | Optional separate directory where private PDBs are written as `<AssemblyName>.pdb`. When omitted, writes `<AssemblyName>.private.pdb` next to the output assembly so the CLR does not load it automatically. |
+| `stripObfyAttributes` | bool | `true` | Strip `Obfy.Attributes.*` custom attributes and unreferenced `Obfy.Attributes` assembly references after obfuscation so protected binaries carry zero Obfy markers and do not require `Obfy.Attributes.dll` at runtime. |
 
 ### assemblyMerge
 
@@ -494,6 +495,7 @@ Disabled automatically on `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`. Only fil
 | `namespaces` | string[] | `[]` | Namespace patterns to allow (wildcards `*`, `?`) |
 | `types` | string[] | `[]` | Type name patterns to allow |
 | `methods` | string[] | `[]` | Method name patterns to allow |
+| `rules` | MemberSelectorRule[] | `[]` | Metadata-aware inclusion rules matching `hasAttribute`, `inheritsFrom`, `implements`, `visibility` (`Public` / `Internal` / `Protected` / `Private` / `NonPublic`), `namespace`, `type`, `member`, `returnType`, and optional `features` scope |
 
 Empty lists mean no allow-list. When any list is non-empty, only matching namespaces, types, or methods are candidates (OR). A method-only list still visits types that contain a matching method. Honored by renaming, control flow, strings, and constants. Exclusions still apply.
 
@@ -505,6 +507,7 @@ Empty lists mean no allow-list. When any list is non-empty, only matching namesp
 | `types` | string[] | `[]` | Type name patterns to exclude |
 | `methods` | string[] | `[]` | Method name patterns to exclude |
 | `attributes` | string[] | See below | Attributes marking excluded members |
+| `rules` | MemberSelectorRule[] | `[]` | Metadata-aware exclusion rules matching `hasAttribute`, `inheritsFrom`, `implements`, `visibility`, `namespace`, `type`, `member`, `returnType`, and optional `features` scope (e.g. `["renaming", "pruning"]`) |
 
 **Default Excluded Attributes:**
 - `SerializableAttribute`

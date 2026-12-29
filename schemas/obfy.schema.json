@@ -168,7 +168,17 @@
         "nativeOffloadAbi": {
           "$ref": "#/$defs/nativeOffloadAbi",
           "default": "All",
-          "description": "Target native x64 ABI(s) emitted when nativeOffload is enabled: All (Win64 + SysV AMD64), Win64 (Windows x64 only), or SysVAmd64 (Linux/macOS x64 only)."
+          "description": "Target native ABI(s) emitted when nativeOffload is enabled: All (Win64 + SysV AMD64 + ARM64), Win64, SysVAmd64, or Arm64."
+        },
+        "nativeOffloadTargetMode": {
+          "$ref": "#/$defs/protectionTargetMode",
+          "default": "All",
+          "description": "Selects all eligible leaf methods (All) or only methods/types marked with [ObfyNativeOffload] / [ObfyInclude(ObfyFeature.NativeOffload)] or matching inclusions.rules (AttributedOnly)."
+        },
+        "methodEncryptionTargetMode": {
+          "$ref": "#/$defs/protectionTargetMode",
+          "default": "All",
+          "description": "Selects all eligible methods (All) or only methods/types marked with [ObfyEncryptMethod] / [ObfyInclude(ObfyFeature.MethodEncryption)] or matching inclusions.rules (AttributedOnly)."
         },
         "antiTamper": {
           "type": "object",
@@ -243,6 +253,11 @@
           "type": ["string", "null"],
           "default": null,
           "description": "Optional separate directory for remapped private Portable PDBs (<AssemblyName>.pdb). When omitted, writes <AssemblyName>.private.pdb alongside the output."
+        },
+        "stripObfyAttributes": {
+          "type": "boolean",
+          "default": true,
+          "description": "Strip Obfy.Attributes.* custom attributes and unreferenced Obfy.Attributes assembly references after obfuscation."
         }
       }
     },
@@ -319,7 +334,13 @@
         "$comment": { "type": "string" },
         "namespaces": { "type": "array", "items": { "type": "string" }, "default": [] },
         "types": { "type": "array", "items": { "type": "string" }, "default": [] },
-        "methods": { "type": "array", "items": { "type": "string" }, "default": [] }
+        "methods": { "type": "array", "items": { "type": "string" }, "default": [] },
+        "rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/memberSelectorRule" },
+          "default": [],
+          "description": "Metadata-aware inclusion selector rules (attribute, base type, interface, visibility, return type, name patterns, optional feature scope)."
+        }
       }
     },
     "exclusions": {
@@ -355,6 +376,12 @@
             "XmlElementAttribute",
             "XmlAttributeAttribute"
           ]
+        },
+        "rules": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/memberSelectorRule" },
+          "default": [],
+          "description": "Metadata-aware exclusion selector rules (attribute, base type, interface, visibility, return type, name patterns, optional feature scope)."
         }
       }
     },
@@ -413,7 +440,12 @@
       "properties": {
         "$comment": { "type": "string" },
         "enabled": { "type": "boolean", "default": false },
-        "maxMethods": { "type": "integer", "minimum": 1, "maximum": 256, "default": 32 }
+        "maxMethods": { "type": "integer", "minimum": 1, "maximum": 256, "default": 32 },
+        "targetMode": {
+          "$ref": "#/$defs/protectionTargetMode",
+          "default": "All",
+          "description": "Selects all eligible methods up to maxMethods (All) or only methods/types marked with [ObfyVirtualize] / [ObfyInclude(ObfyFeature.Virtualization)] or matching inclusions.rules (AttributedOnly)."
+        }
       }
     },
     "watermark": {
@@ -488,6 +520,29 @@
     "nativeOffloadAbi": {
       "type": "string",
       "enum": ["All", "all", "Win64", "win64", "SysVAmd64", "sysvAmd64", "sysvamd64", "Arm64", "arm64"]
+    },
+    "protectionTargetMode": {
+      "type": "string",
+      "enum": ["All", "all", "AttributedOnly", "attributedOnly", "attributedonly"]
+    },
+    "memberSelectorRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "hasAttribute": { "type": ["string", "null"] },
+        "inheritsFrom": { "type": ["string", "null"] },
+        "implements": { "type": ["string", "null"] },
+        "visibility": { "type": ["string", "null"] },
+        "namespace": { "type": ["string", "null"] },
+        "type": { "type": ["string", "null"] },
+        "member": { "type": ["string", "null"] },
+        "returnType": { "type": ["string", "null"] },
+        "features": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
     }
   }
 }

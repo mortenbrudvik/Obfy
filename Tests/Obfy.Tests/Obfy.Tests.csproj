@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\Src\Obfy.Core\Obfy.Core.csproj" />
+    <ProjectReference Include="..\..\Src\Obfy.Attributes\Obfy.Attributes.csproj" />
     <ProjectReference Include="..\..\Src\Logging.Core\Logging.Core.csproj" />
   </ItemGroup>
 

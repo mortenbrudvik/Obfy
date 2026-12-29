@@ -95,11 +95,14 @@ public class ControlFlowObfuscator : IObfuscator
 
                     try
                     {
+                        var methodIntensity = !isHelper && ObfuscationAttributeRules.TryGetControlFlowIntensity(method, out var overrideIntensity)
+                            ? overrideIntensity
+                            : intensity;
                         var obfuscated = settings.Mode switch
                         {
-                            ControlFlowMode.Switch => ApplySwitchFlattening(method, intensity, isHelper, random, predicateRefs),
-                            ControlFlowMode.OpaquePredicate => ApplyOpaquePredicates(method, intensity, random, predicateRefs),
-                            ControlFlowMode.Combined => ApplyCombined(method, intensity, isHelper, random, predicateRefs),
+                            ControlFlowMode.Switch => ApplySwitchFlattening(method, methodIntensity, isHelper, random, predicateRefs),
+                            ControlFlowMode.OpaquePredicate => ApplyOpaquePredicates(method, methodIntensity, random, predicateRefs),
+                            ControlFlowMode.Combined => ApplyCombined(method, methodIntensity, isHelper, random, predicateRefs),
                             _ => throw new ArgumentOutOfRangeException(
                                 nameof(settings.Mode), settings.Mode, "Unknown ControlFlowMode.")
                         };

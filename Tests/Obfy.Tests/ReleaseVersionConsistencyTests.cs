@@ -98,6 +98,7 @@ public class ReleaseVersionConsistencyTests
     [Theory]
     [InlineData("Src/Obfy.Console/Obfy.Console.csproj")]
     [InlineData("Src/Obfy.MSBuild/Obfy.MSBuild.csproj")]
+    [InlineData("Src/Obfy.Attributes/Obfy.Attributes.csproj")]
     [InlineData("Src/Obfy.Core/Obfy.Core.csproj")]
     [InlineData("Src/Logging.Core/Logging.Core.csproj")]
     [InlineData("Src/Obfy.App/Obfy.App.csproj")]
@@ -137,6 +138,7 @@ public class ReleaseVersionConsistencyTests
     [Theory]
     [InlineData("Src/Obfy.Console/Obfy.Console.csproj", "9.9.9")]
     [InlineData("Src/Obfy.MSBuild/Obfy.MSBuild.csproj", "9.9.9-rc.1")]
+    [InlineData("Src/Obfy.Attributes/Obfy.Attributes.csproj", "9.9.9-rc.2")]
     [InlineData("Src/Obfy.Core/Obfy.Core.csproj", "2.5.0-beta.1")]
     public void CommandLineVersion_OverridesVersionJson(string project, string commandLineVersion)
     {
@@ -228,11 +230,13 @@ public class ReleaseVersionConsistencyTests
         workflow.ShouldContain("Resolve-PackageVersion.ps1 -RefName $env:PACKAGE_REF -VersionFile ./version.json");
         workflow.ShouldContain("dotnet pack Src/Obfy.Console/Obfy.Console.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
         workflow.ShouldContain("dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
-        workflow.ShouldContain("\"obfy\", \"obfy.msbuild\"");
+        workflow.ShouldContain("dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
+        workflow.ShouldContain("\"obfy\", \"obfy.msbuild\", \"obfy.attributes\"");
         workflow.ShouldContain("Obfy.MSBuild.$version.nupkg");
+        workflow.ShouldContain("Obfy.Attributes.$version.nupkg");
         // The tag may carry a prerelease suffix that version.json cannot, so it stays the package version.
         Regex.Matches(workflow, Regex.Escape("-p:Version=${{ steps.version.outputs.version }}")).Count
-            .ShouldBe(3, "dotnet build, Obfy.Console pack, and Obfy.MSBuild pack all pass the resolved version");
+            .ShouldBe(4, "dotnet build, Obfy.Console pack, Obfy.MSBuild pack, and Obfy.Attributes pack all pass the resolved version");
     }
 
     [Fact]

@@ -53,6 +53,7 @@ public static class ApiRegistrations
         registry.Register<ExportReportRequest>(IpcNames.Services.Results, IpcNames.Methods.ResultsExportReport);
         registry.Register<DecodeTraceRequest>(IpcNames.Services.Results, IpcNames.Methods.ResultsDecodeTrace);
         registry.Register<PickDecodeMapRequest>(IpcNames.Services.Results, IpcNames.Methods.ResultsPickDecodeMap);
+        registry.Register<AnalyzeRisksRequest>(IpcNames.Services.Results, IpcNames.Methods.ResultsAnalyzeRisks);
         registry.Register<GetPreviewRequest>(IpcNames.Services.Preview, IpcNames.Methods.PreviewGet);
 
         registry.Register<GetRunRequest>(IpcNames.Services.Run, IpcNames.Methods.RunGet);

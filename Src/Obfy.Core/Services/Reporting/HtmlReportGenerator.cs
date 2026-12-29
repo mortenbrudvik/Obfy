@@ -79,6 +79,13 @@ public class HtmlReportGenerator : IReportGenerator
         // Processing times section
         GenerateProcessingTimesSection(sb, report);
 
+        // Auto-detected frameworks & reflection risks (when present)
+        if (report.DetectedFrameworks.Count > 0)
+            GenerateDetectedFrameworksSection(sb, report);
+
+        if (report.ReflectionRisks.Count > 0)
+            GenerateReflectionRisksSection(sb, report);
+
         // Warnings section
         GenerateWarningsSection(sb, report);
 
@@ -408,6 +415,44 @@ public class HtmlReportGenerator : IReportGenerator
             sb.AppendLine("      </table>");
         }
 
+        sb.AppendLine("    </div>");
+    }
+
+    private static void GenerateDetectedFrameworksSection(StringBuilder sb, ObfuscationReport report)
+    {
+        sb.AppendLine("    <div class=\"card\">");
+        sb.AppendLine("      <h2>Auto-Detected Frameworks (Rename-Only Preservation)</h2>");
+        sb.AppendLine("      <table>");
+        sb.AppendLine("        <tr><th>Framework</th><th>Preserved Types</th><th>Preserved Members</th><th>Detected Signals</th></tr>");
+        foreach (var fw in report.DetectedFrameworks)
+        {
+            sb.AppendLine($"        <tr><td>{Encode(fw.Framework)}</td><td>{fw.PreservedTypes:N0}</td><td>{fw.PreservedMembers:N0}</td><td>{Encode(string.Join(", ", fw.Reasons))}</td></tr>");
+        }
+        sb.AppendLine("      </table>");
+        sb.AppendLine("    </div>");
+    }
+
+    private static void GenerateReflectionRisksSection(StringBuilder sb, ObfuscationReport report)
+    {
+        sb.AppendLine("    <div class=\"card\">");
+        sb.AppendLine("      <h2>Pre-Flight Reflection &amp; Compatibility Risks</h2>");
+        foreach (var risk in report.ReflectionRisks)
+        {
+            var css = risk.Severity switch
+            {
+                ReflectionRiskSeverity.High => "important",
+                ReflectionRiskSeverity.Medium => "warning",
+                _ => "info"
+            };
+            sb.AppendLine($"      <div class=\"warning-item {css}\">");
+            sb.AppendLine($"        <div class=\"category\">{Encode(risk.Severity.ToString())} · {Encode(risk.Category)} · {Encode(risk.Location)}</div>");
+            sb.AppendLine($"        <div>{Encode(risk.Message)}</div>");
+            if (!string.IsNullOrEmpty(risk.SuggestedExclusionPattern))
+            {
+                sb.AppendLine($"        <div style=\"margin-top:5px;font-size:0.9em;opacity:0.8;\">Suggested exclusion ({Encode(risk.SuggestedExclusionKind)}): <code>{Encode(risk.SuggestedExclusionPattern)}</code></div>");
+            }
+            sb.AppendLine("      </div>");
+        }
         sb.AppendLine("    </div>");
     }
 

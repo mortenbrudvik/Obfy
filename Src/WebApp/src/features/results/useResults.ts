@@ -4,7 +4,7 @@ import { usePushedState } from "../../hooks/usePushedState";
 import { api, events } from "../../interop/api";
 import { useOptionalAppState } from "../../state/appStateContext";
 import { strings } from "../../strings";
-import type { DecodeTraceResult, ExportResult, PickDecodeMapResult, PreviewResult, ResultsSnapshot, SymbolsPage } from "../../types/domain";
+import type { AnalyzeRisksResult, DecodeTraceResult, ExportResult, PickDecodeMapResult, PreviewResult, ResultsSnapshot, SymbolsPage } from "../../types/domain";
 
 export interface UseResults {
   /** The host's view of the results; null until the first read answers. */
@@ -27,6 +27,7 @@ export interface UseResults {
   getPreview: (path: string) => Promise<PreviewResult>;
   decodeTrace: (stackTrace: string, mapPath?: string | null) => Promise<DecodeTraceResult>;
   pickDecodeMap: () => Promise<PickDecodeMapResult>;
+  analyzeRisks: () => Promise<AnalyzeRisksResult>;
   exportMap: () => Promise<void>;
   exportReport: () => Promise<void>;
 }
@@ -59,6 +60,7 @@ export function useResults(): UseResults {
     [],
   );
   const pickDecodeMap = useCallback(() => api.results.pickDecodeMap(), []);
+  const analyzeRisks = useCallback(() => api.results.analyzeRisks(), []);
 
   return {
     results,
@@ -70,6 +72,7 @@ export function useResults(): UseResults {
     getPreview,
     decodeTrace,
     pickDecodeMap,
+    analyzeRisks,
     exportMap: async () => void (await exportFile(() => api.results.exportMap())),
     exportReport: async () => void (await exportFile(() => api.results.exportReport())),
   };

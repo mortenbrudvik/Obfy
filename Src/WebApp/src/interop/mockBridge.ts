@@ -38,6 +38,7 @@ export const defaultMockHandlers: MockHandlers = {
     revision: 1, symbolsGeneration: 0, state: "NotRun", groups: [], elapsedMs: 0, symbolCount: 0, hasReport: false, hasPreview: false,
     previewPaths: [], selectedPreviewPath: null, previewError: null,
   }),
+  "results.analyzeRisks": () => ({ assemblies: [], totalFrameworks: 0, highCount: 0, mediumCount: 0, infoCount: 0 }),
   "log.get": (): LogSnapshot => ({ revision: 1, lines: [] }),
   "log.clear": (): LogSnapshot => ({ revision: 2, lines: [] }),
 };

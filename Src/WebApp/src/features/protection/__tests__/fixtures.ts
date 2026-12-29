@@ -41,6 +41,7 @@ const options: Record<string, Record<string, unknown>> = {
     mode: "Unreadable", renameTypes: true, renameMethods: true, renameFields: true, renameProperties: true,
     renameParameters: true, renameEvents: true, renameNamespaces: true, preservePublicApi: false, preserveXaml: false,
     overloadInduction: false, renameEntryPoint: false, renameInternalVirtuals: false, rewriteXaml: false,
+    autoDetectFrameworks: true,
   },
   metadataRemoval: {
     removeDebugInfo: true, removeAttributes: true, stripDocumentation: true, stripAssemblyMetadata: false,

@@ -45,6 +45,16 @@ public class ObfuscationReport
     /// Processing time breakdown by obfuscator.
     /// </summary>
     public List<ProcessingTimeEntry> ProcessingTimes { get; init; } = new();
+
+    /// <summary>
+    /// Frameworks automatically detected and preserved (rename-only) during symbol renaming.
+    /// </summary>
+    public List<DetectedFrameworkSummary> DetectedFrameworks { get; init; } = new();
+
+    /// <summary>
+    /// Pre-flight reflection / compatibility risks identified for the protected assemblies.
+    /// </summary>
+    public List<ReflectionRiskFinding> ReflectionRisks { get; init; } = new();
 }
 
 /// <summary>

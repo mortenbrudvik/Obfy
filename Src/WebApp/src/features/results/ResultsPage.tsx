@@ -5,6 +5,7 @@ import Tabs from "../../components/Tabs";
 import { tabPanelProps } from "../../components/tabIds";
 import { strings } from "../../strings";
 import { useInput } from "../files/useInput";
+import CompatibilityTab from "./CompatibilityTab";
 import DecodeTraceTab from "./DecodeTraceTab";
 import LogTab from "./LogTab";
 import { defaultLogOptions, type LogOptions } from "./logFormat";
@@ -17,7 +18,7 @@ import { useResults } from "./useResults";
 import "../../components/components.css";
 import "./ResultsPage.css";
 
-type TabKey = "summary" | "symbols" | "decode" | "preview" | "log";
+type TabKey = "summary" | "symbols" | "compatibility" | "decode" | "preview" | "log";
 
 const tabs = (Object.keys(strings.results.tab) as TabKey[]).map((id) => ({ id, label: strings.results.tab[id] }));
 const TABS_PREFIX = "results";
@@ -25,7 +26,7 @@ const TABS_PREFIX = "results";
 /** The Results screen: nothing before a run, progress during one, and the tabs once it has finished. */
 export default function ResultsPage() {
   const text = strings.results;
-  const { results, failed, symbolsGeneration, error: exportError, exportedTo, querySymbols, getPreview, decodeTrace, pickDecodeMap, exportMap, exportReport } = useResults();
+  const { results, failed, symbolsGeneration, error: exportError, exportedTo, querySymbols, getPreview, decodeTrace, pickDecodeMap, analyzeRisks, exportMap, exportReport } = useResults();
   const { input, error: inputError, reveal, openOutput } = useInput();
   const { lines, trimmed, loadError, error: logError, clear } = useLog();
   const [tab, setTab] = useState<TabKey>("summary");
@@ -111,6 +112,7 @@ export default function ResultsPage() {
       <div {...tabPanelProps(TABS_PREFIX, tab)}>
         {tab === "summary" && <SummaryTab groups={results.groups} files={files} onReveal={(id) => void reveal(id)} />}
         {tab === "symbols" && <SymbolsTab querySymbols={querySymbols} generation={symbolsGeneration} />}
+        {tab === "compatibility" && <CompatibilityTab analyzeRisks={analyzeRisks} />}
         {tab === "decode" && (
           <DecodeTraceTab
             hasCurrentRunSymbols={results.symbolCount > 0}

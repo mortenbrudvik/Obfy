@@ -862,7 +862,9 @@ public class ClosedSetProcessor : IClosedSetProcessor
             skippedItems: [.. context.SkippedItems],
             symbolMap: new Dictionary<string, string>(context.SymbolMap),
             warnings: [.. context.Warnings],
-            packedLauncherPath: packedLauncherPath);
+            packedLauncherPath: packedLauncherPath,
+            detectedFrameworks: [.. context.DetectedFrameworks],
+            reflectionRisks: [.. context.ReflectionRisks]);
     }
 
     private static string? FindOutputCollision(List<LoadedModule> loaded, IReadOnlyList<string> relativeOutputs)

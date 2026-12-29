@@ -100,7 +100,8 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
     "overloadInduction": false,
     "renameEntryPoint": false,
     "renameInternalVirtuals": false,
-    "rewriteXaml": false
+    "rewriteXaml": false,
+    "autoDetectFrameworks": true
   },
 
   "protection": {

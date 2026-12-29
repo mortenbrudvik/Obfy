@@ -48,7 +48,9 @@ public class ReportService : IReportService
             SymbolSummary = BuildSymbolSummary(context, settings),
             SettingsUsed = BuildSettingsSummary(settings),
             Warnings = BuildWarnings(context, result, settings),
-            ProcessingTimes = context.ProcessingTimes.ToList()
+            ProcessingTimes = context.ProcessingTimes.ToList(),
+            DetectedFrameworks = context.DetectedFrameworks.ToList(),
+            ReflectionRisks = context.ReflectionRisks.ToList()
         };
 
         _logger.LogDebug("Report built with {WarningCount} warnings", report.Warnings.Count);
@@ -71,7 +73,9 @@ public class ReportService : IReportService
             SymbolSummary = BuildSymbolSummaryFromResult(result, settings),
             SettingsUsed = BuildSettingsSummary(settings),
             Warnings = BuildWarningsFromResult(result, settings),
-            ProcessingTimes = result.ProcessingTimes.ToList()
+            ProcessingTimes = result.ProcessingTimes.ToList(),
+            DetectedFrameworks = result.DetectedFrameworks.ToList(),
+            ReflectionRisks = result.ReflectionRisks.ToList()
         };
 
         _logger.LogDebug("Report built with {WarningCount} warnings", report.Warnings.Count);
@@ -137,8 +141,37 @@ public class ReportService : IReportService
             SymbolSummary = BuildSymbolSummary(combinedSymbols.Keys, settings.SymbolRenaming.Mode),
             SettingsUsed = reports[0].SettingsUsed,
             Warnings = BuildWarningsCore(combinedSkipped, uniqueRuntimeWarnings, statistics, settings, targetType),
-            ProcessingTimes = reports.SelectMany(report => report.ProcessingTimes).ToList()
+            ProcessingTimes = reports.SelectMany(report => report.ProcessingTimes).ToList(),
+            DetectedFrameworks = MergeDetectedFrameworks(results),
+            ReflectionRisks = results.SelectMany(static r => r.ReflectionRisks).ToList()
         };
+    }
+
+    private static List<DetectedFrameworkSummary> MergeDetectedFrameworks(IReadOnlyList<ObfuscationResult> results)
+    {
+        var merged = new Dictionary<string, (int Types, int Members, HashSet<string> Reasons)>(StringComparer.Ordinal);
+        foreach (var result in results)
+        {
+            foreach (var fw in result.DetectedFrameworks)
+            {
+                if (!merged.TryGetValue(fw.Framework, out var acc))
+                    acc = (0, 0, new HashSet<string>(StringComparer.Ordinal));
+
+                foreach (var reason in fw.Reasons)
+                    acc.Reasons.Add(reason);
+
+                merged[fw.Framework] = (acc.Types + fw.PreservedTypes, acc.Members + fw.PreservedMembers, acc.Reasons);
+            }
+        }
+
+        return merged
+            .OrderBy(static kv => kv.Key, StringComparer.Ordinal)
+            .Select(static kv => new DetectedFrameworkSummary(
+                kv.Key,
+                kv.Value.Types,
+                kv.Value.Members,
+                kv.Value.Reasons.OrderBy(static r => r, StringComparer.Ordinal).ToList()))
+            .ToList();
     }
 
     /// <inheritdoc/>

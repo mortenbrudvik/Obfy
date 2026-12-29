@@ -143,6 +143,16 @@ public class PipelineContext
     public List<ProcessingTimeEntry> ProcessingTimes { get; } = new();
 
     /// <summary>
+    /// Summary of frameworks automatically detected and preserved (rename-only) during symbol renaming.
+    /// </summary>
+    public List<DetectedFrameworkSummary> DetectedFrameworks { get; } = new();
+
+    /// <summary>
+    /// Pre-flight reflection / compatibility risks detected in this module.
+    /// </summary>
+    public List<ReflectionRiskFinding> ReflectionRisks { get; } = new();
+
+    /// <summary>
     /// Tracks whether <see cref="ObfuscationPipeline"/> has already warned about enabled obfuscators
     /// that do not apply to <see cref="TargetType"/>, preventing duplicate warnings across phased runs.
     /// </summary>

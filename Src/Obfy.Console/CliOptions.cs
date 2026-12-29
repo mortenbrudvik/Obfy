@@ -37,7 +37,8 @@ internal sealed record CliOptions(
     Option<string?> WatermarkIdOption,
     Option<bool> VirtualizeOption,
     Option<bool> IncrementalOption,
-    Option<DirectoryInfo?> PrivatePdbOption)
+    Option<DirectoryInfo?> PrivatePdbOption,
+    Option<bool> AnalyzeOption)
 {
     public static CliOptions Create() => new(
         InputArgument: new Argument<FileInfo[]>("input")
@@ -170,5 +171,9 @@ internal sealed record CliOptions(
         PrivatePdbOption: new Option<DirectoryInfo?>("--private-pdb")
         {
             Description = "Emit remapped private Portable PDBs into the specified directory (requires sibling input .pdb)"
+        },
+        AnalyzeOption: new Option<bool>("--analyze")
+        {
+            Description = "Run pre-flight framework auto-detection and reflection risk analysis without modifying outputs"
         });
 }

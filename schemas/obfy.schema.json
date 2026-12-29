@@ -110,6 +110,11 @@
           "type": "boolean",
           "default": false,
           "description": "Rewrite compiled WPF BAML (*.g.resources) and embedded .xaml resources plus matching DependencyProperty, EventManager, and PropertyChanged IL string literals to follow renamed symbols."
+        },
+        "autoDetectFrameworks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically detect EF Core, ASP.NET Core MVC/Web API, SignalR, Serialization/RPC, MediatR, AutoMapper, Orleans, LINQ expression trees, and Avalonia UI and preserve framework-bound names (rename-only)."
         }
       }
     },

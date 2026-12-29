@@ -68,6 +68,16 @@ public class ObfuscationResult
     public List<string> Warnings { get; private init; } = new();
 
     /// <summary>
+    /// Frameworks automatically detected and preserved (rename-only) during symbol renaming.
+    /// </summary>
+    public List<DetectedFrameworkSummary> DetectedFrameworks { get; private init; } = new();
+
+    /// <summary>
+    /// Pre-flight reflection / compatibility risks surfaced for the input assembly.
+    /// </summary>
+    public List<ReflectionRiskFinding> ReflectionRisks { get; private init; } = new();
+
+    /// <summary>
     /// Path of the native host (win-x64) or the managed launcher (portable) written when packing succeeded.
     /// </summary>
     public string? PackedLauncherPath { get; private init; }
@@ -106,7 +116,9 @@ public class ObfuscationResult
         string? packedLauncherPath = null,
         bool fromCache = false,
         IReadOnlyList<string>? inputPaths = null,
-        string? privatePdbPath = null)
+        string? privatePdbPath = null,
+        List<DetectedFrameworkSummary>? detectedFrameworks = null,
+        List<ReflectionRiskFinding>? reflectionRisks = null)
     {
         return new ObfuscationResult
         {
@@ -120,6 +132,8 @@ public class ObfuscationResult
             SkippedItems = skippedItems ?? new(),
             SymbolMap = symbolMap ?? new(),
             Warnings = warnings ?? new(),
+            DetectedFrameworks = detectedFrameworks ?? new(),
+            ReflectionRisks = reflectionRisks ?? new(),
             PackedLauncherPath = packedLauncherPath,
             PrivatePdbPath = privatePdbPath,
             FromCache = fromCache

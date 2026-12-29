@@ -56,6 +56,7 @@ internal static class CliExecutionRunner
         var virtualize = parseResult.GetValue(options.VirtualizeOption);
         var incremental = parseResult.GetValue(options.IncrementalOption);
         var privatePdb = parseResult.GetValue(options.PrivatePdbOption);
+        var analyze = parseResult.GetValue(options.AnalyzeOption);
 
         try
         {
@@ -72,6 +73,21 @@ internal static class CliExecutionRunner
                 onWarning: message => CliConsoleRenderer.WriteWarning(config?.FullName, message),
                 cancellationToken: cancellationToken,
                 privatePdbDirectory: privatePdb).ConfigureAwait(false);
+
+            if (analyze)
+            {
+                var format = report is not null && Path.GetExtension(report.FullName).Equals(".json", StringComparison.OrdinalIgnoreCase)
+                    ? "json"
+                    : "text";
+                return await CliAnalyzeHandler.AnalyzeAsync(
+                    input ?? [],
+                    settings,
+                    format,
+                    report,
+                    parseResult.InvocationConfiguration.Output,
+                    parseResult.InvocationConfiguration.Error,
+                    cancellationToken).ConfigureAwait(false);
+            }
 
             // --merge turns merging on; assemblyMerge.enabled in a -c file does the same. --internalize only
             // overrides assemblyMerge.internalize when it was typed: its default must not overwrite the config.

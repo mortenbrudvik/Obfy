@@ -258,7 +258,9 @@ public class ObfuscationService : IObfuscationService
                     symbolMap: new Dictionary<string, string>(context.SymbolMap),
                     warnings: context.Warnings.ToList(),
                     packedLauncherPath: saveOutcome.PackedPath,
-                    privatePdbPath: context.PrivatePdbPath),
+                    privatePdbPath: context.PrivatePdbPath,
+                    detectedFrameworks: context.DetectedFrameworks.ToList(),
+                    reflectionRisks: context.ReflectionRisks.ToList()),
                 saveOutcome.PackingWarnings);
         }
         finally
@@ -871,7 +873,10 @@ public class ObfuscationService : IObfuscationService
                     symbolMap: obfuscationResult.SymbolMap,
                     warnings: obfuscationResult.Warnings,
                     packedLauncherPath: obfuscationResult.PackedLauncherPath,
-                    fromCache: obfuscationResult.FromCache);
+                    fromCache: obfuscationResult.FromCache,
+                    privatePdbPath: obfuscationResult.PrivatePdbPath,
+                    detectedFrameworks: obfuscationResult.DetectedFrameworks,
+                    reflectionRisks: obfuscationResult.ReflectionRisks);
             }
 
             return obfuscationResult;

@@ -155,7 +155,7 @@ export const strings = {
     log: "Log",
     outputFiles: "Output files",
     tabs: "Results",
-    tab: { summary: "Summary", symbols: "Symbols", decode: "Decode trace", preview: "Preview", log: "Log" },
+    tab: { summary: "Summary", symbols: "Symbols", compatibility: "Compatibility", decode: "Decode trace", preview: "Preview", log: "Log" },
     fileCount: (count: number) => (count === 1 ? "1 file" : `${count} files`),
     failedCount: (count: number) => `${count} failed`,
     seconds: (ms: number) => `${(ms / 1000).toFixed(1)} s`,
@@ -197,6 +197,21 @@ export const strings = {
       fileMapLabel: (path: string) => `Using map: ${path}`,
       summary: (resolved: number, ambiguous: number, unmapped: number) =>
         `${resolved} resolved · ${ambiguous} ambiguous · ${unmapped} unmapped`,
+    },
+    compatibility: {
+      scan: "Scan assemblies",
+      scanning: "Scanning…",
+      failed: "Could not scan for compatibility risks",
+      excludeFailed: "Could not add exclusion",
+      noAssemblies: "No included assemblies to scan.",
+      noFrameworks: "No frameworks auto-detected.",
+      noRisks: "No reflection or serialization compatibility risks detected.",
+      frameworksHeading: "Auto-detected frameworks (rename-only)",
+      risksHeading: "Reflection & compatibility risks",
+      addExclusion: "Add exclusion",
+      excluded: "Exclusion added",
+      summary: (frameworks: number, high: number, medium: number, info: number) =>
+        `${frameworks} framework${frameworks === 1 ? "" : "s"} · ${high} high · ${medium} medium · ${info} info`,
     },
     preview: {
       assembly: "Output assembly",

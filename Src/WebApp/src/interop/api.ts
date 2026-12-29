@@ -1,5 +1,6 @@
 import type {
   AboutInfo,
+  AnalyzeRisksResult,
   AppInfo,
   DecodeTraceResult,
   ExportResult,
@@ -107,6 +108,7 @@ export const api = {
     decodeTrace: (stackTrace: string, mapPath?: string | null) =>
       call<DecodeTraceResult>("results", "decodeTrace", { stackTrace, mapPath: mapPath ?? null }),
     pickDecodeMap: () => call<PickDecodeMapResult>("results", "pickDecodeMap", {}, forUser),
+    analyzeRisks: () => call<AnalyzeRisksResult>("results", "analyzeRisks"),
   },
 
   preview: {

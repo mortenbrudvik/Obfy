@@ -32,6 +32,10 @@ public class ObfuscationModule : Module
             .As<IStackTraceDecoder>()
             .SingleInstance();
 
+        builder.RegisterType<ReflectionRiskAnalyzer>()
+            .As<IReflectionRiskAnalyzer>()
+            .SingleInstance();
+
         // Register utilities
         builder.RegisterType<NameGenerator>()
             .As<INameGenerator>()

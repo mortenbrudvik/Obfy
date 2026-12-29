@@ -636,6 +636,14 @@ public class SymbolRenamingSettings
     /// </summary>
     public bool RewriteXaml { get; set; } = false;
 
+    /// <summary>
+    /// Automatically detect well-known .NET frameworks (EF Core, ASP.NET Core MVC/Web API,
+    /// SignalR, Serialization/RPC, MediatR, AutoMapper, Orleans, LINQ expression trees, and
+    /// Avalonia UI) and apply rename-only preservation to framework-bound types and members
+    /// while leaving method bodies eligible for all other protections.
+    /// </summary>
+    public bool AutoDetectFrameworks { get; set; } = true;
+
     public SymbolRenamingSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -652,7 +660,8 @@ public class SymbolRenamingSettings
         OverloadInduction = OverloadInduction,
         RenameEntryPoint = RenameEntryPoint,
         RenameInternalVirtuals = RenameInternalVirtuals,
-        RewriteXaml = RewriteXaml
+        RewriteXaml = RewriteXaml,
+        AutoDetectFrameworks = AutoDetectFrameworks
     };
 }
 

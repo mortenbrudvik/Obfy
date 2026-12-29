@@ -71,6 +71,7 @@ public class ApiRegistrationsTests
         { "results", "exportReport", typeof(ExportReportRequest) },
         { "results", "decodeTrace", typeof(DecodeTraceRequest) },
         { "results", "pickDecodeMap", typeof(PickDecodeMapRequest) },
+        { "results", "analyzeRisks", typeof(AnalyzeRisksRequest) },
 
         { "preview", "get", typeof(GetPreviewRequest) },
 

@@ -239,6 +239,45 @@ export interface PickDecodeMapResult {
   path: string | null;
 }
 
+/** Auto-detected framework summary from `results.analyzeRisks`. */
+export interface DetectedFramework {
+  framework: string;
+  preservedTypes: number;
+  preservedMembers: number;
+  reasons: string[];
+}
+
+/** Pre-flight reflection / compatibility risk from `results.analyzeRisks`. */
+export interface ReflectionRisk {
+  severity: "High" | "Medium" | "Info";
+  category: string;
+  location: string;
+  pattern: string;
+  targetSymbol: string | null;
+  message: string;
+  suggestedExclusionKind: "type" | "method" | "namespace" | null;
+  suggestedExclusionPattern: string | null;
+}
+
+export interface AssemblyRiskReport {
+  name: string;
+  path: string;
+  totalTypes: number;
+  totalMethods: number;
+  detectedFrameworks: DetectedFramework[];
+  risks: ReflectionRisk[];
+  error: string | null;
+}
+
+/** Answers `results.analyzeRisks` (AnalyzeRisksResponse). */
+export interface AnalyzeRisksResult {
+  assemblies: AssemblyRiskReport[];
+  totalFrameworks: number;
+  highCount: number;
+  mediumCount: number;
+  infoCount: number;
+}
+
 // ---- Log and preview (Obfy.App/Models/LogLine.cs, ResultsSnapshot.cs). ----
 
 export type LogLevel = "Debug" | "Info" | "Warning" | "Error" | "Success";

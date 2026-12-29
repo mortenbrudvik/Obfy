@@ -55,6 +55,7 @@ public static class IpcNames
         public const string ResultsExportReport = "exportReport";
         public const string ResultsDecodeTrace = "decodeTrace";
         public const string ResultsPickDecodeMap = "pickDecodeMap";
+        public const string ResultsAnalyzeRisks = "analyzeRisks";
         public const string PreviewGet = "get";
         public const string RunGet = "get";
         public const string RunStart = "start";

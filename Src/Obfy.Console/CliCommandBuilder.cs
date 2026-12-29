@@ -59,7 +59,9 @@ internal static class CliCommandBuilder
             options.RaspTamperCallbackOption,
             options.RaspExpirationCallbackOption,
             options.RaspSuppressDefaultOption,
-            options.ExpiresOption
+            options.ExpiresOption,
+            options.ReproducibleOption,
+            options.SeedOption
         };
 
         rootCommand.Subcommands.Add(CreateConfigCommand());

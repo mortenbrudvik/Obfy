@@ -38,7 +38,7 @@ public static class ManagedLauncherPacker
         string resourceName,
         MethodEncryptionBuildParams? methodEncryptionParams)
     {
-        var masks = RandomNumberGenerator.GetBytes(4);
+        var masks = ObfyRandom.GetBytes(4);
         var maskA = masks[0] == 0 ? (byte)0xA7 : masks[0];
         var maskB = masks[1] == 0 ? (byte)0x5B : masks[1];
         var mcMagicMask = masks[2] == 0 ? (byte)0xC3 : masks[2];
@@ -559,11 +559,11 @@ public static class ManagedLauncherPacker
         var configSource = runtimeConfigSourcePath ?? assemblyPath;
         var targetMajor = ResolveLauncherMajor(payloadBytes, configSource);
 
-        var key = RandomNumberGenerator.GetBytes(KeySize);
-        var nonce = RandomNumberGenerator.GetBytes(NonceSize);
-        var shareA = RandomNumberGenerator.GetBytes(KeySize);
+        var key = ObfyRandom.GetBytes(KeySize);
+        var nonce = ObfyRandom.GetBytes(NonceSize);
+        var shareA = ObfyRandom.GetBytes(KeySize);
         var shareB = new byte[KeySize];
-        var resourceName = Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
+        var resourceName = Convert.ToHexString(ObfyRandom.GetBytes(8));
         byte[]? plaintextPayload = null;
         byte[] encryptedPayload;
         string hostSource;

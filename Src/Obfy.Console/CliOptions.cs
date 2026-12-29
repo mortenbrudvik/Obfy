@@ -45,7 +45,9 @@ internal sealed record CliOptions(
     Option<string?> RaspTamperCallbackOption,
     Option<string?> RaspExpirationCallbackOption,
     Option<bool> RaspSuppressDefaultOption,
-    Option<string?> ExpiresOption)
+    Option<string?> ExpiresOption,
+    Option<bool> ReproducibleOption,
+    Option<string?> SeedOption)
 {
     public static CliOptions Create() => new(
         InputArgument: new Argument<FileInfo[]>("input")
@@ -210,5 +212,13 @@ internal sealed record CliOptions(
         ExpiresOption: new Option<string?>("--expires")
         {
             Description = "Opt-in ISO-8601 UTC shelf-life expiration date or timestamp (e.g. 2027-01-31 or 2027-01-31T23:59:59Z)"
+        },
+        ReproducibleOption: new Option<bool>("--reproducible")
+        {
+            Description = "Enable deterministic reproducible builds (identical input + settings/seed produce byte-identical outputs)"
+        },
+        SeedOption: new Option<string?>("--seed")
+        {
+            Description = "Explicit deterministic seed string for reproducible builds (implies --reproducible)"
         });
 }

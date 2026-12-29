@@ -56,9 +56,17 @@ public class ShelfLifeObfuscator : IObfuscator
                     "ShelfLife failed: protection.rasp.expirationDateUtc is not a valid ISO-8601 UTC date or timestamp."));
             }
 
-            var buildUtcTicks = DateTime.UtcNow.Ticks;
+            var checkClockRollback = rasp.CheckClockRollback;
+            if (checkClockRollback && (context.Settings.Reproducible || !string.IsNullOrWhiteSpace(context.Settings.Seed)))
+            {
+                checkClockRollback = false;
+                context.Warnings.Add(
+                    "Shelf-life: clock-rollback build timestamp check omitted in reproducible mode so output bytes remain deterministic.");
+            }
+
+            var buildUtcTicks = checkClockRollback ? DateTime.UtcNow.Ticks : 0L;
             var expiryUtcTicks = expirationUtc.Ticks;
-            var minValidUtcTicks = rasp.CheckClockRollback
+            var minValidUtcTicks = checkClockRollback
                 ? Math.Max(0L, buildUtcTicks - RollbackToleranceTicks)
                 : 0L;
 
@@ -72,7 +80,7 @@ public class ShelfLifeObfuscator : IObfuscator
                 module,
                 expiryUtcTicks,
                 minValidUtcTicks,
-                rasp.CheckClockRollback,
+                checkClockRollback,
                 rasp.ExpirationWarningDays,
                 rasp.SuppressDefaultAction,
                 raspCallback,

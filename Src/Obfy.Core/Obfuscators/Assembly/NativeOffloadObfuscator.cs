@@ -149,7 +149,7 @@ public class NativeOffloadObfuscator : IObfuscator
                 Buffer.BlockCopy(arm64Blob, 0, combined, copyOff, arm64Blob.Length);
             }
 
-            var key = RandomNumberGenerator.GetBytes(KeySize);
+            var key = ObfyRandom.GetBytes(KeySize);
             var win64Hash = emitWin64 ? SHA256.HashData(win64Blob) : Array.Empty<byte>();
             var sysvHash = emitSysV ? SHA256.HashData(sysvBlob) : Array.Empty<byte>();
             var arm64Hash = emitArm64 ? SHA256.HashData(arm64Blob) : Array.Empty<byte>();

@@ -74,8 +74,7 @@ public interface INameGenerator
 public class NameGenerator : INameGenerator
 {
     private int _sequentialCounter;
-    private byte[] _hashSalt = RandomNumberGenerator.GetBytes(16);
-    private static Random Rng => Random.Shared;
+    private byte[] _hashSalt = ObfyRandom.GetBytes(16);
 
     // Guards the mutable state (_sequentialCounter, _used) so the generator is safe to share across
     // threads even though the pipeline currently drives it sequentially.
@@ -217,7 +216,7 @@ public class NameGenerator : INameGenerator
         lock (_lock)
         {
             _sequentialCounter = 0;
-            _hashSalt = RandomNumberGenerator.GetBytes(16);
+            _hashSalt = ObfyRandom.GetBytes(16);
             _used.Clear();
         }
     }
@@ -256,7 +255,7 @@ public class NameGenerator : INameGenerator
 
     private static string GenerateUnreadableCore(char[] alphabet)
     {
-        var length = Rng.Next(6, 12);
+        var length = ObfyRandom.GetInt32(6, 12);
         var chars = new char[length];
 
         // First character must be a valid identifier start
@@ -264,7 +263,7 @@ public class NameGenerator : INameGenerator
 
         for (var i = 1; i < length; i++)
         {
-            chars[i] = alphabet[Rng.Next(alphabet.Length)];
+            chars[i] = alphabet[ObfyRandom.GetInt32(alphabet.Length)];
         }
 
         return new string(chars);
@@ -272,13 +271,13 @@ public class NameGenerator : INameGenerator
 
     private static string GenerateXamlUnreadable()
     {
-        var length = Rng.Next(6, 12);
+        var length = ObfyRandom.GetInt32(6, 12);
         var chars = new char[length];
-        chars[0] = _xamlUnreadableStartChars[Rng.Next(_xamlUnreadableStartChars.Length)];
+        chars[0] = _xamlUnreadableStartChars[ObfyRandom.GetInt32(_xamlUnreadableStartChars.Length)];
 
         for (var i = 1; i < length; i++)
         {
-            chars[i] = _xamlUnreadableBodyChars[Rng.Next(_xamlUnreadableBodyChars.Length)];
+            chars[i] = _xamlUnreadableBodyChars[ObfyRandom.GetInt32(_xamlUnreadableBodyChars.Length)];
         }
 
         return new string(chars);
@@ -292,15 +291,15 @@ public class NameGenerator : INameGenerator
 
     private string GenerateRandom()
     {
-        var length = Rng.Next(8, 16);
+        var length = ObfyRandom.GetInt32(8, 16);
         var chars = new char[length];
 
         // First character must be a letter or underscore
-        chars[0] = _alphanumericChars[Rng.Next(52)]; // Only letters
+        chars[0] = _alphanumericChars[ObfyRandom.GetInt32(52)]; // Only letters
 
         for (var i = 1; i < length; i++)
         {
-            chars[i] = _alphanumericChars[Rng.Next(_alphanumericChars.Length)];
+            chars[i] = _alphanumericChars[ObfyRandom.GetInt32(_alphanumericChars.Length)];
         }
 
         return new string(chars);

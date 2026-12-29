@@ -510,7 +510,7 @@ public class AntiTamperObfuscator : IObfuscator
                 module.CorLibTypes.Int32),
             interlockedType);
 
-        var mask = (byte)RandomNumberGenerator.GetInt32(1, 256);
+        var mask = (byte)ObfyRandom.GetInt32(1, 256);
         var retLabel = Instruction.Create(OpCodes.Ret);
         var loopCheck = Instruction.Create(OpCodes.Ldloc, iLocal);
         var loopBody = Instruction.Create(OpCodes.Ldloc, bridgeLocal);
@@ -1353,7 +1353,7 @@ public class AntiTamperObfuscator : IObfuscator
         body.Variables.Add(foundOffsetLocal);
 
         var blobSize = hasBridge ? AssemblyHashComputer.BridgeBlobSize : AssemblyHashComputer.BlobSize;
-        var paramsBytes = RandomNumberGenerator.GetBytes(3);
+        var paramsBytes = ObfyRandom.GetBytes(3);
         var mask = paramsBytes[0];
         var addend = paramsBytes[1];
         var stride = (byte)(paramsBytes[2] | 1);
@@ -1363,7 +1363,7 @@ public class AntiTamperObfuscator : IObfuscator
             order[m] = m;
         for (var m = order.Length - 1; m > 0; m--)
         {
-            var k = RandomNumberGenerator.GetInt32(m + 1);
+            var k = ObfyRandom.GetInt32(m + 1);
             (order[m], order[k]) = (order[k], order[m]);
         }
 
@@ -2351,7 +2351,7 @@ public class AntiTamperObfuscator : IObfuscator
         var magic = new byte[AssemblyHashComputer.MagicSize];
         do
         {
-            RandomNumberGenerator.Fill(magic);
+            ObfyRandom.Fill(magic);
         }
         while (magic.AsSpan().SequenceEqual(AssemblyHashComputer.Magic) ||
                magic.AsSpan().SequenceEqual(AssemblyHashComputer.BridgeMagic) ||

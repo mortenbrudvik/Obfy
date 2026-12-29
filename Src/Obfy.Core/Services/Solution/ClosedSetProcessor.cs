@@ -168,12 +168,21 @@ public class ClosedSetProcessor : IClosedSetProcessor
                 }
             }
 
+            var effectiveSeed = (baseSettings.Reproducible || !string.IsNullOrWhiteSpace(baseSettings.Seed))
+                ? ObfyRandom.ResolveSeed(
+                    baseSettings,
+                    ObfyRandom.ComputeFilesFingerprint(
+                        jobs.OrderBy(static j => j.RelativeOutput, StringComparer.Ordinal)
+                            .Select(static j => j.Loaded.Input.AssemblyPath)))
+                : null;
+
             // Phase 1: Pre-rename passes (< SymbolRenaming) across all modules while original names apply
             // and so each module's PipelineContext records its injected runtime helpers.
             for (var i = 0; i < jobs.Count; i++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var job = jobs[i];
+                using var p1Scope = ObfyRandom.EnterScope(effectiveSeed, $"p1:{job.RelativeOutput}");
                 var phase1Result = await _pipeline.ExecutePhaseRangeAsync(
                     job.Context,
                     int.MinValue,
@@ -198,6 +207,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
             {
                 try
                 {
+                    using var p2Scope = ObfyRandom.EnterScope(effectiveSeed, "p2:closed-set-rename");
                     var renameInputs = jobs
                         .Select(static j => (Module: (ModuleDef)j.Loaded.Module, j.Settings, j.Context))
                         .ToList();
@@ -225,6 +235,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var job = jobs[i];
+                using var p3Scope = ObfyRandom.EnterScope(effectiveSeed, $"p3:{job.RelativeOutput}");
                 var phase3Result = await _pipeline.ExecutePhaseRangeAsync(
                     job.Context,
                     (int)ObfuscationPhase.SymbolRenaming + 1,
@@ -301,6 +312,7 @@ public class ClosedSetProcessor : IClosedSetProcessor
                         cancellationToken).ConfigureAwait(false);
                 }
 
+                using var saveScope = ObfyRandom.EnterScope(effectiveSeed, $"save:{job.RelativeOutput}");
                 try
                 {
                     await _assemblyProcessor.SaveAsync(job.Context, tempPath, cancellationToken).ConfigureAwait(false);
@@ -342,7 +354,8 @@ public class ClosedSetProcessor : IClosedSetProcessor
                         deferRuntimeStaging: true,
                         out var deferredRuntime,
                         methodEncryptionParams: job.Context.MethodEncryptionParams,
-                        hostDigestMarker: job.Context.AntiTamperHostDigestMarker);
+                        hostDigestMarker: job.Context.AntiTamperHostDigestMarker,
+                        nativeVmPayload: job.Context.NativeVmPayload);
                     if (deferredRuntime is { } rt)
                     {
                         var destDir = Path.GetDirectoryName(Path.GetFullPath(finalDestPath)) ?? Path.GetFullPath(outputDirectory);
@@ -646,6 +659,27 @@ public class ClosedSetProcessor : IClosedSetProcessor
                         queue.Enqueue(target);
                 }
             }
+
+            // Also include any in-set library that grants [InternalsVisibleTo] to this assembly
+            // so friend-bound internal APIs stay inside the executable closure.
+            if (!string.IsNullOrEmpty(selfName))
+            {
+                foreach (var candidate in loaded)
+                {
+                    if (visited.Contains(candidate))
+                        continue;
+                    var candName = candidate.Module.Assembly?.Name?.String;
+                    if (string.IsNullOrEmpty(candName) || candName.Equals(selfName, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (InternalsVisibleToClosure.ExtractFriendAssemblyNames(candidate.Module.Assembly)
+                        .Any(f => f.Equals(selfName, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        referenced.Add(candName);
+                        if (visited.Add(candidate))
+                            queue.Enqueue(candidate);
+                    }
+                }
+            }
         }
 
         return referenced;
@@ -663,56 +697,8 @@ public class ClosedSetProcessor : IClosedSetProcessor
         return results;
     }
 
-    private static Dictionary<string, string> BuildCombinedSymbolMap(List<ModuleJob> jobs)
-    {
-        var targetsByKey = new Dictionary<string, string>(StringComparer.Ordinal);
-        var collidingKeys = new HashSet<string>(StringComparer.Ordinal);
-
-        foreach (var job in jobs)
-        {
-            foreach (var (key, target) in job.Context.SymbolMap)
-            {
-                if (collidingKeys.Contains(key))
-                    continue;
-
-                if (targetsByKey.TryGetValue(key, out var existing))
-                {
-                    if (!string.Equals(existing, target, StringComparison.Ordinal))
-                        collidingKeys.Add(key);
-                }
-                else
-                {
-                    targetsByKey[key] = target;
-                }
-            }
-        }
-
-        var combined = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var job in jobs)
-        {
-            foreach (var (key, target) in job.Context.SymbolMap)
-            {
-                if (!collidingKeys.Contains(key))
-                {
-                    combined[key] = target;
-                    continue;
-                }
-
-                combined[DisambiguateSymbolMapKey(key, job.RelativeOutput)] = target;
-            }
-        }
-
-        return combined;
-    }
-
-    private static string DisambiguateSymbolMapKey(string key, string moduleLabel)
-    {
-        var colon = key.IndexOf(':');
-        if (colon > 0 && colon < key.Length - 1)
-            return $"{key[..(colon + 1)]}[{moduleLabel}] {key[(colon + 1)..]}";
-
-        return $"{key} [{moduleLabel}]";
-    }
+    private static Dictionary<string, string> BuildCombinedSymbolMap(List<ModuleJob> jobs) =>
+        SymbolMapMerger.Merge(jobs.Select(static j => (j.RelativeOutput, (IReadOnlyDictionary<string, string>)j.Context.SymbolMap)));
 
     private ClosedSetResult CommitTempOutput(
         string outputDirectory,

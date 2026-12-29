@@ -1,3 +1,4 @@
+using Obfy.Core.Utilities;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using dnlib.DotNet;
@@ -64,14 +65,14 @@ internal static class IlToArm64Compiler
         var usedSlots = totalParamCount + localCount + maxStack;
         var maxSlotsAllowed = IlToX64Compiler.MaxFrameSize / 8;
         var maxExtraPad = Math.Min(4, Math.Max(0, maxSlotsAllowed - usedSlots));
-        var padSlots = maxExtraPad > 0 ? RandomNumberGenerator.GetInt32(1, maxExtraPad + 1) : 0;
+        var padSlots = maxExtraPad > 0 ? ObfyRandom.GetInt32(1, maxExtraPad + 1) : 0;
         var totalSlots = usedSlots + padSlots;
         var allOffsets = new int[totalSlots];
         for (var i = 0; i < totalSlots; i++)
             allOffsets[i] = i * 8;
         for (var i = totalSlots - 1; i > 0; i--)
         {
-            var j = RandomNumberGenerator.GetInt32(i + 1);
+            var j = ObfyRandom.GetInt32(i + 1);
             (allOffsets[i], allOffsets[j]) = (allOffsets[j], allOffsets[i]);
         }
 
@@ -544,7 +545,7 @@ internal static class IlToArm64Compiler
         int value;
         do
         {
-            value = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            value = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
         }
         while (value == 0);
         return value;
@@ -555,19 +556,19 @@ internal static class IlToArm64Compiler
         long value;
         do
         {
-            value = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+            value = BinaryPrimitives.ReadInt64LittleEndian(ObfyRandom.GetBytes(8));
         }
         while (value == 0);
         return value;
     }
 
     private static Arm64Reg PickScratchReg() =>
-        ScratchRegPool[RandomNumberGenerator.GetInt32(ScratchRegPool.Length)];
+        ScratchRegPool[ObfyRandom.GetInt32(ScratchRegPool.Length)];
 
     private static void PickTwoScratchRegs(out Arm64Reg r0, out Arm64Reg r1)
     {
-        var i0 = RandomNumberGenerator.GetInt32(ScratchRegPool.Length);
-        var i1 = (i0 + 1 + RandomNumberGenerator.GetInt32(ScratchRegPool.Length - 1)) % ScratchRegPool.Length;
+        var i0 = ObfyRandom.GetInt32(ScratchRegPool.Length);
+        var i1 = (i0 + 1 + ObfyRandom.GetInt32(ScratchRegPool.Length - 1)) % ScratchRegPool.Length;
         r0 = ScratchRegPool[i0];
         r1 = ScratchRegPool[i1];
     }
@@ -577,7 +578,7 @@ internal static class IlToArm64Compiler
         Span<int> idx = [0, 1, 2, 3, 4, 5, 6];
         for (var i = 0; i < 4; i++)
         {
-            var j = i + RandomNumberGenerator.GetInt32(idx.Length - i);
+            var j = i + ObfyRandom.GetInt32(idx.Length - i);
             (idx[i], idx[j]) = (idx[j], idx[i]);
         }
         r0 = ScratchRegPool[idx[0]];
@@ -587,12 +588,12 @@ internal static class IlToArm64Compiler
     }
 
     private static Arm64FpReg PickScratchFp() =>
-        ScratchFpPool[RandomNumberGenerator.GetInt32(ScratchFpPool.Length)];
+        ScratchFpPool[ObfyRandom.GetInt32(ScratchFpPool.Length)];
 
     private static void PickTwoScratchFps(out Arm64FpReg f0, out Arm64FpReg f1)
     {
-        var i0 = RandomNumberGenerator.GetInt32(ScratchFpPool.Length);
-        var i1 = (i0 + 1 + RandomNumberGenerator.GetInt32(ScratchFpPool.Length - 1)) % ScratchFpPool.Length;
+        var i0 = ObfyRandom.GetInt32(ScratchFpPool.Length);
+        var i1 = (i0 + 1 + ObfyRandom.GetInt32(ScratchFpPool.Length - 1)) % ScratchFpPool.Length;
         f0 = ScratchFpPool[i0];
         f1 = ScratchFpPool[i1];
     }
@@ -631,7 +632,7 @@ internal static class IlToArm64Compiler
     private static void EmitSplitConst32(Arm64Assembler asm, Arm64Reg dst, Arm64Reg tmp, int imm)
     {
         var k = NextNonZeroInt32();
-        switch (RandomNumberGenerator.GetInt32(3))
+        switch (ObfyRandom.GetInt32(3))
         {
             case 0:
                 asm.MovImm32(dst, imm ^ k);
@@ -655,7 +656,7 @@ internal static class IlToArm64Compiler
     private static void EmitSplitConst64(Arm64Assembler asm, Arm64Reg dst, Arm64Reg tmp, long imm)
     {
         var k = NextNonZeroInt64();
-        switch (RandomNumberGenerator.GetInt32(3))
+        switch (ObfyRandom.GetInt32(3))
         {
             case 0:
                 asm.MovImm64(dst, imm ^ k);
@@ -695,7 +696,7 @@ internal static class IlToArm64Compiler
         switch (code)
         {
             case Code.Add:
-                switch (RandomNumberGenerator.GetInt32(3))
+                switch (ObfyRandom.GetInt32(3))
                 {
                     case 0:
                         Eor(t1, a, b);
@@ -718,7 +719,7 @@ internal static class IlToArm64Compiler
                 break;
 
             case Code.Sub:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         Eor(t1, a, b);
@@ -738,7 +739,7 @@ internal static class IlToArm64Compiler
                 break;
 
             case Code.Xor:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         Orr(t1, a, b);
@@ -755,7 +756,7 @@ internal static class IlToArm64Compiler
                 break;
 
             case Code.Or:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         Eor(t1, a, b);
@@ -771,7 +772,7 @@ internal static class IlToArm64Compiler
                 break;
 
             case Code.And:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         Add(t1, a, b);

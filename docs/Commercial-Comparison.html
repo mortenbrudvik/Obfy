@@ -1,0 +1,1837 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Obfy vs Commercial .NET Obfuscators — 2026 Competitive Comparison</title>
+  <style>
+    :root {
+      --bg: #0b0f19;
+      --bg-elev: #111827;
+      --bg-card: #161f32;
+      --bg-card-hover: #1c2740;
+      --border: #26324d;
+      --border-soft: rgba(148, 163, 184, 0.14);
+      --text: #e5ecf6;
+      --text-muted: #94a3b8;
+      --text-soft: #cbd5e1;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --accent-glow: rgba(56, 189, 248, 0.16);
+      --yes-bg: rgba(16, 185, 129, 0.15);
+      --yes-fg: #34d399;
+      --yes-bd: rgba(52, 211, 153, 0.35);
+      --part-bg: rgba(245, 158, 11, 0.14);
+      --part-fg: #fbbf24;
+      --part-bd: rgba(251, 191, 36, 0.35);
+      --uniq-bg: rgba(139, 92, 246, 0.18);
+      --uniq-fg: #c4b5fd;
+      --uniq-bd: rgba(196, 181, 253, 0.4);
+      --rec-bg: rgba(56, 189, 248, 0.13);
+      --rec-fg: #7dd3fc;
+      --rec-bd: rgba(125, 211, 252, 0.32);
+      --no-bg: rgba(148, 163, 184, 0.08);
+      --no-fg: #64748b;
+      --no-bd: rgba(148, 163, 184, 0.16);
+      --danger: #f87171;
+      --shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+      --radius: 14px;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+
+    [data-theme="light"] {
+      --bg: #f4f7fb;
+      --bg-elev: #ffffff;
+      --bg-card: #ffffff;
+      --bg-card-hover: #f8fafc;
+      --border: #dbe3f0;
+      --border-soft: rgba(15, 23, 42, 0.08);
+      --text: #0f172a;
+      --text-muted: #475569;
+      --text-soft: #334155;
+      --accent: #0284c7;
+      --accent-2: #4f46e5;
+      --accent-glow: rgba(2, 132, 199, 0.10);
+      --yes-bg: #ecfdf5;
+      --yes-fg: #047857;
+      --yes-bd: #a7f3d0;
+      --part-bg: #fffbeb;
+      --part-fg: #b45309;
+      --part-bd: #fde68a;
+      --uniq-bg: #f5f3ff;
+      --uniq-fg: #6d28d9;
+      --uniq-bd: #ddd6fe;
+      --rec-bg: #f0f9ff;
+      --rec-fg: #0369a1;
+      --rec-bd: #bae6fd;
+      --no-bg: #f1f5f9;
+      --no-fg: #94a3b8;
+      --no-bd: #e2e8f0;
+      --danger: #dc2626;
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.07);
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    code {
+      font-family: var(--mono);
+      font-size: 0.86em;
+      background: var(--border-soft);
+      padding: 0.12em 0.42em;
+      border-radius: 6px;
+    }
+
+    /* Top Nav */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(12px);
+      background: color-mix(in srgb, var(--bg-elev) 86%, transparent);
+      border-bottom: 1px solid var(--border);
+    }
+    .topbar-inner {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 0.75rem 1.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      font-size: 1.02rem;
+    }
+    .brand-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.9rem;
+    }
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 1.15rem;
+      flex-wrap: wrap;
+      font-size: 0.88rem;
+      font-weight: 500;
+    }
+    .nav-links a { color: var(--text-muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .theme-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text);
+      padding: 0.42rem 0.8rem;
+      border-radius: 999px;
+      font-size: 0.82rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .theme-btn:hover { border-color: var(--accent); background: var(--bg-card-hover); }
+
+    .container {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem 4rem;
+    }
+
+    /* Hero */
+    .hero {
+      position: relative;
+      overflow: hidden;
+      border-radius: 20px;
+      border: 1px solid var(--border);
+      background:
+        radial-gradient(900px 360px at 88% -20%, var(--accent-glow), transparent 65%),
+        radial-gradient(700px 320px at 10% 110%, rgba(129, 140, 248, 0.12), transparent 60%),
+        var(--bg-elev);
+      padding: 2.5rem 2.5rem 2.2rem;
+      box-shadow: var(--shadow);
+      margin-bottom: 2rem;
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.5rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: var(--accent);
+      background: var(--accent-glow);
+      border: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+      padding: 0.3rem 0.75rem;
+      border-radius: 999px;
+      margin-bottom: 1rem;
+    }
+    h1 {
+      margin: 0 0 0.75rem;
+      font-size: clamp(1.75rem, 3.2vw, 2.65rem);
+      line-height: 1.15;
+      letter-spacing: -0.03em;
+    }
+    .hero-sub {
+      max-width: 860px;
+      color: var(--text-soft);
+      font-size: 1.04rem;
+      margin: 0 0 1.6rem;
+    }
+    .meta-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem 1.4rem;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      border-top: 1px solid var(--border-soft);
+      padding-top: 1rem;
+    }
+    .meta-strip strong { color: var(--text); }
+
+    /* KPI Grid */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      gap: 1rem;
+      margin-bottom: 2.25rem;
+    }
+    .kpi-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.25rem 1.35rem;
+      box-shadow: var(--shadow);
+    }
+    .kpi-label {
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--text-muted);
+      font-weight: 700;
+    }
+    .kpi-val {
+      font-size: 1.95rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      margin: 0.25rem 0 0.2rem;
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .kpi-note {
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      margin: 0;
+    }
+
+    /* Callout */
+    .callout {
+      border-radius: var(--radius);
+      border: 1px solid var(--border);
+      border-left: 4px solid var(--accent);
+      background: var(--bg-card);
+      padding: 1rem 1.25rem;
+      margin-bottom: 2rem;
+      font-size: 0.92rem;
+      color: var(--text-soft);
+    }
+    .callout strong { color: var(--text); }
+
+    /* Section Headers */
+    section { margin-bottom: 3rem; scroll-margin-top: 76px; }
+    .section-head {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 1rem;
+      flex-wrap: wrap;
+      margin-bottom: 1.15rem;
+    }
+    h2 {
+      margin: 0;
+      font-size: 1.5rem;
+      letter-spacing: -0.02em;
+    }
+    .section-desc {
+      margin: 0.25rem 0 0;
+      color: var(--text-muted);
+      font-size: 0.92rem;
+    }
+
+    /* Scoreboard */
+    .card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.4rem;
+      box-shadow: var(--shadow);
+    }
+    .segmented {
+      display: inline-flex;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0.22rem;
+      gap: 0.22rem;
+    }
+    .segmented button {
+      border: 0;
+      background: transparent;
+      color: var(--text-muted);
+      padding: 0.45rem 0.9rem;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .segmented button.active {
+      background: linear-gradient(135deg, var(--accent), var(--accent-2));
+      color: #fff;
+    }
+    .score-rows {
+      display: grid;
+      gap: 0.85rem;
+      margin-top: 1.2rem;
+    }
+    .score-row {
+      display: grid;
+      grid-template-columns: 36px 210px 1fr 76px;
+      align-items: center;
+      gap: 0.9rem;
+      padding: 0.65rem 0.85rem;
+      border-radius: 10px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-soft);
+    }
+    .score-row.highlight {
+      border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+      background: color-mix(in srgb, var(--accent-glow) 60%, var(--bg-elev));
+    }
+    .rank-num {
+      font-family: var(--mono);
+      font-weight: 800;
+      font-size: 0.95rem;
+      color: var(--text-muted);
+      text-align: center;
+    }
+    .score-row.highlight .rank-num { color: var(--accent); }
+    .tool-title { font-weight: 700; font-size: 0.95rem; }
+    .tool-sub { font-size: 0.77rem; color: var(--text-muted); }
+    .bar-track {
+      height: 14px;
+      border-radius: 999px;
+      background: var(--border-soft);
+      overflow: hidden;
+      position: relative;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #64748b, #94a3b8);
+      transition: width 0.35s ease;
+    }
+    .score-row.highlight .bar-fill {
+      background: linear-gradient(90deg, var(--accent), var(--accent-2));
+    }
+    .score-val {
+      font-family: var(--mono);
+      font-weight: 700;
+      text-align: right;
+      font-size: 0.92rem;
+    }
+    .score-breakdown {
+      display: flex;
+      gap: 0.7rem;
+      flex-wrap: wrap;
+      font-size: 0.75rem;
+      color: var(--text-muted);
+      margin-top: 0.25rem;
+    }
+
+    /* Controls & Matrix */
+    .matrix-controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+      margin-bottom: 1rem;
+    }
+    .tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+    }
+    .tab-btn {
+      border: 1px solid var(--border);
+      background: var(--bg-card);
+      color: var(--text-muted);
+      padding: 0.46rem 0.85rem;
+      border-radius: 999px;
+      font-size: 0.83rem;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .tab-btn:hover { border-color: var(--accent); color: var(--text); }
+    .tab-btn.active {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #06131f;
+    }
+    [data-theme="light"] .tab-btn.active { color: #ffffff; }
+    .filter-tools {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .search-input {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.46rem 0.85rem;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      min-width: 220px;
+      outline: none;
+    }
+    .search-input:focus { border-color: var(--accent); }
+    .toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.42rem;
+      font-size: 0.84rem;
+      color: var(--text-muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--bg-card);
+      box-shadow: var(--shadow);
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+      min-width: 960px;
+    }
+    thead th {
+      position: sticky;
+      top: 0;
+      background: var(--bg-elev);
+      color: var(--text);
+      font-weight: 700;
+      text-align: left;
+      padding: 0.85rem 0.75rem;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    thead th.col-obfy {
+      background: color-mix(in srgb, var(--accent-glow) 85%, var(--bg-elev));
+      color: var(--accent);
+      border-bottom: 2px solid var(--accent);
+    }
+    tbody td {
+      padding: 0.72rem 0.75rem;
+      border-bottom: 1px solid var(--border-soft);
+      vertical-align: top;
+    }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover td { background: var(--bg-card-hover); }
+    tbody td.col-obfy {
+      background: color-mix(in srgb, var(--accent-glow) 32%, transparent);
+    }
+    .feat-name { font-weight: 650; color: var(--text); }
+    .feat-cat {
+      display: inline-block;
+      font-size: 0.7rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--text-muted);
+      margin-top: 0.15rem;
+    }
+    .cell-note {
+      display: block;
+      font-size: 0.74rem;
+      color: var(--text-muted);
+      margin-top: 0.25rem;
+      line-height: 1.35;
+    }
+
+    /* Status Pills */
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.28rem;
+      padding: 0.18rem 0.56rem;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      font-weight: 700;
+      border: 1px solid transparent;
+      white-space: nowrap;
+    }
+    .pill.yes { background: var(--yes-bg); color: var(--yes-fg); border-color: var(--yes-bd); }
+    .pill.partial { background: var(--part-bg); color: var(--part-fg); border-color: var(--part-bd); }
+    .pill.unique { background: var(--uniq-bg); color: var(--uniq-fg); border-color: var(--uniq-bd); }
+    .pill.recipe { background: var(--rec-bg); color: var(--rec-fg); border-color: var(--rec-bd); }
+    .pill.no { background: var(--no-bg); color: var(--no-fg); border-color: var(--no-bd); }
+
+    /* Legend */
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.65rem 1.2rem;
+      align-items: center;
+      font-size: 0.82rem;
+      color: var(--text-muted);
+      margin-top: 0.85rem;
+    }
+    .legend-item { display: inline-flex; align-items: center; gap: 0.4rem; }
+
+    /* TCO Calculator */
+    .tco-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 1.2rem 2rem;
+      align-items: center;
+      padding: 1rem 1.25rem;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-soft);
+      border-radius: 12px;
+      margin-bottom: 1.2rem;
+    }
+    .tco-group {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-size: 0.88rem;
+      font-weight: 600;
+    }
+    .tco-group input[type="range"] { accent-color: var(--accent); cursor: pointer; }
+    .tco-badge {
+      font-family: var(--mono);
+      background: var(--accent-glow);
+      color: var(--accent);
+      padding: 0.15rem 0.55rem;
+      border-radius: 6px;
+      font-size: 0.85rem;
+    }
+    .tco-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 0.9rem;
+    }
+    .tco-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--border-soft);
+      border-radius: 12px;
+      padding: 1rem 1.1rem;
+    }
+    .tco-card.obfy {
+      border-color: var(--accent);
+      background: color-mix(in srgb, var(--accent-glow) 45%, var(--bg-elev));
+    }
+    .tco-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.5rem;
+    }
+    .tco-price {
+      font-family: var(--mono);
+      font-size: 1.2rem;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .tco-card.obfy .tco-price { color: var(--yes-fg); }
+    .tco-detail {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+      margin-top: 0.35rem;
+    }
+
+    /* Vendor Cards */
+    .vendor-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 1.15rem;
+    }
+    .vendor-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.35rem;
+      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 0.8rem;
+    }
+    .vendor-card.obfy-card {
+      border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+    }
+    .vendor-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 0.75rem;
+    }
+    .vendor-name { font-size: 1.12rem; font-weight: 750; margin: 0; }
+    .vendor-meta { font-size: 0.8rem; color: var(--text-muted); margin-top: 0.12rem; }
+    .vendor-price {
+      font-family: var(--mono);
+      font-size: 0.8rem;
+      font-weight: 700;
+      padding: 0.25rem 0.6rem;
+      border-radius: 8px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    .pros-cons {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.85rem;
+      font-size: 0.84rem;
+    }
+    .pros-cons h4 {
+      margin: 0 0 0.4rem;
+      font-size: 0.75rem;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .pros h4 { color: var(--yes-fg); }
+    .cons h4 { color: var(--part-fg); }
+    .pros-cons ul {
+      margin: 0;
+      padding-left: 1.05rem;
+      color: var(--text-soft);
+    }
+    .pros-cons li { margin-bottom: 0.3rem; }
+    .best-for {
+      margin-top: auto;
+      padding-top: 0.7rem;
+      border-top: 1px solid var(--border-soft);
+      font-size: 0.83rem;
+      color: var(--text-muted);
+    }
+    .best-for strong { color: var(--text); }
+
+    /* Decision Table & Gaps */
+    .split-grid {
+      display: grid;
+      grid-template-columns: 1.25fr 0.75fr;
+      gap: 1.25rem;
+    }
+    .gap-list {
+      list-style: none;
+      padding: 0;
+      margin: 0.8rem 0 0;
+      display: grid;
+      gap: 0.75rem;
+    }
+    .gap-item {
+      padding: 0.85rem 1rem;
+      border-radius: 10px;
+      background: var(--bg-elev);
+      border: 1px solid var(--border-soft);
+      font-size: 0.86rem;
+    }
+    .gap-item strong { display: block; margin-bottom: 0.18rem; color: var(--text); }
+    .gap-item span { color: var(--text-muted); }
+
+    footer {
+      border-top: 1px solid var(--border);
+      padding-top: 1.5rem;
+      color: var(--text-muted);
+      font-size: 0.83rem;
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 1rem;
+    }
+
+    @media (max-width: 900px) {
+      .score-row { grid-template-columns: 32px 150px 1fr 64px; gap: 0.6rem; }
+      .pros-cons { grid-template-columns: 1fr; }
+      .split-grid { grid-template-columns: 1fr; }
+      .hero { padding: 1.6rem; }
+    }
+
+    @media print {
+      .topbar, .matrix-controls, .tco-controls, .theme-btn { display: none !important; }
+      body { background: #fff; color: #000; }
+      .card, .kpi-card, .vendor-card, .table-wrap, .hero {
+        box-shadow: none !important;
+        border-color: #cbd5e1 !important;
+        break-inside: avoid;
+      }
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <span class="brand-badge">O</span>
+        <span>Obfy Commercial Comparison</span>
+      </div>
+      <nav class="nav-links" aria-label="Document sections">
+        <a href="#scoreboard">Scoreboard</a>
+        <a href="#matrix">Feature Matrix</a>
+        <a href="#tco">5-Year TCO</a>
+        <a href="#deep-dives">Vendor Deep Dives</a>
+        <a href="#decision">Decision Guide</a>
+        <a href="#gaps">Honest Gaps</a>
+      </nav>
+      <button id="themeToggle" class="theme-btn" type="button" aria-label="Toggle color theme">Light Mode</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- HERO -->
+    <section class="hero">
+      <span class="eyebrow">2026 Competitive Analysis &bull; Obfy main (v2.1 + COMP-01–07)</span>
+      <h1>Obfy vs. Commercial .NET Obfuscators</h1>
+      <p class="hero-sub">
+        An objective, architecture-level comparison of <strong>Obfy</strong> (MIT, free) against the six leading commercial
+        .NET obfuscation suites — <strong>.NET Reactor 7.7</strong>, <strong>Babel Ultimate 12.3</strong>,
+        <strong>Eazfuscator.NET 2026.3</strong>, <strong>Dotfuscator Professional 7.8</strong>,
+        <strong>SmartAssembly Pro 8.5</strong>, and <strong>ArmDot 2026.8</strong> — covering IL protection,
+        native-hosted virtualization, JIT-hook method encryption, RASP, framework intelligence, modern .NET 10/11 support, and 5-year TCO.
+      </p>
+      <div class="meta-strip">
+        <span><strong>Snapshot:</strong> December 2026 (through <code>COMP-07</code>)</span>
+        <span><strong>Obfy License:</strong> MIT ($0, no build-server tax)</span>
+        <span><strong>Commercial Claims:</strong> Vendor-documented top SKUs</span>
+        <span><strong>Baseline Docs:</strong> <code>docs/Competitive-Analysis.md</code> &amp; <code>docs/Roadmap.md</code></span>
+      </div>
+    </section>
+
+    <!-- KPI CARDS -->
+    <div class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">Original 15-Pt Commercial Rubric</div>
+        <div class="kpi-val">12.5 / 15 &middot; #3</div>
+        <p class="kpi-note">Up from 9.0/15 in v2.0.0 — overtakes Eazfuscator (12), Dotfuscator (9), SmartAssembly (9), and ArmDot (9).</p>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">2026 Extended 24-Pt Rubric</div>
+        <div class="kpi-val">21.5 / 24 &middot; #1</div>
+        <p class="kpi-note">Leads when counting RASP callbacks, native C11 VM, 4-RID JIT hooks, reflection analyzer, reproducible builds &amp; Roslyn source mode.</p>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">Open-Source Breadth</div>
+        <div class="kpi-val">14 / 14 &middot; #1</div>
+        <p class="kpi-note">Covers every conventional &amp; advanced protection row vs. ConfuserEx (10), BitMono (6), JIEJIE.NET (4), and Obfuscar (2).</p>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">5-Year TCO (5-Dev + CI)</div>
+        <div class="kpi-val">$0 vs $1.3k–$35k+</div>
+        <p class="kpi-note">Zero per-seat, per-core, or CI build-server licensing fees under MIT, with full source auditability.</p>
+      </div>
+    </div>
+
+    <div class="callout">
+      <strong>Methodology &amp; Honesty Note:</strong> Obfuscation raises reverse-engineering cost — it is <em>not</em> cryptographic
+      confidentiality, because any running application must eventually execute its logic. Never ship API secrets or master keys inside
+      client assemblies. Commercial cells reflect <strong>vendor-documented capabilities</strong> (highest edition / Pro / Ultimate),
+      not independent penetration tests. Where Obfy still has genuine gaps (e.g., EV code signing, Unity Editor player CI, built-in
+      HWID licensing SDK, hosted crash telemetry), they are scored honestly and listed in <a href="#gaps">Honest Gaps</a>.
+    </div>
+
+    <!-- SCOREBOARD -->
+    <section id="scoreboard">
+      <div class="section-head">
+        <div>
+          <h2>Comparative Scoreboard</h2>
+          <p class="section-desc">Switch between the original 15-point rubric from <code>Competitive-Analysis.md</code> and the expanded 24-point 2026 commercial rubric.</p>
+        </div>
+        <div class="segmented" role="tablist" aria-label="Scoring rubric selector">
+          <button id="rubric15Btn" class="active" type="button" role="tab" aria-selected="true">Original 15-Pt Rubric</button>
+          <button id="rubric24Btn" type="button" role="tab" aria-selected="false">Extended 24-Pt 2026 Rubric</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div id="rubricSummary" class="section-desc" style="margin-top:0;"></div>
+        <div id="scoreRows" class="score-rows"></div>
+      </div>
+    </section>
+
+    <!-- FEATURE MATRIX -->
+    <section id="matrix">
+      <div class="section-head">
+        <div>
+          <h2>Feature-by-Feature Comparison Matrix</h2>
+          <p class="section-desc">Filter by protection pillar, search any capability, or isolate rows where tools differ.</p>
+        </div>
+      </div>
+
+      <div class="matrix-controls">
+        <div class="tabs" id="categoryTabs" role="tablist">
+          <button class="tab-btn active" data-cat="all" type="button">All (38)</button>
+          <button class="tab-btn" data-cat="core" type="button">Core Obfuscation</button>
+          <button class="tab-btn" data-cat="advanced" type="button">Advanced &amp; Native</button>
+          <button class="tab-btn" data-cat="enterprise" type="button">RASP &amp; Diagnostics</button>
+          <button class="tab-btn" data-cat="platforms" type="button">Platforms &amp; UI</button>
+          <button class="tab-btn" data-cat="tooling" type="button">Tooling &amp; Build</button>
+        </div>
+        <div class="filter-tools">
+          <input id="matrixSearch" class="search-input" type="search" placeholder="Search feature (e.g. VM, Blazor, PDB, RASP)..." />
+          <label class="toggle-label">
+            <input id="diffOnlyToggle" type="checkbox" />
+            <span>Differences only</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="featureTable">
+          <thead>
+            <tr>
+              <th style="min-width: 230px;">Capability</th>
+              <th class="col-obfy">Obfy (main / COMP-07)</th>
+              <th>.NET Reactor 7.7</th>
+              <th>Babel Ultimate 12.3</th>
+              <th>Eazfuscator 2026.3</th>
+              <th>Dotfuscator Pro 7.8</th>
+              <th>SmartAssembly 8.5</th>
+              <th>ArmDot 2026.8</th>
+            </tr>
+          </thead>
+          <tbody id="matrixBody"></tbody>
+        </table>
+      </div>
+
+      <div class="legend">
+        <span class="legend-item"><span class="pill yes">Yes</span> First-class documented feature (1.0 pt)</span>
+        <span class="legend-item"><span class="pill unique">Unique</span> Differentiator rare or absent in commercial peers</span>
+        <span class="legend-item"><span class="pill partial">Partial</span> Supported with material caveats (0.5 pt)</span>
+        <span class="legend-item"><span class="pill recipe">Recipe</span> Profile/config workflow without dedicated vendor plugin (0 pt)</span>
+        <span class="legend-item"><span class="pill no">&mdash;</span> Not offered or not publicly documented (0 pt)</span>
+      </div>
+    </section>
+
+    <!-- 5-YEAR TCO -->
+    <section id="tco">
+      <div class="section-head">
+        <div>
+          <h2>5-Year Total Cost of Ownership (TCO) Estimator</h2>
+          <p class="section-desc">Interactive estimate based on published single-seat, company/site, and annual maintenance/subscription rates (sampled Dec 2026).</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="tco-controls">
+          <div class="tco-group">
+            <label for="devCount">Developers:</label>
+            <input id="devCount" type="range" min="1" max="20" value="5" />
+            <span id="devCountVal" class="tco-badge">5 devs</span>
+          </div>
+          <label class="toggle-label">
+            <input id="ciNeeded" type="checkbox" checked />
+            <span>CI / Build server required</span>
+          </label>
+          <label class="toggle-label">
+            <input id="stayCurrent" type="checkbox" checked />
+            <span>Renew maintenance (Years 2–5 for .NET 11–15 updates)</span>
+          </label>
+        </div>
+
+        <div id="tcoGrid" class="tco-grid"></div>
+        <p class="section-desc" style="margin-top: 1rem;">
+          * Pricing notes: Dotfuscator Pro (~$2,000–$4,250+/seat/yr reported) and SmartAssembly Pro (~$777–$1,188/seat/yr reported) use quote/JS-loaded pricing and are shown as conservative midpoint estimates. Babel Ultimate uses €1,250 / €550 renewal converted at ~1.08 USD/EUR. .NET Reactor requires Company ($549 + $179/yr) when CI build servers are used. Eazfuscator Single ($399) caps at 16 CPU cores; multi-dev/CI teams typically move to Site ($1,699 + $419/yr).
+        </p>
+      </div>
+    </section>
+
+    <!-- VENDOR DEEP DIVES -->
+    <section id="deep-dives">
+      <div class="section-head">
+        <div>
+          <h2>Head-to-Head Product Deep Dives</h2>
+          <p class="section-desc">Strengths, trade-offs, and ideal fit for Obfy and every major commercial competitor.</p>
+        </div>
+      </div>
+
+      <div class="vendor-grid">
+        <article class="vendor-card obfy-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">Obfy (main &middot; v2.1 + COMP-01–07)</h3>
+              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + VS Code</div>
+            </div>
+            <span class="vendor-price" style="color:var(--yes-fg);border-color:var(--yes-bd);">$0 / MIT</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Strengths</h4>
+              <ul>
+                <li>Native C11 VM interpreter (<code>vm_core.c</code>, 125 opcodes, AES-GCM <code>ONV1</code>) + Tier-3+ polymorphic managed VM across all 4 profiles</li>
+                <li>4-RID native packer (<code>win-x64/arm64</code>, <code>linux-x64</code>, <code>osx-arm64</code>) with polymorphic KDF, single-file bundle &amp; 4-RID JIT hooks</li>
+                <li>Pre-JIT x64 + ARM64 <code>NativeOffload</code> (int + SSE2/FP), multi-level MBA, <code>RewriteXaml</code> (WPF BAML, <code>.xaml</code>, WinUI <code>.xbf</code> v2)</li>
+                <li>RASP callbacks + shelf-life expiry, stack-trace decoder + private PDBs, framework auto-exclusions + Reflection Risk Analyzer</li>
+                <li>Deterministic reproducible builds (<code>--reproducible</code>/<code>--seed</code>), solution-wide <code>[InternalsVisibleTo]</code> closure &amp; Roslyn source mode</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Trade-Offs</h4>
+              <ul>
+                <li>Desktop GUI is Windows WebView2 (CLI &amp; native host are cross-platform Windows/Linux/macOS)</li>
+                <li>No built-in HWID license/DRM SDK or hosted crash-reporting SaaS</li>
+                <li>No Visual Studio or JetBrains Rider plugins (uses CLI, MSBuild <code>PackageReference</code>, and VS Code extension)</li>
+                <li>Distribution/trust items (<code>COMP-08</code>: EV code signing, NuGet/Marketplace publish, Unity/MAUI mobile player CI) remain pending</li>
+                <li>Smaller community footprint than 20-year-old commercial incumbents</li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> Modern .NET 8–11 teams wanting commercial-grade VM, JIT-hook encryption, RASP, and framework-safe tooling at $0 with full MIT source transparency and cross-platform CI.</div>
+        </article>
+
+        <article class="vendor-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">.NET Reactor 7.7.x</h3>
+              <div class="vendor-meta">Eziriz &bull; Established 2004 &bull; Windows Tooling</div>
+            </div>
+            <span class="vendor-price">$249 / $549 CI</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Strengths</h4>
+              <ul>
+                <li>Broadest all-in-one commercial suite: NecroBit, rebuilt AOT-capable VM (7.7.0), native EXE stub, x86 Pre-JIT</li>
+                <li>Built-in licensing/DRM SDK (RSA-3072 keys, hardware locks, trials)</li>
+                <li>Mature VS + Rider add-ins, official GitHub Action &amp; Azure DevOps task</li>
+                <li>Full .NET 11, Blazor, Unity, and ReadyToRun cross-assembly obfuscation</li>
+                <li>Battle-tested 20+ year track record (NDepend's May 2026 pick)</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Trade-Offs</h4>
+              <ul>
+                <li><strong>Windows-only</strong> CLI and GUI — cannot run natively on Linux/macOS CI runners</li>
+                <li>Single-developer $249 license prohibits build-server/CI usage ($549 Company required)</li>
+                <li>No Roslyn source-level obfuscation mode or built-in Reflection Risk Analyzer UI</li>
+                <li>High-profile target with historical public unpackers for older versions</li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> Windows-centric commercial ISVs who want an all-in-one obfuscator + built-in HWID licensing SDK + Rider/VS plugins at modest perpetual pricing.</div>
+        </article>
+
+        <article class="vendor-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">Babel Obfuscator 12.3</h3>
+              <div class="vendor-meta">babelfor.net &bull; Established 2006 &bull; Enterprise / Ultimate</div>
+            </div>
+            <span class="vendor-price">&euro;350 / &euro;1,250</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Strengths</h4>
+              <ul>
+                <li>Native <code>net11.0</code> CLI &amp; MSBuild task across Windows, Linux, and macOS (Ultimate)</li>
+                <li>Managed VM + AES code encryption + 12.3 integrity encryption without a native stub</li>
+                <li>Broad framework list including MAUI, Blazor, UWP, nanoFramework &amp; Mono</li>
+                <li>Extensible plugin encryptors, dynamic proxies, and mapping files</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Trade-Offs</h4>
+              <ul>
+                <li>Steep SKU split: cheap €350 Enterprise omits VM, NuGet, and Linux/macOS runners</li>
+                <li>Code encryption documented as unsupported on MAUI and Blazor</li>
+                <li>Licensing requires a separate Babel Licensing SKU</li>
+                <li>No native EXE packer, JIT hooks, or Pre-JIT native offload</li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> Teams requiring cross-platform Linux/macOS CI with a pure-managed VM and vendor-backed commercial support contracts.</div>
+        </article>
+
+        <article class="vendor-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">Eazfuscator.NET 2026.3</h3>
+              <div class="vendor-meta">Gapotchenko &bull; Established 2007 &bull; Single / Site</div>
+            </div>
+            <span class="vendor-price">$399 / $1,699</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Strengths</h4>
+              <ul>
+                <li>Smoothest "install NuGet and forget" MSBuild UX with VS 2026 &amp; Rider 2026.2 add-ins</li>
+                <li>Per-build polymorphic code &amp; data virtualization with XAML renaming</li>
+                <li>Full .NET 11, Unity/MonoGame, MAUI, Blazor, plus Linux &amp; macOS host support (2026.1–2)</li>
+                <li>Deterministic obfuscation available on the Site License</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Trade-Offs</h4>
+              <ul>
+                <li><strong>No standard mapping files</strong> (uses encrypted symbols; leaks original name length)</li>
+                <li>No dedicated anti-debug, anti-tamper, RASP, or native packer/JIT hooks</li>
+                <li>Single-seat license is capped at 16 CPU cores; deterministic builds gated behind $1,699 Site</li>
+                <li>Assembly embedding incompatible with NativeAOT</li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> Small-to-mid teams prioritizing zero-friction IDE/NuGet integration and VM protection who are comfortable with encrypted-symbol decoding.</div>
+        </article>
+
+        <article class="vendor-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">Dotfuscator Professional 7.8</h3>
+              <div class="vendor-meta">PreEmptive (Idera) &bull; Established 2003 &bull; Enterprise Subscription</div>
+            </div>
+            <span class="vendor-price">~$2k–$4.2k+/yr</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Strengths</h4>
+              <ul>
+                <li>Deepest enterprise RASP portfolio (anti-debug, tamper, root/emulator, Shelf Life, custom responses)</li>
+                <li>Mature Overload Induction, cross-platform CLI, Avalonia &amp; Blazor support (7.8.0)</li>
+                <li>Full MAUI coverage (Android, iOS, WinUI 3, Mac Catalyst, Tizen)</li>
+                <li>Visual Studio integration and long enterprise compliance pedigree</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Trade-Offs</h4>
+              <ul>
+                <li><strong>No code virtualization, no method IL encryption, no native packing</strong></li>
+                <li>High opaque quote-only subscription pricing with steep historical renewals</li>
+                <li>No public .NET 11 support statement as of December 2026</li>
+                <li>Community Edition is strictly personal-use, rename-only, no MSBuild</li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> Regulated enterprises with existing PreEmptive contracts that prioritize mobile/MAUI RASP telemetry over IL virtualization.</div>
+        </article>
+
+        <article class="vendor-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">SmartAssembly Pro 8.5</h3>
+              <div class="vendor-meta">Redgate &bull; Established 2004 &bull; Annual Subscription</div>
+            </div>
+            <span class="vendor-price">~$777–$1.2k/yr</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Strengths</h4>
+              <ul>
+                <li>Standout integrated <strong>automated crash reporting &amp; feature-usage analytics</strong></li>
+                <li>Clean, reliable renaming, control flow, string/resource encryption, merge &amp; prune</li>
+                <li>Full .NET 11 support (8.5.2), MSBuild/Azure DevOps &amp; Redgate suite UX</li>
+                <li>Automatic stack-trace decoding tightly paired with its crash portal</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Trade-Offs</h4>
+              <ul>
+                <li><strong>No virtualization, no anti-debug, no native packing, no licensing SDK</strong></li>
+                <li>Windows-only build tool; limited MAUI / Blazor / Unity / NativeAOT story</li>
+                <li>Per-user annual subscription creates high 5-year TCO for multi-dev teams</li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> Windows desktop teams already in the Redgate ecosystem that want integrated crash analytics alongside solid baseline obfuscation.</div>
+        </article>
+
+        <article class="vendor-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">ArmDot 2026.8</h3>
+              <div class="vendor-meta">Softanics &bull; Established ~2018 &bull; Perpetual + 50% Renewal</div>
+            </div>
+            <span class="vendor-price">$499 / $1,799</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Strengths</h4>
+              <ul>
+                <li>Cross-platform Windows/Linux/macOS CLI + NuGet/MSBuild attribute workflow</li>
+                <li>Unique per-build VM + virtualized built-in licensing (HWID, RSA serials, trials)</li>
+                <li>Windows BoxedApp application virtualization for embedding unmanaged DLLs</li>
+                <li>Full .NET 11 (2026.7) and Unity name-preservation support</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Trade-Offs</h4>
+              <ul>
+                <li>No metadata pruning, no dedicated anti-debug, anti-tamper remains experimental</li>
+                <li>No assembly merging or source-level obfuscation</li>
+                <li>50%/yr renewal cost adds up rapidly over 5 years</li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> ISVs needing Linux CI + VM protection + built-in HWID licensing in a single commercial purchase without Eziriz's Windows-only tool constraint.</div>
+        </article>
+
+        <article class="vendor-card">
+          <div class="vendor-top">
+            <div>
+              <h3 class="vendor-name">Secondary Commercial: Agile.NET &amp; DNGuard HVM</h3>
+              <div class="vendor-meta">SecureTeam (Agile.NET 6.6) &bull; V.I.P. Protection (DNGuard 4.9.8)</div>
+            </div>
+            <span class="vendor-price">$795–$1,299+</span>
+          </div>
+          <div class="pros-cons">
+            <div class="pros">
+              <h4>Where They Fit</h4>
+              <ul>
+                <li><strong>DNGuard HVM ($1,299 Ent.):</strong> JIT-level encrypted pseudocode execution designed to break reflection less; 4.9.8 adds .NET 11 RC3</li>
+                <li><strong>Agile.NET ($795):</strong> Historical NinjaTrader / trading-plugin niche with custom VM + IL encryption</li>
+              </ul>
+            </div>
+            <div class="cons">
+              <h4>Why Not Top Picks</h4>
+              <ul>
+                <li><strong>DNGuard:</strong> $1,299 Enterprise is 5&times; Reactor; $899 Pro omits HVM; Windows-centric with narrow ecosystem</li>
+                <li><strong>Agile.NET:</strong> No datable 2026 release; public 2026 generic devirtualizer exists for <code>AgileDotNet.VMRuntime.dll</code></li>
+              </ul>
+            </div>
+          </div>
+          <div class="best-for"><strong>Best for:</strong> Existing legacy contracts only; new teams are better served by Obfy, .NET Reactor, Babel Ultimate, or Eazfuscator.NET.</div>
+        </article>
+      </div>
+    </section>
+
+    <!-- DECISION GUIDE & HONEST GAPS -->
+    <section id="decision">
+      <div class="section-head">
+        <div>
+          <h2>Decision Guide &amp; Remaining Honest Gaps</h2>
+          <p class="section-desc">Match your team's real constraints to the right tool — and review what Obfy still has open in <code>COMP-08</code>.</p>
+        </div>
+      </div>
+
+      <div class="split-grid">
+        <div class="table-wrap">
+          <table style="min-width: 540px;">
+            <thead>
+              <tr>
+                <th>Team Scenario</th>
+                <th>Top Recommendation</th>
+                <th>Why</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="feat-name">Modern .NET 8–11 app, strong VM + JIT hooks, $0 budget</td>
+                <td><span class="pill yes">Obfy</span></td>
+                <td>Native C11 VM, 4-RID JIT hooks, RASP, private PDBs, Reflection Risk Analyzer, MIT license.</td>
+              </tr>
+              <tr>
+                <td class="feat-name">Linux / macOS CI with native packing &amp; reproducible builds</td>
+                <td><span class="pill yes">Obfy</span> or Babel Ult.</td>
+                <td>Obfy packs <code>linux-x64</code>/<code>osx-arm64</code> &amp; supports <code>--reproducible</code> for $0; Babel Ultimate if vendor SLA needed.</td>
+              </tr>
+              <tr>
+                <td class="feat-name">Windows ISV needing built-in HWID licensing + Rider/VS UI</td>
+                <td><strong>.NET Reactor</strong></td>
+                <td>All-in-one NecroBit/VM + RSA-3072 licensing SDK + mature IDE plugins ($549 Company for CI).</td>
+              </tr>
+              <tr>
+                <td class="feat-name">Blazor WASM / NativeAOT / WinUI 3 / WPF BAML</td>
+                <td><span class="pill yes">Obfy</span> or Reactor</td>
+                <td>Obfy handles Webcil v0/v1 (Playwright E2E verified), static VM, WPF BAML, and WinUI <code>.xbf</code> v2 rewriting.</td>
+              </tr>
+              <tr>
+                <td class="feat-name">Source-level (pre-compilation) C# obfuscation</td>
+                <td><span class="pill unique">Obfy</span></td>
+                <td>Only tool in the comparison with a 6-pass <code>.csproj</code>-aware Roslyn source pipeline.</td>
+              </tr>
+              <tr>
+                <td class="feat-name">Integrated crash analytics &amp; usage telemetry SaaS</td>
+                <td><strong>SmartAssembly Pro</strong></td>
+                <td>Purpose-built crash portal + auto stack-trace decoding; pair Obfy with Sentry/AppCenter if open-source preferred.</td>
+              </tr>
+              <tr>
+                <td class="feat-name">Mobile MAUI (iOS / Android) with enterprise RASP compliance</td>
+                <td><strong>Dotfuscator Pro</strong></td>
+                <td>Vendor-supported Android/iOS root/jailbreak RASP and formal enterprise SLA.</td>
+              </tr>
+              <tr>
+                <td class="feat-name">Unity Editor plugin + UPM / mobile player workflow</td>
+                <td><strong>.NET Reactor</strong> / Eazfuscator / BitMono</td>
+                <td>Obfy generates <code>link.xml</code> + <code>UnityIl2Cpp</code> profile, but lacks a Unity Editor plugin and player CI.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="card" id="gaps">
+          <h3 style="margin:0 0 0.25rem; font-size:1.12rem;">Obfy's Remaining Honest Gaps</h3>
+          <p class="section-desc" style="margin-top:0;">Tracked openly in <code>docs/Roadmap.md</code> so teams evaluate with zero surprises.</p>
+          <ul class="gap-list">
+            <li class="gap-item">
+              <strong>COMP-08: Enterprise Distribution &amp; Trust (Open)</strong>
+              <span>EV/OV Authenticode code signing for <code>ObfySetup</code>, CLI, and <code>Obfy.NativeHost</code>; publishing <code>Obfy.MSBuild</code> &amp; <code>Obfy.Attributes</code> to NuGet.org; VS Code <code>.vsix</code> Marketplace listing; and an official GitHub Action.</span>
+            </li>
+            <li class="gap-item">
+              <strong>Real Mobile / Game Player CI</strong>
+              <span>Unity Development Player (Mono/IL2CPP) and MAUI iOS/Android device builds remain recipe/stub-tested rather than end-to-end CI jobs (Blazor WASM browser E2E and Windows MAUI are verified).</span>
+            </li>
+            <li class="gap-item">
+              <strong>Visual Studio &amp; Rider Native Plugins</strong>
+              <span>Intentionally dropped (<code>DX-02</code>/<code>DX-04</code>) in favor of <code>Obfy.MSBuild</code>, CLI, Desktop UI, and VS Code (<code>DX-03</code>); <code>.sln</code>/<code>.slnx</code>/<code>.csproj</code> files remain first-class inputs.</span>
+            </li>
+            <li class="gap-item">
+              <strong>Out-of-Scope ISV Add-Ons</strong>
+              <span>Built-in HWID license/trial DRM SDKs (use dedicated licensing services), hosted crash-reporting SaaS (use Sentry/Application Insights + <code>obfy decode-trace</code>), and kernel-mode anti-cheat drivers remain intentionally outside scope.</span>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <div>
+        <strong>Obfy Commercial Comparison</strong> &mdash; Generated from verified codebase capabilities through <code>COMP-07</code> and <code>docs/Competitive-Analysis.md</code> (December 2026).
+      </div>
+      <div>
+        Self-contained HTML &bull; Zero external assets &bull; Print-ready
+      </div>
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      // Theme toggle
+      const html = document.documentElement;
+      const themeBtn = document.getElementById('themeToggle');
+      const savedTheme = localStorage.getItem('obfy-comp-theme');
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        html.setAttribute('data-theme', savedTheme);
+      }
+      function syncThemeBtn() {
+        const isDark = html.getAttribute('data-theme') !== 'light';
+        themeBtn.textContent = isDark ? 'Light Mode' : 'Dark Mode';
+      }
+      syncThemeBtn();
+      themeBtn.addEventListener('click', () => {
+        const next = html.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+        html.setAttribute('data-theme', next);
+        localStorage.setItem('obfy-comp-theme', next);
+        syncThemeBtn();
+      });
+
+      // Scoreboard data
+      const rubrics = {
+        r15: {
+          max: 15,
+          summary: 'Exact 15-point rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to 12.5/15 (#3 overall).',
+          rows: [
+            { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3' },
+            { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250', score: 13.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 2 &bull; Int 2' },
+            { name: 'Obfy (main / COMP-07)', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 12.5, parts: 'Core 6 &bull; Adv 3 &bull; Plat 2.5 &bull; Int 1', highlight: true },
+            { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699', score: 12.0, parts: 'Core 5.5 &bull; Adv 1 &bull; Plat 2.5 &bull; Int 3' },
+            { name: 'Dotfuscator Pro 7.8', sub: 'PreEmptive &middot; Quote (~$2k–$4.2k/yr)', score: 9.0, parts: 'Core 4 &bull; Adv 2 &bull; Plat 1 &bull; Int 2' },
+            { name: 'SmartAssembly Pro 8.5', sub: 'Redgate &middot; ~$777–$1.2k/yr', score: 9.0, parts: 'Core 5 &bull; Adv 1 &bull; Plat 1 &bull; Int 2' },
+            { name: 'ArmDot 2026.8', sub: 'Softanics &middot; $499 / $1,799', score: 9.0, parts: 'Core 4 &bull; Adv 2 &bull; Plat 2 &bull; Int 1' }
+          ]
+        },
+        r24: {
+          max: 24,
+          summary: 'Extended 24-point 2026 rubric adding 9 high-impact production capabilities: Native Packing / JIT Hooks, Pre-JIT Native Offload, RASP & Shelf-Life, Stack-Trace Decoder & Private PDBs, Framework Auto-Exclusions & Risk Analysis, Declarative Attributes/Selectors, Reproducible Builds, Solution-Wide IVT Closure, and XAML/BAML/XBF + Source Mode.',
+          rows: [
+            { name: 'Obfy (main / COMP-07)', sub: 'MIT &middot; $0 &middot; Native C11 VM + 4-RID JIT + RASP + Source', score: 21.5, parts: 'Base 12.5 &bull; 2026 Extras 9.0/9', highlight: true },
+            { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI &middot; +Licensing SDK', score: 19.5, parts: 'Base 15.0 &bull; 2026 Extras 4.5/9' },
+            { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250 &middot; Cross-Platform', score: 16.5, parts: 'Base 13.0 &bull; 2026 Extras 3.5/9' },
+            { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699 Site', score: 16.0, parts: 'Base 12.0 &bull; 2026 Extras 4.0/9' },
+            { name: 'Dotfuscator Pro 7.8', sub: 'PreEmptive &middot; Enterprise RASP Leader', score: 14.0, parts: 'Base 9.0 &bull; 2026 Extras 5.0/9' },
+            { name: 'SmartAssembly Pro 8.5', sub: 'Redgate &middot; Crash Analytics Leader', score: 11.5, parts: 'Base 9.0 &bull; 2026 Extras 2.5/9' },
+            { name: 'ArmDot 2026.8', sub: 'Softanics &middot; $499 / $1,799 &middot; +Licensing', score: 11.5, parts: 'Base 9.0 &bull; 2026 Extras 2.5/9' }
+          ]
+        }
+      };
+
+      const scoreRowsEl = document.getElementById('scoreRows');
+      const rubricSummaryEl = document.getElementById('rubricSummary');
+      const r15Btn = document.getElementById('rubric15Btn');
+      const r24Btn = document.getElementById('rubric24Btn');
+
+      function renderRubric(key) {
+        const data = rubrics[key];
+        rubricSummaryEl.textContent = data.summary;
+        let lastScore = null;
+        let currentRank = 0;
+        scoreRowsEl.innerHTML = data.rows.map((r, idx) => {
+          if (r.score !== lastScore) {
+            currentRank = idx + 1;
+            lastScore = r.score;
+          }
+          const pct = Math.round((r.score / data.max) * 100);
+          return `
+            <div class="score-row ${r.highlight ? 'highlight' : ''}">
+              <div class="rank-num">#${currentRank}</div>
+              <div>
+                <div class="tool-title">${r.name}</div>
+                <div class="tool-sub">${r.sub}</div>
+              </div>
+              <div>
+                <div class="bar-track"><div class="bar-fill" style="width:${pct}%"></div></div>
+                <div class="score-breakdown">${r.parts}</div>
+              </div>
+              <div class="score-val">${r.score.toFixed(1)} / ${data.max}</div>
+            </div>
+          `;
+        }).join('');
+      }
+      renderRubric('r15');
+
+      r15Btn.addEventListener('click', () => {
+        r15Btn.classList.add('active'); r15Btn.setAttribute('aria-selected', 'true');
+        r24Btn.classList.remove('active'); r24Btn.setAttribute('aria-selected', 'false');
+        renderRubric('r15');
+      });
+      r24Btn.addEventListener('click', () => {
+        r24Btn.classList.add('active'); r24Btn.setAttribute('aria-selected', 'true');
+        r15Btn.classList.remove('active'); r15Btn.setAttribute('aria-selected', 'false');
+        renderRubric('r24');
+      });
+
+      // Feature Matrix Data
+      // Cell format: [status, label, note?] where status in: yes | partial | unique | recipe | no
+      const matrixData = [
+        // CORE
+        { cat: 'core', name: 'Symbol Renaming (Unicode / Seq / Hash / Random)', cells: [
+          ['yes', 'Yes', '4 modes + generic params + internal virtuals'],
+          ['yes', 'Yes', 'AI Optimize Renaming (7.7)'],
+          ['yes', 'Yes', 'Unicode / flat / overloaded'],
+          ['yes', 'Yes', 'Encrypted symbol names'],
+          ['yes', 'Yes', 'Unreadable / sequential'],
+          ['yes', 'Yes', 'ASCII / Unicode'],
+          ['yes', 'Yes', 'Names obfuscation']
+        ]},
+        { cat: 'core', name: 'Overload Induction', cells: [
+          ['yes', 'Yes', 'Distinct signature collapsing'],
+          ['yes', 'Yes', 'Method overload reuse'],
+          ['yes', 'Yes', 'Overloaded renaming'],
+          ['yes', 'Yes', 'Signature-aware'],
+          ['yes', 'Yes', 'Patented'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'core', name: 'String Encryption', cells: [
+          ['yes', 'Yes', 'AES-256 / salted ARX / inline / unmanaged RVA'],
+          ['yes', 'Yes', 'Fast decryption (7.7)'],
+          ['yes', 'Yes', 'XOR + HASH + integrity key'],
+          ['yes', 'Yes', 'Encrypted string pool'],
+          ['yes', 'Yes', '7.8 "AI-Resistant"'],
+          ['yes', 'Yes', 'Encoded / compressed'],
+          ['yes', 'Yes', 'HideStrings']
+        ]},
+        { cat: 'core', name: 'Constant / Value Encryption & MBA', cells: [
+          ['yes', 'Yes', 'ARX / AES-256 + Int32/Int64 multi-level MBA'],
+          ['yes', 'Yes', 'Constant hiding'],
+          ['yes', 'Yes', 'Value encryption'],
+          ['partial', 'Partial', 'Via VM / data virtualization'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'core', name: 'Control Flow Flattening & Outlining', cells: [
+          ['yes', 'Yes', 'Switch/Affine/Feistel2 + mod-2^32 predicates + OutlineMethods'],
+          ['yes', 'Yes', 'CF + opaque predicates'],
+          ['yes', 'Yes', '8 CF algorithms'],
+          ['yes', 'Yes', 'CF obfuscation'],
+          ['yes', 'Yes', 'CF + deterministic'],
+          ['yes', 'Yes', 'Basic / strong CF'],
+          ['yes', 'Yes', 'CF obfuscation']
+        ]},
+        { cat: 'core', name: 'Reference Proxy / Call Hiding', cells: [
+          ['yes', 'Yes', 'CSPRNG _ftn/_fm tables, arg permutation & external proxies'],
+          ['yes', 'Yes', 'Hide method calls'],
+          ['yes', 'Yes', 'Dynamic proxy'],
+          ['yes', 'Yes', 'Call hiding'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Reference dynamic proxy'],
+          ['yes', 'Yes', 'Call virtualization']
+        ]},
+        { cat: 'core', name: 'Resource Encryption', cells: [
+          ['yes', 'Yes', 'Hashed names + per-resource SHA-256 keys'],
+          ['yes', 'Yes', 'Compress & encrypt'],
+          ['yes', 'Yes', 'Resource encryption'],
+          ['yes', 'Yes', 'Resource encryption'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Compress & encrypt'],
+          ['yes', 'Yes', 'Embedded resources']
+        ]},
+        { cat: 'core', name: 'Metadata Removal & Pruning', cells: [
+          ['yes', 'Yes', 'Param names, attrs, docs, nullability & unreachable prune'],
+          ['yes', 'Yes', 'Metadata reduction'],
+          ['yes', 'Yes', 'Dead code & metadata'],
+          ['yes', 'Yes', 'Metadata & doc stripping'],
+          ['yes', 'Yes', 'Pruning + metadata'],
+          ['yes', 'Yes', 'Pruning'],
+          ['no', '—']
+        ]},
+
+        // ADVANCED & NATIVE
+        { cat: 'advanced', name: 'Code Virtualization (Managed + Native VM)', cells: [
+          ['yes', 'Yes', 'Native C11 VM (4 RIDs, ONV1 AES-GCM) + Tier-3+ polymorphic VM (125 ops, .ctor, Nullable, filter EH, open generics)'],
+          ['yes', 'Yes', 'AOT-capable VM + Integrity Virt (7.7)'],
+          ['yes', 'Yes', 'Ultimate managed VM (no MAUI/Blazor)'],
+          ['yes', 'Yes', 'Polymorphic VM per build'],
+          ['no', '—', 'Not offered'],
+          ['no', '—', 'Not offered'],
+          ['yes', 'Yes', 'Unique VM per build']
+        ]},
+        { cat: 'advanced', name: 'Method IL Encryption & Native JIT Hooks', cells: [
+          ['yes', 'Yes', 'ARX v2 + generics + lazy + 4-RID JIT hook (Win/Linux/macOS)'],
+          ['yes', 'Yes', 'NecroBit (cross-platform)'],
+          ['yes', 'Yes', 'Ultimate MSIL encryption'],
+          ['partial', 'Partial', 'Via VM'],
+          ['no', '—'],
+          ['no', '—'],
+          ['partial', 'Partial', 'Via VM']
+        ]},
+        { cat: 'advanced', name: 'Native Packing & Polymorphic Host Stub', cells: [
+          ['yes', 'Yes', '4-RID native EXE + polymorphic KDF + single-file bundle'],
+          ['yes', 'Yes', 'Native EXE stub'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['partial', 'Partial', 'Windows BoxedApp app virt.']
+        ]},
+        { cat: 'advanced', name: 'Pre-JIT Native Code Offloading', cells: [
+          ['yes', 'Yes', 'Opt-in x64 + ARM64 W^X emitter (int + scalar float/double + MBA)'],
+          ['yes', 'Yes', 'Native x86 Pre-JIT'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'advanced', name: 'Anti-Debug', cells: [
+          ['yes', 'Yes', 'ntdll/TracerPid/sysctl/StartupHooks + stealth tainting + anti-hook'],
+          ['yes', 'Yes', 'Anti-debug checks'],
+          ['yes', 'Yes', 'Anti-debug'],
+          ['no', '—'],
+          ['yes', 'Yes', 'RASP debug check'],
+          ['no', '—'],
+          ['partial', 'Partial', 'Implicit via VM']
+        ]},
+        { cat: 'advanced', name: 'Anti-Tamper & Integrity-Bound Keys', cells: [
+          ['yes', 'Yes', 'SHA-256 + Authenticode-safe + verifyInMemoryIl + key bridge'],
+          ['yes', 'Yes', 'Anti-tamper + Integrity Virt'],
+          ['yes', 'Yes', '12.3 Integrity Encryption'],
+          ['no', '—'],
+          ['yes', 'Yes', 'RASP tamper check'],
+          ['yes', 'Yes', 'Pro edition tamper'],
+          ['partial', 'Partial', 'Experimental']
+        ]},
+        { cat: 'advanced', name: 'Anti-Dump & External Dumper Hardening', cells: [
+          ['unique', 'Unique', 'PE wipe + dbghelp/dbgcore ARM64/x64 + Windows DACL + RLIMIT_CORE=0'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'advanced', name: 'Watermarking (Attribute + Steganographic)', cells: [
+          ['yes', 'Yes', 'Attribute + HMAC-SHA256 HasFieldRVA stego payload'],
+          ['yes', 'Yes', 'Binary watermark'],
+          ['no', '—'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Watermark'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+
+        // RASP & DIAGNOSTICS
+        { cat: 'enterprise', name: 'Application-Aware RASP Callbacks', cells: [
+          ['yes', 'Yes', '[ObfyRaspCallback] + protection.rasp for Debug/Tamper/Expiry'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Full RASP + custom actions'],
+          ['partial', 'Partial', 'Tamper (Pro)'],
+          ['no', '—']
+        ]},
+        { cat: 'enterprise', name: 'Shelf-Life / Expiration & Rollback Checks', cells: [
+          ['yes', 'Yes', 'XOR-split UTC expiry, 24h rollback detection, pre-expiry warning'],
+          ['yes', 'Yes', 'Via licensing SDK'],
+          ['partial', 'Partial', 'Separate Babel Licensing'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Shelf Life check'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Via licensing SDK']
+        ]},
+        { cat: 'enterprise', name: 'Built-in Licensing / HWID / Trial DRM SDK', cells: [
+          ['no', '—', 'Out of scope (use dedicated license server)'],
+          ['yes', 'Yes', 'RSA-3072 keys, HWID, trials'],
+          ['partial', 'Partial', 'Separate paid SKU'],
+          ['no', '—'],
+          ['no', '—', 'Shelf Life only'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Virtualized HWID/RSA licensing']
+        ]},
+        { cat: 'enterprise', name: 'Hosted Crash / Error Analytics', cells: [
+          ['no', '—', 'Out of scope (pair Sentry + decode-trace)'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Core differentiator'],
+          ['no', '—']
+        ]},
+        { cat: 'enterprise', name: 'Stack-Trace De-obfuscator', cells: [
+          ['yes', 'Yes', 'obfy decode-trace CLI + UI + overload/async/PDB line lookup'],
+          ['yes', 'Yes', 'Stack trace decoder'],
+          ['yes', 'Yes', 'Map decoder tool'],
+          ['yes', 'Yes', 'Key-based decoder (no plain map)'],
+          ['yes', 'Yes', 'Map decoder'],
+          ['yes', 'Yes', 'Integrated with crash portal'],
+          ['no', '—']
+        ]},
+        { cat: 'enterprise', name: 'Remapped Private Portable PDB Emission', cells: [
+          ['yes', 'Yes', 'metadata.emitPrivatePdb with filename-only CodeView record'],
+          ['yes', 'Yes', 'PDB support'],
+          ['yes', 'Yes', 'PDB remapping'],
+          ['yes', 'Yes', 'PDB support'],
+          ['yes', 'Yes', 'Map + PDB'],
+          ['yes', 'Yes', 'PDB for crash reports'],
+          ['partial', 'Partial', 'Debug info fix (AOT)']
+        ]},
+        { cat: 'enterprise', name: 'Framework Auto-Exclusions & Reflection Risk Analyzer', cells: [
+          ['unique', 'Unique', 'EF Core, ASP.NET, SignalR, gRPC, Protobuf, MessagePack, MediatR, LINQ, Avalonia + pre-flight obfy analyze UI/CLI'],
+          ['partial', 'Partial', 'AI Optimize Renaming (7.7)'],
+          ['partial', 'Partial', 'Framework rules'],
+          ['partial', 'Partial', 'Auto-preservation heuristics'],
+          ['partial', 'Partial', 'Framework exclusions'],
+          ['partial', 'Partial', 'Standard exclusions'],
+          ['partial', 'Partial', 'Unity preservation']
+        ]},
+        { cat: 'enterprise', name: 'Deterministic Reproducible Builds (--seed)', cells: [
+          ['yes', 'Yes', 'SHA-256-CTR PRNG, zeroed PE timestamp, deterministic MVID & sorted maps'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Seeded renaming'],
+          ['yes', 'Yes', 'Site License ($1,699) only'],
+          ['yes', 'Yes', 'Deterministic builds'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'enterprise', name: 'Solution-Wide [InternalsVisibleTo] Closure & Merged Maps', cells: [
+          ['unique', 'Unique', 'Cohesive in-set IVT renaming, external-friend protection & [ModuleLabel] merged map decoding'],
+          ['partial', 'Partial', 'Project/merge workflow'],
+          ['partial', 'Partial', 'Multi-assembly / merge'],
+          ['partial', 'Partial', 'Solution config'],
+          ['partial', 'Partial', 'Multi-assembly project'],
+          ['partial', 'Partial', 'Merge / link'],
+          ['no', '—']
+        ]},
+
+        // PLATFORMS & UI
+        { cat: 'platforms', name: '.NET 11 (GA Nov 2026) Support', cells: [
+          ['yes', 'Yes', 'net11.0 + netstandard2.0@net11.0 startup matrix'],
+          ['yes', 'Yes', '7.7.0+ full .NET 11'],
+          ['yes', 'Yes', '12.3.0 native net11.0'],
+          ['yes', 'Yes', '2026.3 full .NET 11'],
+          ['no', '—', 'No public statement (Dec 2026)'],
+          ['yes', 'Yes', '8.5.2 full .NET 11'],
+          ['yes', 'Yes', '2026.7+ .NET 11']
+        ]},
+        { cat: 'platforms', name: '.NET 10 LTS & .NET Framework 4.x', cells: [
+          ['yes', 'Yes', 'net461–net11.0'],
+          ['yes', 'Yes', 'Framework 2.0–.NET 11'],
+          ['yes', 'Yes', 'Framework–.NET 11'],
+          ['yes', 'Yes', 'Framework–.NET 11'],
+          ['yes', 'Yes', 'Framework–.NET 10'],
+          ['yes', 'Yes', 'Framework–.NET 11'],
+          ['yes', 'Yes', 'Framework–.NET 11']
+        ]},
+        { cat: 'platforms', name: 'Blazor WebAssembly (Webcil .wasm)', cells: [
+          ['yes', 'Yes', 'Webcil v0/v1 unwrap/rewrap + static VM + Playwright browser E2E'],
+          ['yes', 'Yes', 'Blazor supported'],
+          ['yes', 'Yes', 'No code encryption'],
+          ['partial', 'Partial', 'Improved in 2026'],
+          ['yes', 'Yes', '7.8.0 Blazor WASM + Web'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'platforms', name: 'NativeAOT Compatibility', cells: [
+          ['yes', 'Yes', 'NativeAot profile + static VM + InlineStrings + MBA + PublishAot CI'],
+          ['yes', 'Yes', 'AOT-safe VM (7.7.1)'],
+          ['no', '—'],
+          ['partial', 'Partial', 'Embedding incompatible'],
+          ['partial', 'Partial', 'Preview notes (7.6)'],
+          ['no', '—'],
+          ['partial', 'Partial', 'Debug info fix']
+        ]},
+        { cat: 'platforms', name: 'Unity (Mono / IL2CPP)', cells: [
+          ['partial', 'Partial', 'UnityIl2Cpp profile + static VM + link.xml gen (no Editor plugin/player CI)'],
+          ['yes', 'Yes', 'Unity supported'],
+          ['no', '—', 'Not listed on main page'],
+          ['yes', 'Yes', 'Unity / MonoGame'],
+          ['no', '—'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Unity name preservation']
+        ]},
+        { cat: 'platforms', name: 'MAUI (Desktop + iOS / Android)', cells: [
+          ['partial', 'Partial', 'Windows MAUI tested + XAML rewrite; iOS/Android CI untested'],
+          ['partial', 'Partial', 'Timing/integration notes'],
+          ['yes', 'Yes', 'No code encryption'],
+          ['yes', 'Yes', 'MAUI supported'],
+          ['yes', 'Yes', 'Android/iOS/WinUI/Mac/Tizen'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'platforms', name: 'XAML / BAML / WinUI XBF v2 / Avalonia AXAML', cells: [
+          ['yes', 'Yes', 'WPF BAML, .xaml, WinUI .xbf v2 rewriting + Avalonia AXAML auto-preservation'],
+          ['yes', 'Yes', 'XAML/BAML'],
+          ['yes', 'Yes', 'BAML / XAML'],
+          ['yes', 'Yes', 'XAML renaming'],
+          ['yes', 'Yes', 'WPF/UWP/Avalonia (7.8)'],
+          ['partial', 'Partial', 'WPF XAML'],
+          ['partial', 'Partial', 'Limited']
+        ]},
+        { cat: 'platforms', name: 'Cross-Platform Build Host (Win / Linux / macOS)', cells: [
+          ['yes', 'Yes', 'CLI + MSBuild + 4-RID native host on Win/Linux/macOS (GUI is Windows)'],
+          ['no', '—', 'Windows-only tool'],
+          ['yes', 'Yes', 'Ultimate only (€1,250)'],
+          ['yes', 'Yes', 'Win / Linux / macOS (2026)'],
+          ['yes', 'Yes', 'Cross-platform CLI (GUI Win)'],
+          ['no', '—', 'Windows-only tool'],
+          ['yes', 'Yes', 'Win / Linux / macOS']
+        ]},
+
+        // TOOLING & BUILD
+        { cat: 'tooling', name: 'MSBuild PackageReference Integration', cells: [
+          ['yes', 'Yes', 'Obfy.MSBuild (build + buildTransitive targets, CI-tested)'],
+          ['yes', 'Yes', 'MSBuild / VS'],
+          ['yes', 'Yes', 'Ultimate NuGet'],
+          ['yes', 'Yes', 'Smoothest NuGet UX'],
+          ['yes', 'Yes', 'MSBuild targets'],
+          ['yes', 'Yes', 'MSBuild task'],
+          ['yes', 'Yes', 'ArmDot.Engine.MSBuildTasks']
+        ]},
+        { cat: 'tooling', name: 'Declarative Attributes & Metadata Selector Rules', cells: [
+          ['yes', 'Yes', 'Zero-dep Obfy.Attributes (auto-stripped) + rules by attr/base/iface/visibility'],
+          ['yes', 'Yes', '[Obfuscation] + project rules'],
+          ['yes', 'Yes', 'Attributes + XML rules'],
+          ['yes', 'Yes', 'Attribute-first config'],
+          ['yes', 'Yes', '[Obfuscation] + rules'],
+          ['yes', 'Yes', 'Attributes + project'],
+          ['yes', 'Yes', 'ArmDot attributes']
+        ]},
+        { cat: 'tooling', name: 'IDE Extensions (VS / Rider / VS Code)', cells: [
+          ['partial', 'Partial', 'VS Code TaskProvider & commands (VS/Rider dropped; .sln/.slnx supported)'],
+          ['yes', 'Yes', 'Visual Studio + Rider'],
+          ['partial', 'Partial', 'Visual Studio'],
+          ['yes', 'Yes', 'VS 2026 + Rider 2026.2'],
+          ['partial', 'Partial', 'Visual Studio'],
+          ['partial', 'Partial', 'Visual Studio'],
+          ['no', '—', 'CLI / GUI / MSBuild']
+        ]},
+        { cat: 'tooling', name: 'Roslyn Source-Level Obfuscation Mode', cells: [
+          ['unique', 'Unique', '6-pass .csproj-aware C# source pipeline (strings, constants, CFG, anti-debug, rename, metadata)'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'tooling', name: 'Assembly Merging, Embedding & Strong-Name Re-Sign', cells: [
+          ['yes', 'Yes', 'Merge + compressed ALC embedding + .snk re-sign + incremental cache'],
+          ['yes', 'Yes', 'Merge, embed, sign, Authenticode'],
+          ['yes', 'Yes', 'Merge, embed, sign'],
+          ['yes', 'Yes', 'Merge, embed, sign'],
+          ['yes', 'Yes', 'Link, sign, incremental'],
+          ['yes', 'Yes', 'Merge, embed, sign'],
+          ['partial', 'Partial', 'Embed (no merge)']
+        ]}
+      ];
+
+      const catLabels = {
+        core: 'Core Obfuscation',
+        advanced: 'Advanced & Native',
+        enterprise: 'RASP & Diagnostics',
+        platforms: 'Platforms & UI',
+        tooling: 'Tooling & Build'
+      };
+
+      let activeCat = 'all';
+      const matrixBody = document.getElementById('matrixBody');
+      const searchInput = document.getElementById('matrixSearch');
+      const diffToggle = document.getElementById('diffOnlyToggle');
+      const tabButtons = document.querySelectorAll('#categoryTabs .tab-btn');
+
+      function renderMatrix() {
+        const q = searchInput.value.trim().toLowerCase();
+        const diffOnly = diffToggle.checked;
+
+        const filtered = matrixData.filter(row => {
+          if (activeCat !== 'all' && row.cat !== activeCat) return false;
+          if (diffOnly) {
+            const statuses = new Set(row.cells.map(c => c[0]));
+            if (statuses.size <= 1) return false;
+          }
+          if (q) {
+            const hay = (row.name + ' ' + catLabels[row.cat] + ' ' + row.cells.map(c => c.join(' ')).join(' ')).toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+        if (filtered.length === 0) {
+          matrixBody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:2rem;color:var(--text-muted);">No capabilities match the current filter.</td></tr>';
+          return;
+        }
+
+        matrixBody.innerHTML = filtered.map(row => {
+          const cellsHtml = row.cells.map((cell, i) => {
+            const [status, label, note] = cell;
+            return `<td class="${i === 0 ? 'col-obfy' : ''}">
+              <span class="pill ${status}">${label}</span>
+              ${note ? `<span class="cell-note">${note}</span>` : ''}
+            </td>`;
+          }).join('');
+          return `<tr>
+            <td>
+              <div class="feat-name">${row.name}</div>
+              <span class="feat-cat">${catLabels[row.cat]}</span>
+            </td>
+            ${cellsHtml}
+          </tr>`;
+        }).join('');
+      }
+      renderMatrix();
+
+      tabButtons.forEach(btn => {
+        btn.addEventListener('click', () => {
+          tabButtons.forEach(b => b.classList.remove('active'));
+          btn.classList.add('active');
+          activeCat = btn.dataset.cat;
+          renderMatrix();
+        });
+      });
+      searchInput.addEventListener('input', renderMatrix);
+      diffToggle.addEventListener('change', renderMatrix);
+
+      // TCO Calculator
+      const devRange = document.getElementById('devCount');
+      const devVal = document.getElementById('devCountVal');
+      const ciBox = document.getElementById('ciNeeded');
+      const renewBox = document.getElementById('stayCurrent');
+      const tcoGrid = document.getElementById('tcoGrid');
+
+      function fmtUsd(n) {
+        return '$' + Math.round(n).toLocaleString('en-US');
+      }
+
+      function renderTco() {
+        const devs = parseInt(devRange.value, 10);
+        const ci = ciBox.checked;
+        const renew = renewBox.checked;
+        const yrs = renew ? 4 : 0;
+        devVal.textContent = devs === 1 ? '1 dev' : `${devs} devs`;
+
+        const models = [
+          {
+            name: 'Obfy (MIT)',
+            obfy: true,
+            cost: 0,
+            sku: 'Unlimited seats + unlimited CI build runners',
+            formula: '$0 Year 1 + $0 Years 2–5'
+          },
+          {
+            name: '.NET Reactor',
+            cost: (ci || devs > 1) ? (549 + 179 * yrs) : (249 + 99 * yrs),
+            sku: (ci || devs > 1) ? 'Company License (unlimited devs + CI)' : 'Single Developer (no CI)',
+            formula: (ci || devs > 1) ? `$549 + ${yrs} × $179/yr` : `$249 + ${yrs} × $99/yr`
+          },
+          {
+            name: 'Eazfuscator.NET',
+            cost: (ci || devs > 2) ? (1699 + 419 * yrs) : (399 * devs + 99 * devs * yrs),
+            sku: (ci || devs > 2) ? 'Site License (removes 16-core cap + deterministic)' : `Single × ${devs} (16-core cap)`,
+            formula: (ci || devs > 2) ? `$1,699 + ${yrs} × $419/yr` : `${devs} × ($399 + ${yrs} × $99/yr)`
+          },
+          {
+            name: 'ArmDot',
+            cost: (devs > 3) ? (1799 + 900 * yrs) : (499 * devs + 250 * devs * yrs),
+            sku: (devs > 3) ? 'Site License' : `Single × ${devs}`,
+            formula: (devs > 3) ? `$1,799 + ${yrs} × ~$900/yr` : `${devs} × ($499 + ${yrs} × ~$250/yr)`
+          },
+          {
+            name: 'Babel Ultimate (Linux/VM)',
+            cost: Math.round((1250 + 550 * yrs) * 1.08),
+            sku: 'Ultimate (~€1,250 + €550/yr maint.)',
+            formula: `~€1,250 + ${yrs} × €550/yr (at 1.08 USD/EUR)`
+          },
+          {
+            name: 'SmartAssembly Pro',
+            cost: 1188 * devs * (1 + yrs),
+            sku: `Annual Subscription × ${devs} user(s)`,
+            formula: `${devs} × ~$1,188/yr × ${1 + yrs} yr(s)`
+          },
+          {
+            name: 'Dotfuscator Professional',
+            cost: 2800 * devs * (1 + yrs),
+            sku: `Quote-Only Enterprise Sub × ${devs} seat(s)`,
+            formula: `${devs} × ~$2,800/yr midpoint × ${1 + yrs} yr(s)`
+          }
+        ];
+
+        tcoGrid.innerHTML = models.map(m => `
+          <div class="tco-card ${m.obfy ? 'obfy' : ''}">
+            <div class="tco-head">
+              <strong>${m.name}</strong>
+              <span class="tco-price">${fmtUsd(m.cost)}</span>
+            </div>
+            <div class="tco-detail">${m.sku}</div>
+            <div class="tco-detail" style="font-family:var(--mono);font-size:0.74rem;margin-top:0.25rem;">${m.formula}</div>
+          </div>
+        `).join('');
+      }
+
+      renderTco();
+      devRange.addEventListener('input', renderTco);
+      ciBox.addEventListener('change', renderTco);
+      renewBox.addEventListener('change', renderTco);
+    })();
+  </script>
+</body>
+</html>

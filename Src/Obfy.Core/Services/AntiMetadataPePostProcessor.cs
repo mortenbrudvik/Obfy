@@ -93,7 +93,7 @@ public sealed class AntiMetadataPePostProcessor : IPePostProcessor
         var stub = pe.AsSpan(DosHeaderEnd, peOff - DosHeaderEnd);
         do
         {
-            RandomNumberGenerator.Fill(stub);
+            ObfyRandom.Fill(stub);
         }
         while (ContainsAsciiCaseInsensitive(stub, "DOS"u8) || ContainsAsciiCaseInsensitive(stub, "mode"u8));
     }
@@ -223,7 +223,7 @@ public sealed class AntiMetadataPePostProcessor : IPePostProcessor
         {
             chars[0] = '.';
             for (var i = 1; i < chars.Length; i++)
-                chars[i] = SectionAlphabet[RandomNumberGenerator.GetInt32(SectionAlphabet.Length)];
+                chars[i] = SectionAlphabet[ObfyRandom.GetInt32(SectionAlphabet.Length)];
 
             var candidate = new string(chars);
             if (usedNames.Add(candidate))
@@ -279,7 +279,7 @@ public sealed class AntiMetadataPePostProcessor : IPePostProcessor
             return;
 
         for (var k = nulIndex + 1; k < versionSpan.Length; k++)
-            versionSpan[k] = (byte)RandomNumberGenerator.GetInt32(1, 256);
+            versionSpan[k] = (byte)ObfyRandom.GetInt32(1, 256);
     }
 
     private static bool TryRvaToOffset(

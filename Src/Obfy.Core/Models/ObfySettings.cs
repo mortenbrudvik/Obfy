@@ -119,6 +119,19 @@ public class ObfySettings
     public SigningSettings Signing { get; init; } = new();
 
     /// <summary>
+    /// When <see langword="true"/>, replaces per-run CSPRNG randomness, PE timestamps, and MVIDs with a
+    /// deterministic SHA-256-CTR stream derived from <see cref="Seed"/> (or from the input content SHA-256
+    /// when <see cref="Seed"/> is omitted) so repeated builds produce byte-for-byte identical outputs.
+    /// </summary>
+    public bool Reproducible { get; set; } = false;
+
+    /// <summary>
+    /// Optional explicit seed string for <see cref="Reproducible"/> builds (e.g. a commit SHA or release tag).
+    /// Setting a non-whitespace seed automatically activates deterministic reproducible mode.
+    /// </summary>
+    public string? Seed { get; set; }
+
+    /// <summary>
     /// Creates a settings instance for the specified level.
     /// </summary>
     public static ObfySettings ForLevel(ObfuscationLevel level)
@@ -152,7 +165,9 @@ public class ObfySettings
         Inclusions = Inclusions?.Clone()!,
         PostBuildEnabled = PostBuildEnabled,
         RuntimeProfile = RuntimeProfile,
-        Signing = Signing?.Clone()!
+        Signing = Signing?.Clone()!,
+        Reproducible = Reproducible,
+        Seed = Seed
     };
 
     internal static List<string> CloneList(List<string>? source) =>
@@ -664,6 +679,15 @@ public class SymbolRenamingSettings
     /// </summary>
     public bool AutoDetectFrameworks { get; set; } = true;
 
+    /// <summary>
+    /// When <see langword="true"/> (default), preserves friend-visible (<c>internal</c>,
+    /// <c>protected internal</c>, <c>private protected</c>) types and members in assemblies that declare
+    /// <c>[assembly: InternalsVisibleTo("...")]</c> for a friend assembly outside the current obfuscation set.
+    /// Friend assemblies inside the same closed set (<c>.sln</c>/<c>.slnx</c> or multi-assembly closed set)
+    /// are rewritten cohesively so internal symbols remain renamable when all friends are in-set.
+    /// </summary>
+    public bool PreserveInternalsVisibleTo { get; set; } = true;
+
     public SymbolRenamingSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -681,7 +705,8 @@ public class SymbolRenamingSettings
         RenameEntryPoint = RenameEntryPoint,
         RenameInternalVirtuals = RenameInternalVirtuals,
         RewriteXaml = RewriteXaml,
-        AutoDetectFrameworks = AutoDetectFrameworks
+        AutoDetectFrameworks = AutoDetectFrameworks,
+        PreserveInternalsVisibleTo = PreserveInternalsVisibleTo
     };
 }
 

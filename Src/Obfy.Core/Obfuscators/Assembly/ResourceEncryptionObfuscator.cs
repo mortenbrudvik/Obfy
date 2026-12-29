@@ -275,7 +275,7 @@ public class ResourceEncryptionObfuscator : IObfuscator
         var distinctCount = resourceNames.Distinct(StringComparer.Ordinal).Count();
         while (true)
         {
-            var salt = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+            var salt = BinaryPrimitives.ReadInt64LittleEndian(ObfyRandom.GetBytes(8));
             var hashes = new long[resourceNames.Count];
             var unique = new HashSet<long>(distinctCount);
             for (var i = 0; i < resourceNames.Count; i++)

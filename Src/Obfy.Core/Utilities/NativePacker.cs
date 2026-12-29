@@ -1498,9 +1498,9 @@ public static class NativePacker
         if (runtimeConfigSha256.Length != OverlayHeader.HashSize)
             throw new ArgumentException($"Runtimeconfig hash must be {OverlayHeader.HashSize} bytes.", nameof(runtimeConfigSha256));
 
-        var key = RandomNumberGenerator.GetBytes(OverlayHeader.KeySize);
-        var nonce = RandomNumberGenerator.GetBytes(OverlayHeader.NonceSize);
-        var shareA = RandomNumberGenerator.GetBytes(OverlayHeader.KeySize);
+        var key = ObfyRandom.GetBytes(OverlayHeader.KeySize);
+        var nonce = ObfyRandom.GetBytes(OverlayHeader.NonceSize);
+        var shareA = ObfyRandom.GetBytes(OverlayHeader.KeySize);
         var shareB = new byte[OverlayHeader.KeySize];
         var usePolyKdf = (flags & OverlayHeader.FlagPolyKdf) != 0;
         byte[]? polyProgram = null;
@@ -1508,7 +1508,7 @@ public static class NativePacker
         {
             if (usePolyKdf)
             {
-                polyProgram = RandomNumberGenerator.GetBytes(OverlayHeader.PolyKdfSize);
+                polyProgram = ObfyRandom.GetBytes(OverlayHeader.PolyKdfSize);
                 var mask = EvaluatePolyKdfMask(shareA, nonce, bindingHash, polyProgram);
                 try
                 {

@@ -9,6 +9,7 @@ using Obfy.Core.Models.Solution;
 using Obfy.Core.Services;
 using Obfy.Core.Services.Reporting;
 using Obfy.Core.Services.Solution;
+using Obfy.Core.Utilities;
 using Spectre.Console;
 
 namespace Obfy.Console;
@@ -64,6 +65,8 @@ internal static class CliExecutionRunner
         var raspExpirationCallback = parseResult.GetValue(options.RaspExpirationCallbackOption);
         var raspSuppressDefault = parseResult.GetValue(options.RaspSuppressDefaultOption);
         var expires = parseResult.GetValue(options.ExpiresOption);
+        var reproducible = parseResult.GetValue(options.ReproducibleOption);
+        var seed = parseResult.GetValue(options.SeedOption);
 
         try
         {
@@ -112,6 +115,15 @@ internal static class CliExecutionRunner
             if (!string.IsNullOrWhiteSpace(expires))
             {
                 settings.Protection.Rasp.ExpirationDateUtc = expires.Trim();
+            }
+            if (reproducible)
+            {
+                settings.Reproducible = true;
+            }
+            if (!string.IsNullOrWhiteSpace(seed))
+            {
+                settings.Reproducible = true;
+                settings.Seed = seed.Trim();
             }
 
             if (analyze)
@@ -682,6 +694,7 @@ internal static class CliExecutionRunner
         CancellationToken cancellationToken)
     {
         var failed = false;
+        var perModuleMaps = new List<(string Label, IReadOnlyDictionary<string, string> Map)>();
         await AnsiConsole.Progress()
             .AutoClear(false)
             .Columns(
@@ -712,8 +725,8 @@ internal static class CliExecutionRunner
                         {
                             CliConsoleRenderer.DisplaySuccess($"{presentSources.Length} source files", combined);
                             successfulResults.Add((combined, settings));
-                            foreach (var (key, value) in combined.SymbolMap)
-                                allSymbols[key] = value;
+                            if (combined.SymbolMap.Count > 0)
+                                perModuleMaps.Add(("sources", combined.SymbolMap));
                         }
                         else
                         {
@@ -767,11 +780,8 @@ internal static class CliExecutionRunner
                     {
                         CliConsoleRenderer.DisplaySuccess(input.Name, result);
                         successfulResults.Add((result, settings));
-
-                        foreach (var (key, value) in result.SymbolMap)
-                        {
-                            allSymbols[key] = value;
-                        }
+                        if (result.SymbolMap.Count > 0)
+                            perModuleMaps.Add((input.Name, result.SymbolMap));
                     }
                     else
                     {
@@ -780,6 +790,8 @@ internal static class CliExecutionRunner
                     }
                 }
             }).ConfigureAwait(false);
+        foreach (var (key, value) in SymbolMapMerger.Merge(perModuleMaps))
+            allSymbols[key] = value;
         return failed;
     }
 

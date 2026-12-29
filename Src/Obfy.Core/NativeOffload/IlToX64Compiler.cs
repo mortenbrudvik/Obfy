@@ -1,3 +1,4 @@
+using Obfy.Core.Utilities;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using dnlib.DotNet;
@@ -728,14 +729,14 @@ internal static class IlToX64Compiler
         var usedSlots = totalParamCount + localCount + maxStack;
         var maxSlotsAllowed = MaxFrameSize / 8;
         var maxExtraPad = Math.Min(4, Math.Max(0, maxSlotsAllowed - usedSlots));
-        var padSlots = maxExtraPad > 0 ? RandomNumberGenerator.GetInt32(1, maxExtraPad + 1) : 0;
+        var padSlots = maxExtraPad > 0 ? ObfyRandom.GetInt32(1, maxExtraPad + 1) : 0;
         var totalSlots = usedSlots + padSlots;
         var allDisps = new int[totalSlots];
         for (var i = 0; i < totalSlots; i++)
             allDisps[i] = -((i + 1) * 8);
         for (var i = totalSlots - 1; i > 0; i--)
         {
-            var j = RandomNumberGenerator.GetInt32(i + 1);
+            var j = ObfyRandom.GetInt32(i + 1);
             (allDisps[i], allDisps[j]) = (allDisps[j], allDisps[i]);
         }
 
@@ -1074,7 +1075,7 @@ internal static class IlToX64Compiler
                 case Code.Shr_Un:
                     {
                         var is64 = entry.Stack[depth - 2] == NativeStackKind.I8;
-                        var rVal = NonRcxScratchPool[RandomNumberGenerator.GetInt32(NonRcxScratchPool.Length)];
+                        var rVal = NonRcxScratchPool[ObfyRandom.GetInt32(NonRcxScratchPool.Length)];
                         asm.MovR64FromRbp(rVal, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(X64Reg.Rcx, evalDisp[depth - 1]);
                         switch (code)
@@ -1258,12 +1259,12 @@ internal static class IlToX64Compiler
     }
 
     private static X64XmmReg PickScratchXmm() =>
-        ScratchXmmPool[RandomNumberGenerator.GetInt32(ScratchXmmPool.Length)];
+        ScratchXmmPool[ObfyRandom.GetInt32(ScratchXmmPool.Length)];
 
     private static void PickTwoScratchXmms(out X64XmmReg x0, out X64XmmReg x1)
     {
-        var i0 = RandomNumberGenerator.GetInt32(ScratchXmmPool.Length);
-        var i1 = (i0 + 1 + RandomNumberGenerator.GetInt32(ScratchXmmPool.Length - 1)) % ScratchXmmPool.Length;
+        var i0 = ObfyRandom.GetInt32(ScratchXmmPool.Length);
+        var i1 = (i0 + 1 + ObfyRandom.GetInt32(ScratchXmmPool.Length - 1)) % ScratchXmmPool.Length;
         x0 = ScratchXmmPool[i0];
         x1 = ScratchXmmPool[i1];
     }
@@ -1746,7 +1747,7 @@ internal static class IlToX64Compiler
         int value;
         do
         {
-            value = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            value = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
         }
         while (value == 0);
         return value;
@@ -1757,22 +1758,22 @@ internal static class IlToX64Compiler
         long value;
         do
         {
-            value = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+            value = BinaryPrimitives.ReadInt64LittleEndian(ObfyRandom.GetBytes(8));
         }
         while (value == 0);
         return value;
     }
 
     private static X64Reg PickOneFrom(params X64Reg[] regs) =>
-        regs[RandomNumberGenerator.GetInt32(regs.Length)];
+        regs[ObfyRandom.GetInt32(regs.Length)];
 
     private static X64Reg PickScratchReg() =>
-        ScratchRegPool[RandomNumberGenerator.GetInt32(ScratchRegPool.Length)];
+        ScratchRegPool[ObfyRandom.GetInt32(ScratchRegPool.Length)];
 
     private static void PickTwoScratchRegs(out X64Reg r0, out X64Reg r1)
     {
-        var i0 = RandomNumberGenerator.GetInt32(ScratchRegPool.Length);
-        var i1 = (i0 + 1 + RandomNumberGenerator.GetInt32(ScratchRegPool.Length - 1)) % ScratchRegPool.Length;
+        var i0 = ObfyRandom.GetInt32(ScratchRegPool.Length);
+        var i1 = (i0 + 1 + ObfyRandom.GetInt32(ScratchRegPool.Length - 1)) % ScratchRegPool.Length;
         r0 = ScratchRegPool[i0];
         r1 = ScratchRegPool[i1];
     }
@@ -1782,7 +1783,7 @@ internal static class IlToX64Compiler
         Span<int> idx = [0, 1, 2, 3, 4, 5, 6];
         for (var i = 0; i < 4; i++)
         {
-            var j = i + RandomNumberGenerator.GetInt32(idx.Length - i);
+            var j = i + ObfyRandom.GetInt32(idx.Length - i);
             (idx[i], idx[j]) = (idx[j], idx[i]);
         }
         r0 = ScratchRegPool[idx[0]];
@@ -1794,7 +1795,7 @@ internal static class IlToX64Compiler
     private static void EmitSplitConst32(X64Assembler asm, X64Reg dst, X64Reg tmp, int imm)
     {
         var k = NextNonZeroInt32();
-        switch (RandomNumberGenerator.GetInt32(3))
+        switch (ObfyRandom.GetInt32(3))
         {
             case 0:
                 // dst = (imm ^ k) ^ k
@@ -1821,7 +1822,7 @@ internal static class IlToX64Compiler
     private static void EmitSplitConst64(X64Assembler asm, X64Reg dst, X64Reg tmp, long imm)
     {
         var k = NextNonZeroInt64();
-        switch (RandomNumberGenerator.GetInt32(3))
+        switch (ObfyRandom.GetInt32(3))
         {
             case 0:
                 asm.MovR64Imm(dst, imm ^ k);
@@ -1862,7 +1863,7 @@ internal static class IlToX64Compiler
         switch (code)
         {
             case Code.Add:
-                switch (RandomNumberGenerator.GetInt32(3))
+                switch (ObfyRandom.GetInt32(3))
                 {
                     case 0:
                         // (a ^ b) + ((a & b) << 1)
@@ -1886,7 +1887,7 @@ internal static class IlToX64Compiler
                 break;
 
             case Code.Sub:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         // (a ^ b) - ((~a & b) << 1)
@@ -1904,7 +1905,7 @@ internal static class IlToX64Compiler
                 break;
 
             case Code.Xor:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         // (a | b) - (a & b)
@@ -1922,7 +1923,7 @@ internal static class IlToX64Compiler
                 break;
 
             case Code.Or:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         // (a ^ b) + (a & b)
@@ -1940,7 +1941,7 @@ internal static class IlToX64Compiler
                 break;
 
             case Code.And:
-                switch (RandomNumberGenerator.GetInt32(2))
+                switch (ObfyRandom.GetInt32(2))
                 {
                     case 0:
                         // (a + b) - (a | b)

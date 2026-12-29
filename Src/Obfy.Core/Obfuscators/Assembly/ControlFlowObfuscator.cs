@@ -51,7 +51,7 @@ public class ControlFlowObfuscator : IObfuscator
         var module = context.RequireModule();
         var settings = context.Settings.ControlFlow;
         var stats = new ObfuscationStatistics();
-        var random = _seed.HasValue ? new Random(_seed.Value) : Random.Shared;
+        var random = _seed.HasValue ? new Random(_seed.Value) : ObfyRandom.CreateRandom();
 
         _logger.LogDebug("Starting control flow obfuscation with mode {Mode}, intensity {Intensity}",
             settings.Mode, settings.Intensity);
@@ -1368,7 +1368,7 @@ public class ControlFlowObfuscator : IObfuscator
         int value;
         do
         {
-            RandomNumberGenerator.Fill(buf);
+            ObfyRandom.Fill(buf);
             value = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(buf);
         }
         while (value == 0);

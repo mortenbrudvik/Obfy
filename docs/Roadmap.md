@@ -201,7 +201,7 @@ Gap analysis against the top commercial .NET obfuscators (**.NET Reactor**, **Ba
 | COMP-04 | Native-hosted VM interpreter core (`vm_core.c` in `Obfy.NativeHost` across all 4 RIDs) & polymorphic per-build native host (randomized key-schedule bytecode + anti-hook prologue checks) | P1 | Very High | Very High | ✅ Done |
 | COMP-05 | VM coverage expansion (`.ctor`, `Nullable<T>`, `nint`/`nuint`, open generics, `filter` EH, rolling per-instruction keystream) & generic method IL encryption | P1 | High | Very High | ✅ Done |
 | COMP-06 | Application-aware RASP check callbacks (custom user handlers on debug/tamper detection) & opt-in shelf-life/expiration checks | P2 | Medium | Medium | ✅ Done |
-| COMP-07 | Deterministic reproducible-build mode (`--seed` / `reproducible: true`) & solution-wide `.sln`/`.slnx` `[InternalsVisibleTo]` closure + merged symbol maps | P2 | Medium | Medium | Open |
+| COMP-07 | Deterministic reproducible-build mode (`--seed` / `reproducible: true`) & solution-wide `.sln`/`.slnx` `[InternalsVisibleTo]` closure + merged symbol maps | P2 | Medium | Medium | ✅ Done |
 | COMP-08 | Enterprise distribution & trust: EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), published `Obfy.MSBuild`/`Obfy.Attributes` on NuGet, VS Code `.vsix` on Marketplace, official GitHub Action, and real Unity/MAUI iOS+Android CI | P2 | Medium | High | Open |
 
 ---

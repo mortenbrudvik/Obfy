@@ -326,7 +326,7 @@ public class WatermarkObfuscator : IObfuscator
             throw new ArgumentOutOfRangeException(nameof(id), "Watermark id UTF-8 length must be between 1 and 65535 bytes.");
 
         Span<byte> salt = stackalloc byte[SaltLength];
-        RandomNumberGenerator.Fill(salt);
+        ObfyRandom.Fill(salt);
         Span<byte> encKey = stackalloc byte[32];
         Span<byte> macKey = stackalloc byte[32];
         byte[]? encrypted = null;

@@ -728,7 +728,7 @@ internal static class DecryptorIl
 
     private static void EmitEncodedKeyCore(CilBody body, ModuleDef module, ReadOnlySpan<byte> key)
     {
-        var paramsBytes = RandomNumberGenerator.GetBytes(3);
+        var paramsBytes = ObfyRandom.GetBytes(3);
         var mask = paramsBytes[0];
         var addend = paramsBytes[1];
         var stride = (byte)(paramsBytes[2] | 1);
@@ -738,7 +738,7 @@ internal static class DecryptorIl
             order[i] = i;
         for (var i = order.Length - 1; i > 0; i--)
         {
-            var j = RandomNumberGenerator.GetInt32(i + 1);
+            var j = ObfyRandom.GetInt32(i + 1);
             (order[i], order[j]) = (order[j], order[i]);
         }
 
@@ -944,7 +944,7 @@ internal static class DecryptorIl
         int mask;
         do
         {
-            mask = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            mask = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
         }
         while (mask == 0);
         return mask;

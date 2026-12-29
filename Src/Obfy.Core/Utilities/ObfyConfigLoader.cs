@@ -130,6 +130,10 @@ public static class ObfyConfigLoader
             settings.Protection.Rasp.ExpirationWarningCallback = null;
         if (string.IsNullOrWhiteSpace(settings.Protection.Rasp.ExpirationDateUtc))
             settings.Protection.Rasp.ExpirationDateUtc = null;
+        if (string.IsNullOrWhiteSpace(settings.Seed))
+            settings.Seed = null;
+        else
+            settings.Reproducible = true;
     }
 
     /// <summary>

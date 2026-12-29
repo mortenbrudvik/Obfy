@@ -35,7 +35,7 @@ public static class SymbolMapKey
         var list = keys.Where(static key => !string.IsNullOrEmpty(key)).ToList();
         var typeNames = list
             .Where(static key => KindOf(key) == TypeKind)
-            .Select(static key => key[(TypeKind.Length + 1)..])
+            .Select(static key => Utilities.SymbolMapMerger.StripModulePrefix(key[(TypeKind.Length + 1)..], out _))
             .Where(static name => name.Length > 0)
             .Distinct(StringComparer.Ordinal)
             .OrderByDescending(static name => name.Length)
@@ -48,7 +48,8 @@ public static class SymbolMapKey
     {
         var colon = key.IndexOf(':');
         var kind = colon <= 0 ? string.Empty : key[..colon];
-        var body = colon < 0 || colon == key.Length - 1 ? (colon < 0 ? key : string.Empty) : key[(colon + 1)..];
+        var rawBody = colon < 0 || colon == key.Length - 1 ? (colon < 0 ? key : string.Empty) : key[(colon + 1)..];
+        var body = Utilities.SymbolMapMerger.StripModulePrefix(rawBody, out _);
 
         if (kind is TypeKind or NamespaceKind or ParameterKind or "")
         {

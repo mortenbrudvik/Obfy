@@ -1,3 +1,4 @@
+using Obfy.Core.Utilities;
 using System.Buffers.Binary;
 using System.Security.Cryptography;
 using dnlib.DotNet;
@@ -78,7 +79,7 @@ internal sealed class MethodEncryptionBuildParams
         var magic = new byte[MethodEncryptionMetadata.MagicLength];
         do
         {
-            RandomNumberGenerator.Fill(magic);
+            ObfyRandom.Fill(magic);
         }
         while ((magic[0] == 0x4D && magic[1] == 0x5A) ||
                (magic[0] == 0x4F && magic[1] == 0x4D && magic[2] == 0x33 && magic[3] == 0x01) ||
@@ -89,13 +90,13 @@ internal sealed class MethodEncryptionBuildParams
         uint nonceHi;
         do
         {
-            RandomNumberGenerator.Fill(nonceBuf);
+            ObfyRandom.Fill(nonceBuf);
             nonceLo = BinaryPrimitives.ReadUInt32LittleEndian(nonceBuf[..4]);
             nonceHi = BinaryPrimitives.ReadUInt32LittleEndian(nonceBuf[4..]);
         }
         while (nonceLo == 0 && nonceHi == 0);
 
-        var keyMask = RandomNumberGenerator.GetBytes(MethodEncryptionMetadata.MasterKeySize);
+        var keyMask = ObfyRandom.GetBytes(MethodEncryptionMetadata.MasterKeySize);
         return new MethodEncryptionBuildParams(magic, nonceLo, nonceHi, keyMask);
     }
 

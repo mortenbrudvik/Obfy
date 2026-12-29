@@ -209,6 +209,10 @@ public class ObfuscationService : IObfuscationService
                 PackingWarnings: 0);
         }
 
+        var effectiveSeed = (settings.Reproducible || !string.IsNullOrWhiteSpace(settings.Seed))
+            ? ObfyRandom.ResolveSeed(settings, ObfyRandom.ComputeFilesFingerprint([inputPath]))
+            : null;
+        using var randomScope = ObfyRandom.EnterScope(effectiveSeed, Path.GetFileName(inputPath));
         using var runScope = _scopeFactory.CreateScope();
         try
         {
@@ -655,6 +659,10 @@ public class ObfuscationService : IObfuscationService
             return ObfuscationResult.Failed($"Failed to load input: {ex.Message}", ex);
         }
 
+        var effectiveSeed = (settings.Reproducible || !string.IsNullOrWhiteSpace(settings.Seed))
+            ? ObfyRandom.ResolveSeed(settings, ObfyRandom.ComputeFilesFingerprint(inputPaths))
+            : null;
+        using var randomScope = ObfyRandom.EnterScope(effectiveSeed, "sources");
         using var runScope = _scopeFactory.CreateScope();
         try
         {
@@ -716,7 +724,9 @@ public class ObfuscationService : IObfuscationService
             WriteIndented = true
         };
 
-        var json = JsonSerializer.Serialize(symbolMap, options);
+        // Sort keys ordinally so symbol maps are deterministic across runs and platforms.
+        var sorted = new SortedDictionary<string, string>(symbolMap, StringComparer.Ordinal);
+        var json = JsonSerializer.Serialize(sorted, options);
         await File.WriteAllTextAsync(outputPath, json).ConfigureAwait(false);
 
         _logger.LogInformation("Symbol map written with {Count} entries", symbolMap.Count);

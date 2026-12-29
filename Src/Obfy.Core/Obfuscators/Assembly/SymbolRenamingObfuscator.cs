@@ -85,7 +85,16 @@ public class SymbolRenamingObfuscator : IObfuscator
             var parameterRenameMethods = new List<MethodDef>();
             List<(TypeDef Type, List<MethodDef> Methods)>? overloadMethodCandidates = null;
 
-            var preservedNamespaces = CollectPreservedNamespaces(module, settings);
+            var ivtClosure = InternalsVisibleToClosure.Analyze([module]);
+            var preserveFriendInternals = settings.PreserveInternalsVisibleTo && ivtClosure.HasExternalFriends(module);
+            if (preserveFriendInternals)
+            {
+                var friends = string.Join(", ", ivtClosure.GetExternalFriends(module));
+                context.Warnings.Add(
+                    $"InternalsVisibleTo: preserving internal symbols in '{module.Name}' because friend assembly(ies) [{friends}] are outside the obfuscation set. Include them in a closed set or set symbolRenaming.preserveInternalsVisibleTo=false to rename them.");
+            }
+
+            var preservedNamespaces = CollectPreservedNamespaces(module, settings, preserveFriendInternals);
             var frameworkPlan = settings.AutoDetectFrameworks
                 ? FrameworkAutoExclusionAnalyzer.Analyze([module])
                 : FrameworkPreservationPlan.Empty;
@@ -159,7 +168,8 @@ public class SymbolRenamingObfuscator : IObfuscator
                 var effectiveInclusions = isRenamableInjectedHelper
                     ? EmptyInclusions
                     : context.Settings.Inclusions;
-                var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes, xamlPreservation, frameworkPlan);
+                var effectivePreserveFriendInternals = !isRenamableInjectedHelper && preserveFriendInternals;
+                var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes, xamlPreservation, frameworkPlan, effectivePreserveFriendInternals);
 
                 if (isRenamableInjectedHelper && !type.IsEnum)
                     StripUnusedLiteralFields(type, referencedHelperFields);
@@ -178,7 +188,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                     List<MethodDef>? typeOverloadCandidates = null;
                     foreach (var method in type.Methods)
                     {
-                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, virtualGraph, context.Settings.RuntimeProfile, rewritePlan, attachedPreservations, frameworkPlan))
+                        if (!CanRenameMethod(method, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, virtualGraph, context.Settings.RuntimeProfile, rewritePlan, attachedPreservations, frameworkPlan, effectivePreserveFriendInternals))
                             continue;
 
                         if (settings.RenameMethods)
@@ -221,14 +231,15 @@ public class SymbolRenamingObfuscator : IObfuscator
                     genericParamRenames,
                     context.Settings.RuntimeProfile,
                     rewritePlan,
-                    useXamlNames);
+                    useXamlNames,
+                    effectivePreserveFriendInternals);
 
                 // Rename fields
                 if (settings.RenameFields)
                 {
                     foreach (var field in type.Fields)
                     {
-                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, attachedPreservations, isRenamableInjectedHelper, frameworkPlan))
+                        if (CanRenameField(field, settings, context.Settings.Exclusions, effectiveInclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, attachedPreservations, isRenamableInjectedHelper, frameworkPlan, effectivePreserveFriendInternals))
                         {
                             var newName = GenerateName(field.Name, settings.Mode, useXamlNames);
                             fieldRenames[field] = newName;
@@ -241,14 +252,14 @@ public class SymbolRenamingObfuscator : IObfuscator
                 {
                     CollectPropertyRenames(
                         type, settings, context.Settings.Exclusions, effectiveInclusions,
-                        context, propertyRenames, methodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan);
+                        context, propertyRenames, methodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan, effectivePreserveFriendInternals);
                 }
 
                 if (settings.RenameEvents)
                 {
                     CollectEventRenames(
                         type, settings, context.Settings.Exclusions, effectiveInclusions,
-                        context, eventRenames, methodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan);
+                        context, eventRenames, methodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan, effectivePreserveFriendInternals);
                 }
 
                 if (settings.RenameNamespaces &&
@@ -291,7 +302,8 @@ public class SymbolRenamingObfuscator : IObfuscator
                             contextXamlTypes,
                             rewritePlan,
                             useXamlNames,
-                            frameworkPlan)
+                            frameworkPlan,
+                            preserveFriendInternals)
                     ],
                     virtualGraph);
             }
@@ -520,6 +532,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         var closedSetFrameworkPlan = anyAutoDetectFrameworks
             ? FrameworkAutoExclusionAnalyzer.Analyze(allModules)
             : FrameworkPreservationPlan.Empty;
+        var closedSetIvtClosure = InternalsVisibleToClosure.Analyze(allModules);
         if (closedSetFrameworkPlan.Summaries.Count > 0)
         {
             var firstAuto = modules.FirstOrDefault(static m =>
@@ -540,11 +553,20 @@ public class SymbolRenamingObfuscator : IObfuscator
             var moduleFrameworkPlan = settings.SymbolRenaming.AutoDetectFrameworks
                 ? closedSetFrameworkPlan
                 : FrameworkPreservationPlan.Empty;
+            var modulePreserveFriendInternals =
+                settings.SymbolRenaming.PreserveInternalsVisibleTo &&
+                closedSetIvtClosure.HasExternalFriends(module);
+            if (modulePreserveFriendInternals)
+            {
+                var friends = string.Join(", ", closedSetIvtClosure.GetExternalFriends(module));
+                moduleContext.Warnings.Add(
+                    $"InternalsVisibleTo: preserving internal symbols in '{module.Name}' because friend assembly(ies) [{friends}] are outside the closed set. Include them in the closed set or set symbolRenaming.preserveInternalsVisibleTo=false to rename them.");
+            }
             plan.Stopwatch.Start();
             ObfuscationAttributeRules.WarnIfInclusionsMatchedNothing(
                 module, settings, moduleContext.Warnings);
             CollectClosedSetRenames(
-                module, settings, moduleContext, plan, namespaceRenames, closedSetBamlTypes, anyPreserveXaml, virtualGraph, moduleRewritePlan, attachedPreservations, useXamlNames, moduleFrameworkPlan, cancellationToken);
+                module, settings, moduleContext, plan, namespaceRenames, closedSetBamlTypes, anyPreserveXaml, virtualGraph, moduleRewritePlan, attachedPreservations, useXamlNames, moduleFrameworkPlan, modulePreserveFriendInternals, cancellationToken);
             plan.Stopwatch.Stop();
         }
 
@@ -564,7 +586,8 @@ public class SymbolRenamingObfuscator : IObfuscator
                 anyPreserveXaml ? p.Context.XamlExcludedTypes : null,
                 p.Settings.SymbolRenaming.RewriteXaml ? rewritePlan : null,
                 useXamlNames,
-                p.Settings.SymbolRenaming.AutoDetectFrameworks ? closedSetFrameworkPlan : FrameworkPreservationPlan.Empty));
+                p.Settings.SymbolRenaming.AutoDetectFrameworks ? closedSetFrameworkPlan : FrameworkPreservationPlan.Empty,
+                p.Settings.SymbolRenaming.PreserveInternalsVisibleTo && closedSetIvtClosure.HasExternalFriends(p.Module)));
             foreach (var (_, settings, _, plan) in plans)
             {
                 if (settings.SymbolRenaming.Enabled)
@@ -725,10 +748,11 @@ public class SymbolRenamingObfuscator : IObfuscator
         AttachedMemberPreservations? attachedPreservations,
         bool useXamlNames,
         FrameworkPreservationPlan frameworkPlan,
+        bool preserveFriendInternals,
         CancellationToken cancellationToken)
     {
         var settings = moduleSettings.SymbolRenaming;
-        var preservedNamespaces = CollectPreservedNamespaces(module, settings);
+        var preservedNamespaces = CollectPreservedNamespaces(module, settings, preserveFriendInternals);
         if (rewritePlan is not null)
             AddFallbackPreservedNamespaces(module, rewritePlan, preservedNamespaces);
         var moduleXamlTypes = settings.PreserveXaml || settings.RewriteXaml
@@ -783,10 +807,12 @@ public class SymbolRenamingObfuscator : IObfuscator
                 closedSetBamlTypes,
                 contextXamlTypes,
                 rewritePlan);
-            var effectiveInclusions = IsRenamableInjectedHelper(moduleContext, type)
+            var isRenamableInjectedHelper = IsRenamableInjectedHelper(moduleContext, type);
+            var effectiveInclusions = isRenamableInjectedHelper
                 ? EmptyInclusions
                 : moduleSettings.Inclusions;
-            var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes, xamlPreservation, frameworkPlan);
+            var effectivePreserveFriendInternals = !isRenamableInjectedHelper && preserveFriendInternals;
+            var canRenameType = CanRenameType(type, settings, effectiveInclusions, preservedEnclosingTypes, xamlPreservation, frameworkPlan, effectivePreserveFriendInternals);
 
             if (settings.RenameTypes && canRenameType)
             {
@@ -800,7 +826,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 List<MethodDef>? typeOverloadCandidates = null;
                 foreach (var method in type.Methods)
                 {
-                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, virtualGraph, moduleSettings.RuntimeProfile, rewritePlan, attachedPreservations, frameworkPlan))
+                    if (!CanRenameMethod(method, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, virtualGraph, moduleSettings.RuntimeProfile, rewritePlan, attachedPreservations, frameworkPlan, effectivePreserveFriendInternals))
                         continue;
 
                     if (settings.RenameMethods)
@@ -840,9 +866,9 @@ public class SymbolRenamingObfuscator : IObfuscator
                 plan.GenericParamRenames,
                 moduleSettings.RuntimeProfile,
                 rewritePlan,
-                useXamlNames);
+                useXamlNames,
+                effectivePreserveFriendInternals);
 
-            var isRenamableInjectedHelper = IsRenamableInjectedHelper(moduleContext, type);
             if (isRenamableInjectedHelper && !type.IsEnum)
                 StripUnusedLiteralFields(type, referencedHelperFields);
 
@@ -850,7 +876,7 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 foreach (var field in type.Fields)
                 {
-                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, moduleSettings.RuntimeProfile, rewritePlan, attachedPreservations, isRenamableInjectedHelper, frameworkPlan))
+                    if (CanRenameField(field, settings, moduleSettings.Exclusions, effectiveInclusions, moduleContext.Warnings, xamlPreservation, moduleSettings.RuntimeProfile, rewritePlan, attachedPreservations, isRenamableInjectedHelper, frameworkPlan, effectivePreserveFriendInternals))
                     {
                         var newName = GenerateName(field.Name, settings.Mode, useXamlNames);
                         plan.FieldRenames[field] = newName;
@@ -863,14 +889,14 @@ public class SymbolRenamingObfuscator : IObfuscator
             {
                 CollectPropertyRenames(
                     type, settings, moduleSettings.Exclusions, effectiveInclusions,
-                    moduleContext, plan.PropertyRenames, plan.MethodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan);
+                    moduleContext, plan.PropertyRenames, plan.MethodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan, effectivePreserveFriendInternals);
             }
 
             if (settings.RenameEvents)
             {
                 CollectEventRenames(
                     type, settings, moduleSettings.Exclusions, effectiveInclusions,
-                    moduleContext, plan.EventRenames, plan.MethodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan);
+                    moduleContext, plan.EventRenames, plan.MethodRenames, xamlPreservation, rewritePlan, useXamlNames, frameworkPlan, effectivePreserveFriendInternals);
             }
 
             if (settings.RenameNamespaces &&
@@ -975,16 +1001,24 @@ public class SymbolRenamingObfuscator : IObfuscator
         }
     }
 
-    private static HashSet<string> CollectPreservedNamespaces(ModuleDef module, SymbolRenamingSettings settings)
+    private static HashSet<string> CollectPreservedNamespaces(
+        ModuleDef module,
+        SymbolRenamingSettings settings,
+        bool preserveFriendInternals = false)
     {
         var preserved = new HashSet<string>(StringComparer.Ordinal);
-        if (!settings.PreservePublicApi)
+        if (!settings.PreservePublicApi && !preserveFriendInternals)
             return preserved;
 
         foreach (var type in module.GetTypes())
         {
-            if (IsExternallyVisible(type) && !string.IsNullOrEmpty(type.Namespace))
+            if (string.IsNullOrEmpty(type.Namespace))
+                continue;
+            if ((settings.PreservePublicApi && IsExternallyVisible(type)) ||
+                (preserveFriendInternals && InternalsVisibleToClosure.IsFriendVisible(type)))
+            {
                 preserved.Add(type.Namespace.String);
+            }
         }
 
         return preserved;
@@ -2066,7 +2100,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         IReadOnlySet<string>? ContextXamlTypes,
         XamlRewritePlan? RewritePlan,
         bool UseXamlNames,
-        FrameworkPreservationPlan? FrameworkPlan = null);
+        FrameworkPreservationPlan? FrameworkPlan = null,
+        bool PreserveFriendInternals = false);
 
     private void AssignInternalVirtualMethodNames(
         IReadOnlyList<VirtualRenameScope> scopes,
@@ -2183,6 +2218,11 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(member))
+            return false;
+
+        if (scope.PreserveFriendInternals &&
+            !IsRenamableInjectedHelper(scope.Context, type) &&
+            InternalsVisibleToClosure.IsFriendVisible(member))
             return false;
 
         if (ObfuscatorHelpers.MethodMatchesExclusion(member, scope.Settings.Exclusions))
@@ -3038,7 +3078,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
         XamlRewritePlan? rewritePlan = null,
         bool useXamlNames = false,
-        FrameworkPreservationPlan? frameworkPlan = null)
+        FrameworkPreservationPlan? frameworkPlan = null,
+        bool preserveFriendInternals = false)
     {
         HashSet<string>? blockedIndexerNames = null;
         Dictionary<string, string>? indexerNames = null;
@@ -3046,7 +3087,7 @@ public class SymbolRenamingObfuscator : IObfuscator
         foreach (var property in type.Properties)
         {
             if (IsIndexer(property) &&
-                !CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, frameworkPlan))
+                !CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, frameworkPlan, preserveFriendInternals))
             {
                 blockedIndexerNames ??= new HashSet<string>(StringComparer.Ordinal);
                 blockedIndexerNames.Add(property.Name.String);
@@ -3055,7 +3096,7 @@ public class SymbolRenamingObfuscator : IObfuscator
 
         foreach (var property in type.Properties)
         {
-            if (!CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, frameworkPlan))
+            if (!CanRenameProperty(property, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, frameworkPlan, preserveFriendInternals))
                 continue;
 
             var originalName = property.Name.String;
@@ -3106,11 +3147,12 @@ public class SymbolRenamingObfuscator : IObfuscator
         XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
         XamlRewritePlan? rewritePlan = null,
         bool useXamlNames = false,
-        FrameworkPreservationPlan? frameworkPlan = null)
+        FrameworkPreservationPlan? frameworkPlan = null,
+        bool preserveFriendInternals = false)
     {
         foreach (var evt in type.Events)
         {
-            if (!CanRenameEvent(evt, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, frameworkPlan))
+            if (!CanRenameEvent(evt, settings, exclusions, inclusions, context.Warnings, xamlPreservation, context.Settings.RuntimeProfile, rewritePlan, frameworkPlan, preserveFriendInternals))
                 continue;
 
             var newName = GenerateName(evt.Name, settings.Mode, useXamlNames);
@@ -3562,11 +3604,12 @@ public class SymbolRenamingObfuscator : IObfuscator
         Dictionary<GenericParam, string> genericParamRenames,
         RuntimeProfile runtimeProfile = RuntimeProfile.Default,
         XamlRewritePlan? rewritePlan = null,
-        bool useXamlNames = false)
+        bool useXamlNames = false,
+        bool preserveFriendInternals = false)
     {
         if ((settings.RenameTypes || settings.RenameParameters) &&
             type.HasGenericParameters &&
-            CanRenameTypeGenericParameters(type, settings, inclusions, preservedEnclosingTypes, xamlPreservation))
+            CanRenameTypeGenericParameters(type, settings, inclusions, preservedEnclosingTypes, xamlPreservation, preserveFriendInternals))
         {
             var preservedInheritedCount = CountPreservedInheritedGenericParams(
                 type,
@@ -3595,7 +3638,7 @@ public class SymbolRenamingObfuscator : IObfuscator
                 if (!method.HasGenericParameters)
                     continue;
 
-                if (!CanRenameMethodGenericParameters(method, settings, exclusions, inclusions, warnings, xamlPreservation, runtimeProfile, rewritePlan))
+                if (!CanRenameMethodGenericParameters(method, settings, exclusions, inclusions, warnings, xamlPreservation, runtimeProfile, rewritePlan, preserveFriendInternals))
                     continue;
 
                 foreach (var gp in method.GenericParameters)
@@ -3655,7 +3698,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         SymbolRenamingSettings settings,
         InclusionRules inclusions,
         IReadOnlySet<TypeDef>? preservedEnclosingTypes,
-        XamlPreservationKind xamlPreservation)
+        XamlPreservationKind xamlPreservation,
+        bool preserveFriendInternals = false)
     {
         if (xamlPreservation != XamlPreservationKind.None)
             return false;
@@ -3664,6 +3708,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(type))
+            return false;
+
+        if (preserveFriendInternals && InternalsVisibleToClosure.IsFriendVisible(type))
             return false;
 
         if (type.IsImport || type.IsRuntimeSpecialName || type.IsSpecialName)
@@ -3686,7 +3733,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         ICollection<string> warnings,
         XamlPreservationKind xamlPreservation,
         RuntimeProfile runtimeProfile = RuntimeProfile.Default,
-        XamlRewritePlan? rewritePlan = null)
+        XamlRewritePlan? rewritePlan = null,
+        bool preserveFriendInternals = false)
     {
         if (method.IsConstructor || method.IsStaticConstructor)
             return false;
@@ -3695,6 +3743,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(method))
+            return false;
+
+        if (preserveFriendInternals && InternalsVisibleToClosure.IsFriendVisible(method))
             return false;
 
         if (method.IsRuntimeSpecialName || method.IsSpecialName)
@@ -3838,7 +3889,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         InclusionRules inclusions,
         IReadOnlySet<TypeDef>? preservedEnclosingTypes = null,
         XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
-        FrameworkPreservationPlan? frameworkPlan = null)
+        FrameworkPreservationPlan? frameworkPlan = null,
+        bool preserveFriendInternals = false)
     {
         if (xamlPreservation != XamlPreservationKind.None)
             return false;
@@ -3853,6 +3905,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(type))
+            return false;
+
+        if (preserveFriendInternals && InternalsVisibleToClosure.IsFriendVisible(type))
             return false;
 
         if (type.IsImport)
@@ -3881,7 +3936,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         RuntimeProfile runtimeProfile = RuntimeProfile.Default,
         XamlRewritePlan? rewritePlan = null,
         AttachedMemberPreservations? attachedPreservations = null,
-        FrameworkPreservationPlan? frameworkPlan = null)
+        FrameworkPreservationPlan? frameworkPlan = null,
+        bool preserveFriendInternals = false)
     {
         if (attachedPreservations is not null && attachedPreservations.Contains(method))
             return false;
@@ -3896,6 +3952,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (settings.PreservePublicApi && IsExternallyVisible(method))
+            return false;
+
+        if (preserveFriendInternals && InternalsVisibleToClosure.IsFriendVisible(method))
             return false;
 
         if (method.IsRuntimeSpecialName || method.IsSpecialName)
@@ -4053,11 +4112,15 @@ public class SymbolRenamingObfuscator : IObfuscator
         XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
         RuntimeProfile runtimeProfile = RuntimeProfile.Default,
         XamlRewritePlan? rewritePlan = null,
-        FrameworkPreservationPlan? frameworkPlan = null)
+        FrameworkPreservationPlan? frameworkPlan = null,
+        bool preserveFriendInternals = false)
     {
         if (frameworkPlan?.ShouldPreserveEvent(evt) == true)
             return false;
         if (settings.PreservePublicApi && (IsExternallyVisible(evt.AddMethod) || IsExternallyVisible(evt.RemoveMethod)))
+            return false;
+        if (preserveFriendInternals &&
+            (InternalsVisibleToClosure.IsFriendVisible(evt.AddMethod) || InternalsVisibleToClosure.IsFriendVisible(evt.RemoveMethod)))
             return false;
 
         if (evt.IsSpecialName || evt.IsRuntimeSpecialName)
@@ -4096,7 +4159,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         XamlRewritePlan? rewritePlan = null,
         AttachedMemberPreservations? attachedPreservations = null,
         bool isRenamableInjectedHelper = false,
-        FrameworkPreservationPlan? frameworkPlan = null)
+        FrameworkPreservationPlan? frameworkPlan = null,
+        bool preserveFriendInternals = false)
     {
         if (attachedPreservations is not null && attachedPreservations.Contains(field))
             return false;
@@ -4105,6 +4169,9 @@ public class SymbolRenamingObfuscator : IObfuscator
             return false;
 
         if (!isRenamableInjectedHelper && settings.PreservePublicApi && IsExternallyVisible(field))
+            return false;
+
+        if (!isRenamableInjectedHelper && preserveFriendInternals && InternalsVisibleToClosure.IsFriendVisible(field))
             return false;
 
         if (!IsRewritableXamlType(field.DeclaringType, rewritePlan) &&
@@ -4139,7 +4206,8 @@ public class SymbolRenamingObfuscator : IObfuscator
         XamlPreservationKind xamlPreservation = XamlPreservationKind.None,
         RuntimeProfile runtimeProfile = RuntimeProfile.Default,
         XamlRewritePlan? rewritePlan = null,
-        FrameworkPreservationPlan? frameworkPlan = null)
+        FrameworkPreservationPlan? frameworkPlan = null,
+        bool preserveFriendInternals = false)
     {
         if (frameworkPlan?.ShouldPreserveProperty(property) == true)
             return false;
@@ -4147,6 +4215,10 @@ public class SymbolRenamingObfuscator : IObfuscator
         var isExternallyVisible = IsExternallyVisible(property.GetMethod) || IsExternallyVisible(property.SetMethod);
 
         if (settings.PreservePublicApi && isExternallyVisible)
+            return false;
+
+        if (preserveFriendInternals &&
+            (InternalsVisibleToClosure.IsFriendVisible(property.GetMethod) || InternalsVisibleToClosure.IsFriendVisible(property.SetMethod)))
             return false;
 
         if (property.IsRuntimeSpecialName)

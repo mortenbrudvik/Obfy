@@ -304,7 +304,7 @@ public class StringEncryptionObfuscator : IObfuscator
         HashSet<(MethodDef Method, Instruction Instruction)>? protectedXamlStrings,
         CancellationToken cancellationToken)
     {
-        var key = RandomNumberGenerator.GetBytes(32);
+        var key = ObfyRandom.GetBytes(32);
         var streamSeed = GenerateNonZeroInt32();
         var offsetXor = GenerateNonZeroInt32();
         int lenXor;
@@ -413,7 +413,7 @@ public class StringEncryptionObfuscator : IObfuscator
         int value;
         do
         {
-            value = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            value = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
         }
         while (value == 0);
         return value;
@@ -565,7 +565,7 @@ public class StringEncryptionObfuscator : IObfuscator
             body.Variables.Add(arrLocal);
 
             var k0 = RandomNonZeroUInt16();
-            var k1 = (ushort)(RandomNumberGenerator.GetInt32(0x10000) | 1);
+            var k1 = (ushort)(ObfyRandom.GetInt32(0x10000) | 1);
 
             body.Instructions.Add(Instruction.CreateLdcI4(len));
             body.Instructions.Add(Instruction.Create(OpCodes.Newarr, _charTypeRef));
@@ -654,7 +654,7 @@ public class StringEncryptionObfuscator : IObfuscator
             ushort value;
             do
             {
-                value = (ushort)RandomNumberGenerator.GetInt32(0x10000);
+                value = (ushort)ObfyRandom.GetInt32(0x10000);
             }
             while (value == 0);
             return value;
@@ -668,7 +668,7 @@ public class StringEncryptionObfuscator : IObfuscator
 
             for (var i = length - 1; i > 0; i--)
             {
-                var j = RandomNumberGenerator.GetInt32(i + 1);
+                var j = ObfyRandom.GetInt32(i + 1);
                 (order[i], order[j]) = (order[j], order[i]);
             }
 
@@ -854,7 +854,7 @@ public class StringEncryptionObfuscator : IObfuscator
             int encodedLen;
             do
             {
-                siteSalt = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+                siteSalt = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
                 encodedOffset = unchecked(entry.Offset ^ _offsetXor ^ siteSalt);
                 encodedLen = unchecked(entry.Length ^ _lenXor ^ siteSalt);
             }
@@ -1465,14 +1465,14 @@ public class StringEncryptionObfuscator : IObfuscator
             int xorKey;
             do
             {
-                xorKey = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4)) | 1;
+                xorKey = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4)) | 1;
             }
             while (xorKey == 0 || !usedXors.Add(xorKey));
 
             int offset;
             do
             {
-                offset = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+                offset = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
             }
             while (offset == 0 || offset == xorKey || !usedOffsets.Add(offset));
 
@@ -1533,7 +1533,7 @@ public class StringEncryptionObfuscator : IObfuscator
             int encodedIndex;
             do
             {
-                siteSalt = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+                siteSalt = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
                 encodedIndex = unchecked((index + variant.Offset) ^ variant.XorKey ^ siteSalt);
             }
             while (siteSalt == 0 || encodedIndex == index);
@@ -2299,7 +2299,7 @@ public class StringEncryptionObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ble, retPlain));
         for (var idx = 0; idx < resourceCipherTag.Length; idx++)
         {
-            var charMask = RandomNumberGenerator.GetInt32(0x1000, 0xFFFF);
+            var charMask = ObfyRandom.GetInt32(0x1000, 0xFFFF);
             var maskedChar = resourceCipherTag[idx] ^ charMask;
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sLocal));
             body.Instructions.Add(Instruction.CreateLdcI4(idx));

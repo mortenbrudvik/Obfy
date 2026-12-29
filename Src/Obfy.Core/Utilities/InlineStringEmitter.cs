@@ -79,7 +79,7 @@ internal sealed class InlineStringEmitter
         long mask;
         do
         {
-            RandomNumberGenerator.Fill(bytes);
+            ObfyRandom.Fill(bytes);
             mask = BinaryPrimitives.ReadInt64LittleEndian(bytes);
         }
         while (mask == 0L || mask == value || (value ^ mask) == 0L);
@@ -121,7 +121,7 @@ internal sealed class InlineStringEmitter
         body.Variables.Add(arrLocal);
 
         var k0 = RandomNonZeroUInt16();
-        var k1 = (ushort)(RandomNumberGenerator.GetInt32(0x10000) | 1);
+        var k1 = (ushort)(ObfyRandom.GetInt32(0x10000) | 1);
 
         body.Instructions.Add(Instruction.CreateLdcI4(len));
         body.Instructions.Add(Instruction.Create(OpCodes.Newarr, _charTypeRef));
@@ -210,7 +210,7 @@ internal sealed class InlineStringEmitter
         int mask;
         do
         {
-            RandomNumberGenerator.Fill(bytes);
+            ObfyRandom.Fill(bytes);
             mask = BinaryPrimitives.ReadInt32LittleEndian(bytes);
         }
         while (mask is >= -128 and <= 127 || (value ^ mask) is >= -128 and <= 127 || mask == value);
@@ -223,7 +223,7 @@ internal sealed class InlineStringEmitter
         ushort value;
         do
         {
-            value = (ushort)RandomNumberGenerator.GetInt32(0x10000);
+            value = (ushort)ObfyRandom.GetInt32(0x10000);
         }
         while (value == 0);
         return value;
@@ -237,7 +237,7 @@ internal sealed class InlineStringEmitter
 
         for (var i = length - 1; i > 0; i--)
         {
-            var j = RandomNumberGenerator.GetInt32(i + 1);
+            var j = ObfyRandom.GetInt32(i + 1);
             (order[i], order[j]) = (order[j], order[i]);
         }
 

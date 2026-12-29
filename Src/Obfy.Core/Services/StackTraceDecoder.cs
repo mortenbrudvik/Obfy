@@ -731,22 +731,51 @@ public sealed class StackTraceDecoder : IStackTraceDecoder
         {
             var idx = new ReverseSymbolIndex();
             var nsForward = new Dictionary<string, string>(StringComparer.Ordinal);
+            var nsByModule = new Dictionary<(string Module, string Name), string>();
             var typeSimpleForward = new Dictionary<string, string>(StringComparer.Ordinal);
+            var typeEntries = new List<(string? Module, string OrigType, string ObfSimple)>();
+            var typeByModule = new Dictionary<(string Module, string OrigType), string>();
 
             foreach (var (key, value) in symbolMap)
             {
                 if (key.StartsWith("Namespace:", StringComparison.Ordinal))
-                    nsForward[key["Namespace:".Length..]] = value;
+                {
+                    var nsBody = Utilities.SymbolMapMerger.StripModulePrefix(key["Namespace:".Length..], out var mod);
+                    if (mod is not null)
+                        nsByModule[(mod, nsBody)] = value;
+                    nsForward[nsBody] = value;
+                }
                 else if (key.StartsWith("Type:", StringComparison.Ordinal))
-                    typeSimpleForward[key["Type:".Length..]] = value;
+                {
+                    var typeBody = Utilities.SymbolMapMerger.StripModulePrefix(key["Type:".Length..], out var mod);
+                    if (mod is not null)
+                        typeByModule[(mod, typeBody)] = value;
+                    typeSimpleForward[typeBody] = value;
+                    typeEntries.Add((mod, typeBody, value));
+                }
             }
 
-            // Compute obfuscated CLR runtime full name for every renamed type.
-            var origTypeToObfRuntime = new Dictionary<string, string>(StringComparer.Ordinal);
-            string ComputeObfTypeRuntimeName(string origDnlibFullName)
+            // Compute obfuscated CLR runtime full name for every renamed type (respecting optional module scope).
+            var origTypeToObfRuntime = new Dictionary<(string? Module, string OrigType), string>();
+            string ComputeObfTypeRuntimeNameFor(string origDnlibFullName, string? moduleLabel)
             {
-                if (origTypeToObfRuntime.TryGetValue(origDnlibFullName, out var cached))
+                var cacheKey = (moduleLabel, origDnlibFullName);
+                if (origTypeToObfRuntime.TryGetValue(cacheKey, out var cached))
                     return cached;
+
+                bool TryLookupType(string fullName, out string obf)
+                {
+                    if (moduleLabel is not null && typeByModule.TryGetValue((moduleLabel, fullName), out obf!))
+                        return true;
+                    return typeSimpleForward.TryGetValue(fullName, out obf!);
+                }
+
+                bool TryLookupNs(string ns, out string obf)
+                {
+                    if (moduleLabel is not null && nsByModule.TryGetValue((moduleLabel, ns), out obf!))
+                        return true;
+                    return nsForward.TryGetValue(ns, out obf!);
+                }
 
                 // Nested type: Outer/Inner
                 var slash = origDnlibFullName.LastIndexOf('/');
@@ -755,8 +784,8 @@ public sealed class StackTraceDecoder : IStackTraceDecoder
                 {
                     var parentOrig = origDnlibFullName[..slash];
                     var nestedSimpleOrig = origDnlibFullName[(slash + 1)..];
-                    var parentObf = ComputeObfTypeRuntimeName(parentOrig);
-                    var nestedObf = typeSimpleForward.TryGetValue(origDnlibFullName, out var renamedNested)
+                    var parentObf = ComputeObfTypeRuntimeNameFor(parentOrig, moduleLabel);
+                    var nestedObf = TryLookupType(origDnlibFullName, out var renamedNested)
                         ? renamedNested
                         : nestedSimpleOrig;
                     obfRuntime = parentObf + "+" + nestedObf;
@@ -766,22 +795,25 @@ public sealed class StackTraceDecoder : IStackTraceDecoder
                     var dot = origDnlibFullName.LastIndexOf('.');
                     var origNs = dot > 0 ? origDnlibFullName[..dot] : string.Empty;
                     var origSimple = dot > 0 ? origDnlibFullName[(dot + 1)..] : origDnlibFullName;
-                    var obfNs = !string.IsNullOrEmpty(origNs) && nsForward.TryGetValue(origNs, out var renamedNs)
+                    var obfNs = !string.IsNullOrEmpty(origNs) && TryLookupNs(origNs, out var renamedNs)
                         ? renamedNs
                         : origNs;
-                    var obfSimple = typeSimpleForward.TryGetValue(origDnlibFullName, out var renamedType)
+                    var obfSimple = TryLookupType(origDnlibFullName, out var renamedType)
                         ? renamedType
                         : origSimple;
                     obfRuntime = string.IsNullOrEmpty(obfNs) ? obfSimple : $"{obfNs}.{obfSimple}";
                 }
 
-                origTypeToObfRuntime[origDnlibFullName] = obfRuntime;
+                origTypeToObfRuntime[cacheKey] = obfRuntime;
                 return obfRuntime;
             }
 
-            foreach (var origDnlibType in typeSimpleForward.Keys)
+            string ComputeObfTypeRuntimeName(string origDnlibFullName) =>
+                ComputeObfTypeRuntimeNameFor(origDnlibFullName, null);
+
+            foreach (var (moduleLabel, origDnlibType, _) in typeEntries)
             {
-                var obfRuntime = ComputeObfTypeRuntimeName(origDnlibType);
+                var obfRuntime = ComputeObfTypeRuntimeNameFor(origDnlibType, moduleLabel);
                 var origRuntime = origDnlibType.Replace('/', '+');
                 idx._obfTypeToOrig[obfRuntime] = origRuntime;
                 // Also index dot-separated nested form (some tools/frameworks format nested types with '.')
@@ -816,7 +848,11 @@ public sealed class StackTraceDecoder : IStackTraceDecoder
                 if (!symbolMap.TryGetValue(entry.Key, out var obfName) || string.IsNullOrEmpty(entry.TypeFullName))
                     continue;
 
-                var obfTypeRuntime = ComputeObfTypeRuntimeName(entry.TypeFullName);
+                var colon = entry.Key.IndexOf(':');
+                var rawKeyBody = colon > 0 && colon < entry.Key.Length - 1 ? entry.Key[(colon + 1)..] : string.Empty;
+                Utilities.SymbolMapMerger.StripModulePrefix(rawKeyBody, out var entryModule);
+
+                var obfTypeRuntime = ComputeObfTypeRuntimeNameFor(entry.TypeFullName, entryModule);
                 var origTypeRuntime = entry.TypeFullName.Replace('/', '+');
 
                 if (entry.Kind == SymbolMapKey.MethodKind)

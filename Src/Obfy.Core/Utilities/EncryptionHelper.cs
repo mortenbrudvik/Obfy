@@ -58,7 +58,7 @@ public static class EncryptionHelper
             _ => 32
         };
 
-        return RandomNumberGenerator.GetBytes(keySize);
+        return ObfyRandom.GetBytes(keySize);
     }
 
     /// <summary>
@@ -188,7 +188,7 @@ public static class EncryptionHelper
         ArgumentNullException.ThrowIfNull(data);
         ValidateKey(key);
 
-        var salt = RandomNumberGenerator.GetBytes(SaltedXorSaltLength);
+        var salt = ObfyRandom.GetBytes(SaltedXorSaltLength);
         var result = new byte[SaltedXorSaltLength + data.Length];
         Buffer.BlockCopy(salt, 0, result, 0, SaltedXorSaltLength);
         ApplySaltedXorKeystream(data, 0, data.Length, salt, key, result, SaltedXorSaltLength);
@@ -257,7 +257,7 @@ public static class EncryptionHelper
 
         using var aes = Aes.Create();
         aes.Key = key;
-        aes.GenerateIV();
+        aes.IV = ObfyRandom.GetBytes(aes.BlockSize / 8);
 
         using var encryptor = aes.CreateEncryptor();
         var plainBytes = EncodeString(plainText);
@@ -292,7 +292,7 @@ public static class EncryptionHelper
 
         using var aes = Aes.Create();
         aes.Key = key;
-        aes.GenerateIV();
+        aes.IV = ObfyRandom.GetBytes(aes.BlockSize / 8);
 
         using var encryptor = aes.CreateEncryptor();
         var encrypted = encryptor.TransformFinalBlock(data, 0, data.Length);

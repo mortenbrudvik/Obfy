@@ -54,7 +54,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             // Store encrypted constants (used by Aes256 table mode; Xor uses stateless register-only ARX)
             var encryptedConstants = new List<byte[]>();
             var decryptorCallsEmitted = 0;
-            var mbaSplitCounter = RandomNumberGenerator.GetInt32(2);
+            var mbaSplitCounter = ObfyRandom.GetInt32(2);
             MemberRefUser? tickCountMethod = null;
             if (settings.EnableMbaExpressions)
             {
@@ -206,7 +206,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         int value;
         do
         {
-            value = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            value = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
         }
         while (value == 0);
         return value;
@@ -445,7 +445,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         long k1;
         do
         {
-            k1 = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+            k1 = BinaryPrimitives.ReadInt64LittleEndian(ObfyRandom.GetBytes(8));
         }
         while (k1 == 0 || k1 == value);
 
@@ -463,7 +463,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
         MbaOp op;
         long k2;
-        switch (RandomNumberGenerator.GetInt32(3))
+        switch (ObfyRandom.GetInt32(3))
         {
             case 0:
                 op = MbaOp.Add;
@@ -502,7 +502,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         int k1;
         do
         {
-            k1 = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+            k1 = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
         }
         while (k1 == 0 || k1 == value);
 
@@ -517,7 +517,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
 
         MbaOp op;
         int k2;
-        switch (RandomNumberGenerator.GetInt32(3))
+        switch (ObfyRandom.GetInt32(3))
         {
             case 0:
                 op = MbaOp.Add;
@@ -548,7 +548,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
     private static void EmitOpaqueZero32(List<Instruction> list, MemberRefUser tickCountMethod)
     {
         list.Add(Instruction.Create(OpCodes.Call, tickCountMethod));
-        switch (RandomNumberGenerator.GetInt32(3))
+        switch (ObfyRandom.GetInt32(3))
         {
             case 0:
                 // (t * (t + 1)) & 1 == 0
@@ -735,7 +735,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         switch (op)
         {
             case MbaOp.Add:
-                return RandomNumberGenerator.GetInt32(4) switch
+                return ObfyRandom.GetInt32(4) switch
                 {
                     // (x ^ y) + ((x & y) << 1)
                     0 => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.Xor, x, y), MbaExpr.Shl1(MbaExpr.Bin(MbaOp.And, x, y))),
@@ -748,7 +748,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 };
 
             case MbaOp.Sub:
-                return RandomNumberGenerator.GetInt32(4) switch
+                return ObfyRandom.GetInt32(4) switch
                 {
                     // (x ^ ~y) + ((x & ~y) << 1) + 1
                     0 => MbaExpr.Bin(MbaOp.Add,
@@ -763,7 +763,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 };
 
             case MbaOp.Xor:
-                return RandomNumberGenerator.GetInt32(4) switch
+                return ObfyRandom.GetInt32(4) switch
                 {
                     // (x | y) - (x & y)
                     0 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Or, x, y), MbaExpr.Bin(MbaOp.And, x, y)),
@@ -776,7 +776,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 };
 
             case MbaOp.Or:
-                return RandomNumberGenerator.GetInt32(4) switch
+                return ObfyRandom.GetInt32(4) switch
                 {
                     // (x ^ y) + (x & y)
                     0 => MbaExpr.Bin(MbaOp.Add, MbaExpr.Bin(MbaOp.Xor, x, y), MbaExpr.Bin(MbaOp.And, x, y)),
@@ -789,7 +789,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 };
 
             case MbaOp.And:
-                return RandomNumberGenerator.GetInt32(4) switch
+                return ObfyRandom.GetInt32(4) switch
                 {
                     // (x + y) - (x | y)
                     0 => MbaExpr.Bin(MbaOp.Sub, MbaExpr.Bin(MbaOp.Add, x, y), MbaExpr.Bin(MbaOp.Or, x, y)),
@@ -802,7 +802,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
                 };
 
             case MbaOp.Mul:
-                switch (RandomNumberGenerator.GetInt32(3))
+                switch (ObfyRandom.GetInt32(3))
                 {
                     case 0:
                         // (~x * ~y) - (x + y) - 1 == x * y (mod 2^w)
@@ -841,7 +841,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             long v;
             do
             {
-                v = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+                v = BinaryPrimitives.ReadInt64LittleEndian(ObfyRandom.GetBytes(8));
             }
             while (v == 0 || v == -1);
             return v;
@@ -851,7 +851,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
             int v;
             do
             {
-                v = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+                v = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
             }
             while (v == 0 || v == -1);
             return v;
@@ -1569,7 +1569,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         ref int encryptedCount,
         ref int decryptorCallsEmitted)
     {
-        var salt = BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+        var salt = BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
         var encoded = EncryptStatelessInt32(rawValue, salt, schedule);
         var maskedSalt = salt ^ schedule.IndexXor;
 
@@ -1590,7 +1590,7 @@ public class ConstantEncryptionObfuscator : IObfuscator
         ref int encryptedCount,
         ref int decryptorCallsEmitted)
     {
-        var salt = BinaryPrimitives.ReadInt64LittleEndian(RandomNumberGenerator.GetBytes(8));
+        var salt = BinaryPrimitives.ReadInt64LittleEndian(ObfyRandom.GetBytes(8));
         var encoded = EncryptStatelessInt64(rawValue, salt, schedule);
         var maskedSalt = salt ^ schedule.IndexXor64;
 

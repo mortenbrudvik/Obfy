@@ -108,7 +108,7 @@ public class MethodEncryptionObfuscator : IObfuscator
                 _logger.LogWarning("{Warning}", windowsWarning);
             }
 
-            var masterKey = RandomNumberGenerator.GetBytes(MethodEncryptionMetadata.MasterKeySize);
+            var masterKey = ObfyRandom.GetBytes(MethodEncryptionMetadata.MasterKeySize);
             try
             {
                 // Group contiguously by declaring type when LazyMethodEncryption is enabled so each
@@ -158,7 +158,7 @@ public class MethodEncryptionObfuscator : IObfuscator
                     ulong packedNonce;
                     do
                     {
-                        RandomNumberGenerator.Fill(nonceBuf);
+                        ObfyRandom.Fill(nonceBuf);
                         nonceLo = BinaryPrimitives.ReadUInt32LittleEndian(nonceBuf[..4]);
                         nonceHi = BinaryPrimitives.ReadUInt32LittleEndian(nonceBuf[4..]);
                         packedNonce = ((ulong)nonceHi << 32) | nonceLo;
@@ -338,7 +338,7 @@ public class MethodEncryptionObfuscator : IObfuscator
             {
                 for (var k = 0; k < nonZeroKeys; k++)
                     block[k] = (byte)(k + 1);
-                Random.Shared.Shuffle(block);
+                ObfyRandom.Shuffle(block.AsSpan());
             }
 
             keys[i] = block[slot];

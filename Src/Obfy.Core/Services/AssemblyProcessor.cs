@@ -311,6 +311,12 @@ public class AssemblyProcessor : IAssemblyProcessor
             StrongNameKey = strongNameKey
         };
 
+        if (context.Settings.Reproducible || !string.IsNullOrWhiteSpace(context.Settings.Seed))
+        {
+            context.Module.Mvid = ObfyRandom.NextGuid();
+            writerOptions.PEHeadersOptions.TimeDateStamp = 0;
+        }
+
         if (context.MethodEncryptionMetadata is not null)
         {
             // Keep per-method RVAs distinct so MethodBodyPeEncryptor never double-XORs pooled
@@ -426,7 +432,7 @@ public class AssemblyProcessor : IAssemblyProcessor
         }
 
         const string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
-        var count = RandomNumberGenerator.GetInt32(1, 4);
+        var count = ObfyRandom.GetInt32(1, 4);
         var heaps = new List<DataReaderHeap>(count);
         Span<char> nameChars = stackalloc char[7];
         for (var h = 0; h < count; h++)
@@ -436,13 +442,13 @@ public class AssemblyProcessor : IAssemblyProcessor
             {
                 nameChars[0] = '#';
                 for (var i = 1; i < nameChars.Length; i++)
-                    nameChars[i] = alphabet[RandomNumberGenerator.GetInt32(alphabet.Length)];
+                    nameChars[i] = alphabet[ObfyRandom.GetInt32(alphabet.Length)];
                 streamName = new string(nameChars);
             }
             while (!forbidden.Add(streamName));
 
-            var size = RandomNumberGenerator.GetInt32(8, 65) * 4;
-            var payload = RandomNumberGenerator.GetBytes(size);
+            var size = ObfyRandom.GetInt32(8, 65) * 4;
+            var payload = ObfyRandom.GetBytes(size);
             heaps.Add(new DataReaderHeap(streamName, ByteArrayDataReaderFactory.CreateReader(payload)));
         }
 

@@ -115,6 +115,11 @@
           "type": "boolean",
           "default": true,
           "description": "Automatically detect EF Core, ASP.NET Core MVC/Web API, SignalR, Serialization/RPC, MediatR, AutoMapper, Orleans, LINQ expression trees, and Avalonia UI and preserve framework-bound names (rename-only)."
+        },
+        "preserveInternalsVisibleTo": {
+          "type": "boolean",
+          "default": true,
+          "description": "Preserve internal/friend-visible types and members when [assembly: InternalsVisibleTo] targets an assembly outside the current obfuscation set. In-set friends in a closed set are rewritten cohesively so internals stay renamable."
         }
       }
     },
@@ -585,6 +590,16 @@
       "type": "boolean",
       "description": "Whether post-build obfuscation is enabled. Obfy does not read this value; it is accepted so that existing configuration files that set it still load.",
       "default": false
+    },
+    "reproducible": {
+      "type": "boolean",
+      "description": "Enable deterministic reproducible builds (derives all obfuscation randomness, PE timestamps, MVIDs, and sorted symbol maps from seed or input SHA-256 so repeated runs emit byte-identical outputs).",
+      "default": false
+    },
+    "seed": {
+      "type": ["string", "null"],
+      "description": "Optional deterministic seed string for reproducible builds (e.g. a commit SHA or release version). Automatically enables reproducible mode.",
+      "default": null
     }
   },
   "$defs": {

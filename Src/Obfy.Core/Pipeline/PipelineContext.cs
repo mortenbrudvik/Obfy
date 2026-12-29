@@ -217,7 +217,7 @@ public class PipelineContext
                 Settings.Protection.AntiTamper.Enabled &&
                 !Utilities.RuntimeProfileGating.BlocksAntiTamper(Settings.RuntimeProfile))
             {
-                _integrityBridgeSecret = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+                _integrityBridgeSecret = ObfyRandom.GetBytes(32);
             }
 
             return _integrityBridgeSecret;

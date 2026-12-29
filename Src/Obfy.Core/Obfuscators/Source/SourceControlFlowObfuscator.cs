@@ -95,7 +95,7 @@ public class SourceControlFlowObfuscator : IObfuscator
         private readonly ControlFlowSettings _settings;
         private readonly SemanticModel _model;
         private readonly SourceScope _scope;
-        private readonly Random _random = new();
+        private readonly Random _random = ObfyRandom.CreateRandom();
         private int _tickCounter;
         private int _predicateCounter;
 

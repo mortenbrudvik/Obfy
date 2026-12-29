@@ -45,7 +45,7 @@ public class ReferenceProxyObfuscator : IObfuscator
     {
         var module = context.RequireModule();
         var stats = new ObfuscationStatistics();
-        var buildSalt = RandomNumberGenerator.GetBytes(32);
+        var buildSalt = ObfyRandom.GetBytes(32);
 
         try
         {
@@ -279,7 +279,7 @@ public class ReferenceProxyObfuscator : IObfuscator
     }
 
     private static int NextCsprngInt32() =>
-        BinaryPrimitives.ReadInt32LittleEndian(RandomNumberGenerator.GetBytes(4));
+        BinaryPrimitives.ReadInt32LittleEndian(ObfyRandom.GetBytes(4));
 
     private static ModuleProxyBucket[] CreateModuleBuckets()
     {
@@ -287,7 +287,7 @@ public class ReferenceProxyObfuscator : IObfuscator
         for (var i = 0; i < ModuleProxyBucketCount; i++)
         {
             var name = i == 0 ? "<RefProxy>" : $"<RefProxy{i}>";
-            buckets[i] = new ModuleProxyBucket(name, RandomNumberGenerator.GetInt32(0x1000, int.MaxValue));
+            buckets[i] = new ModuleProxyBucket(name, ObfyRandom.GetInt32(0x1000, int.MaxValue));
         }
         return buckets;
     }
@@ -375,7 +375,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                 return pool[i];
         }
 
-        return pool[RandomNumberGenerator.GetInt32(pool.Count)];
+        return pool[ObfyRandom.GetInt32(pool.Count)];
     }
 
     private static string NextUniqueProxyName(TypeDef? owner, string prefix)
@@ -448,7 +448,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                 perm[i] = i;
             for (var i = count - 1; i > 0; i--)
             {
-                var j = RandomNumberGenerator.GetInt32(i + 1);
+                var j = ObfyRandom.GetInt32(i + 1);
                 (perm[i], perm[j]) = (perm[j], perm[i]);
             }
 
@@ -494,7 +494,7 @@ public class ReferenceProxyObfuscator : IObfuscator
                 writeOrder[i] = i;
             for (var i = count - 1; i > 0; i--)
             {
-                var j = RandomNumberGenerator.GetInt32(i + 1);
+                var j = ObfyRandom.GetInt32(i + 1);
                 (writeOrder[i], writeOrder[j]) = (writeOrder[j], writeOrder[i]);
             }
 

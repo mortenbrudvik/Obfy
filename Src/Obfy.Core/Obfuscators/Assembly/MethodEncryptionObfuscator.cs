@@ -10,11 +10,12 @@ using Obfy.Core.Utilities;
 namespace Obfy.Core.Obfuscators.Assembly;
 
 /// <summary>
-/// Stream-cipher encrypts method IL and the method metadata table in the PE image. A module
-/// initializer unmasks the CSPRNG master key (optionally bound to <c>&lt;AntiTamper&gt;</c>),
-/// decrypts the entry table and IL bodies before JIT using <c>VirtualProtect</c>, and scrubs
-/// the metadata blob and key material from memory. Windows-only; generics and NativeAOT are
-/// skipped or unsupported.
+/// Stream-cipher encrypts method IL (including generic methods and methods on generic types) and
+/// the method metadata table in the PE image. A module initializer unmasks the CSPRNG master key
+/// (optionally bound to <c>&lt;AntiTamper&gt;</c>), decrypts the entry table and IL bodies before
+/// JIT using <c>VirtualProtect</c> (or lazily per-type / on-demand inside the native
+/// <c>ICorJitCompiler::compileMethod</c> hook), and scrubs the metadata blob and key material
+/// from memory. NativeAOT / IL2CPP / Blazor WASM are gated off.
 /// </summary>
 public class MethodEncryptionObfuscator : IObfuscator
 {
@@ -43,8 +44,6 @@ public class MethodEncryptionObfuscator : IObfuscator
         {
             var targets = new List<MethodDef>();
             var attributedOnly = context.Settings.Protection.MethodEncryptionTargetMode == ProtectionTargetMode.AttributedOnly;
-            var genericSkipped = 0;
-            var considered = 0;
             foreach (var type in module.GetTypes())
             {
                 if (!RuntimeInjection.ShouldEncryptIl(context, type))
@@ -67,25 +66,8 @@ public class MethodEncryptionObfuscator : IObfuscator
                     if (!IsEncryptCandidate(method))
                         continue;
 
-                    considered++;
-                    if (method.HasGenericParameters || HasGenericDeclaringType(method.DeclaringType))
-                    {
-                        genericSkipped++;
-                        context.SkippedItems.Add(SkippedItem.GenericMethodSkipped(method.FullName));
-                        continue;
-                    }
-
                     targets.Add(method);
                 }
-            }
-
-            if (genericSkipped > 0 && considered > 0 && genericSkipped * 4 >= considered)
-            {
-                var warning =
-                    $"Method encryption: skipped {genericSkipped} of {considered} candidate methods because they are generic " +
-                    $"(not supported). Encrypted {targets.Count}.";
-                context.Warnings.Add(warning);
-                _logger.LogWarning("{Warning}", warning);
             }
 
             if (targets.Count == 0)
@@ -325,17 +307,6 @@ public class MethodEncryptionObfuscator : IObfuscator
         }
 
         return null;
-    }
-
-    private static bool HasGenericDeclaringType(TypeDef? declaringType)
-    {
-        for (var current = declaringType; current is not null; current = current.DeclaringType)
-        {
-            if (current.HasGenericParameters)
-                return true;
-        }
-
-        return false;
     }
 
     private static bool IsEncryptCandidate(MethodDef method)

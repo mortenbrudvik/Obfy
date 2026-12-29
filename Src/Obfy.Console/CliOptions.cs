@@ -162,7 +162,7 @@ internal sealed record CliOptions(
         },
         VirtualizeOption: new Option<bool>("--virtualize")
         {
-            Description = "Enable Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch (skips filter EH, open generics, Nullable<T>, IntPtr/UIntPtr, ref struct, byref returns, and constructors)"
+            Description = "Enable Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch (supports catch/finally/fault/filter EH, reference-type .ctor, Nullable<T>, IntPtr/UIntPtr, direct open generics, and rolling keystream; skips ref struct, byref returns, and compound open generics)"
         },
         IncrementalOption: new Option<bool>("--incremental")
         {

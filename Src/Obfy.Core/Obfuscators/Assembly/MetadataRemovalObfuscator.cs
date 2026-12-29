@@ -707,10 +707,50 @@ public class MetadataRemovalObfuscator : IObfuscator
         }
 
         if (pruned > 0)
+        {
             context.MetadataPruned = true;
+            PruneMethodEncryptionMetadata(module, context);
+        }
 
         _logger.LogDebug("Pruned unused metadata: {Count} items", pruned);
         return pruned;
+    }
+
+    private static void PruneMethodEncryptionMetadata(ModuleDef module, PipelineContext context)
+    {
+        var meta = context.MethodEncryptionMetadata;
+        if (meta is null || meta.Groups.Count > 0 || meta.Entries.Count == 0)
+            return;
+
+        var liveMethods = new HashSet<MethodDef>();
+        foreach (var type in module.GetTypes())
+        {
+            foreach (var m in type.Methods)
+                liveMethods.Add(m);
+        }
+
+        var surviving = new List<EncryptedMethodBody>(meta.Entries.Count);
+        foreach (var entry in meta.Entries)
+        {
+            if (liveMethods.Contains(entry.Method))
+                surviving.Add(entry);
+        }
+
+        if (surviving.Count == meta.Entries.Count)
+            return;
+
+        if (surviving.Count == 0)
+        {
+            meta.ClearMasterKey();
+            context.MethodEncryptionMetadata = null;
+            return;
+        }
+
+        var rebuilt = new MethodEncryptionMetadata(surviving, meta.MasterKey, meta.Groups, meta.BuildParams)
+        {
+            IsJitHook = meta.IsJitHook
+        };
+        context.MethodEncryptionMetadata = rebuilt;
     }
 
     private static int PruneNestedTypes(
@@ -1352,7 +1392,9 @@ public class MetadataRemovalObfuscator : IObfuscator
         private static HashSet<MethodDef> CollectEncryptedMethods(PipelineContext context)
         {
             var set = new HashSet<MethodDef>();
-            if (context.MethodEncryptionMetadata is { Entries: { Count: > 0 } entries })
+            // Only pin encrypted methods when lazy groups are active (DecryptGroup call sites embed fixed slice indices).
+            // In eager / JIT-hook modes, MetadataRemovalObfuscator prunes dead methods and filters MethodEncryptionMetadata.Entries.
+            if (context.MethodEncryptionMetadata is { Groups.Count: > 0, Entries: { Count: > 0 } entries })
             {
                 foreach (var entry in entries)
                     set.Add(entry.Method);

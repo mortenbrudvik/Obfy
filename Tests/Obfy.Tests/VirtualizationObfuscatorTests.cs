@@ -104,15 +104,13 @@ public class VirtualizationObfuscatorTests
     }
 
     [Fact]
-    public async Task Virtualization_SkipsNullableReturn()
+    public async Task Virtualization_SkipsTypedReferenceReturn()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
-        var nullableRef = new TypeRefUser(module, "System", "Nullable`1", module.CorLibTypes.AssemblyRef);
-        var nullableInt = new GenericInstSig(new ValueTypeSig(nullableRef), module.CorLibTypes.Int32);
         var method = new MethodDefUser(
             "Bar",
-            MethodSig.CreateStatic(nullableInt, module.CorLibTypes.Int32),
+            MethodSig.CreateStatic(module.CorLibTypes.TypedReference, module.CorLibTypes.Int32),
             MethodImplAttributes.IL,
             MethodAttributes.Public | MethodAttributes.Static);
         method.Body = new CilBody();
@@ -127,7 +125,7 @@ public class VirtualizationObfuscatorTests
         result.Success.ShouldBeTrue();
         CallsRun(method).ShouldBeFalse();
         context.SkippedItems.ShouldContain(s =>
-            s.ItemName.Contains("Bar") && s.Details == VmSkipReasons.NonPrimitiveValuetype);
+            s.ItemName.Contains("Bar") && s.Details == VmSkipReasons.ByRef);
     }
 
     [Fact]

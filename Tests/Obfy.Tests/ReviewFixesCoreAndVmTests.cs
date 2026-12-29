@@ -291,20 +291,26 @@ public class ReviewFixesCoreAndVmTests : IDisposable
     #region VmEncoder & VmMemberTables
 
     [Fact]
-    public async Task VmEncoder_SkipsIntPtrMethodAndField_AndLeavesCallerRunnable()
+    public async Task VmEncoder_VirtualizesIntPtrMethodAndField_AndExecutesCleanly()
     {
         const string source = """
             using System;
             public static class PtrDep
             {
-                public static IntPtr Field = IntPtr.Zero;
+                public static IntPtr Field = new IntPtr(42);
                 public static IntPtr Make() => Field;
-                public static void Take(IntPtr p) { }
+                public static long Take(IntPtr p) => p.ToInt64();
             }
             public static class Lib
             {
-                public static int CallPtr() { PtrDep.Take(PtrDep.Make()); return 7; }
-                public static void CopyPtrField() { PtrDep.Field = PtrDep.Field; }
+                public static long CallPtr() => PtrDep.Take(PtrDep.Make()) + 7;
+                public static long CopyPtrField()
+                {
+                    var cur = PtrDep.Field;
+                    PtrDep.Field = new IntPtr(cur.ToInt64() + 1);
+                    var next = PtrDep.Field;
+                    return next.ToInt64();
+                }
                 public static int Plain(int x) => x + 10;
             }
             """;
@@ -317,18 +323,16 @@ public class ReviewFixesCoreAndVmTests : IDisposable
             emptyIds,
             new VmMemberTables(),
             out _,
-            out var callSkipReason).ShouldBeFalse();
-        callSkipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+            out var callSkipReason).ShouldBeTrue(callSkipReason);
 
         VmEncoder.TryEncode(
             VmFixHarness.Find(module, "Lib", "CopyPtrField"),
             emptyIds,
             new VmMemberTables(),
             out _,
-            out var fieldSkipReason).ShouldBeFalse();
-        fieldSkipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+            out var fieldSkipReason).ShouldBeTrue(fieldSkipReason);
 
-        // Full VirtualizationObfuscator skips IntPtr methods cleanly and virtualizes Plain
+        // Full VirtualizationObfuscator virtualizes IntPtr methods and Plain cleanly
         var context = PipelineContext.ForAssembly(module, new ObfySettings
         {
             Level = ObfuscationLevel.Custom,
@@ -341,7 +345,8 @@ public class ReviewFixesCoreAndVmTests : IDisposable
         VmExecuteHarness.Invoke(module, assembly =>
         {
             var lib = VmExecuteHarness.GetType(assembly, "Lib");
-            ((int)lib.GetMethod("CallPtr")!.Invoke(null, null)!).ShouldBe(7);
+            ((long)lib.GetMethod("CallPtr")!.Invoke(null, null)!).ShouldBe(49L);
+            ((long)lib.GetMethod("CopyPtrField")!.Invoke(null, null)!).ShouldBe(43L);
             ((int)lib.GetMethod("Plain")!.Invoke(null, new object[] { 5 })!).ShouldBe(15);
             return null;
         });

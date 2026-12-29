@@ -146,12 +146,21 @@ public static class VmImporter
         return vmType;
     }
 
-    public static void WriteStub(MethodDef method, MethodDef run, int id, int idMask = 0)
+    public static void WriteStub(MethodDef method, MethodDef run, int id, int idMask = 0, int prologueInstructionCount = 0)
     {
         ArgumentNullException.ThrowIfNull(method);
         ArgumentNullException.ThrowIfNull(run);
         var module = method.Module
             ?? throw new InvalidOperationException("Virtualization failed: stub method has no module.");
+
+        List<Instruction>? prologue = null;
+        if (prologueInstructionCount > 0 && method.Body is { } origBody && prologueInstructionCount <= origBody.Instructions.Count)
+        {
+            prologue = new List<Instruction>(prologueInstructionCount);
+            for (var p = 0; p < prologueInstructionCount; p++)
+                prologue.Add(new Instruction(origBody.Instructions[p].OpCode, origBody.Instructions[p].Operand));
+        }
+
         var argc = method.Parameters.Count;
         var hasByRef = false;
         for (var i = 0; i < argc; i++)
@@ -166,6 +175,12 @@ public static class VmImporter
         if (!hasByRef)
         {
             var body = new CilBody { MaxStack = 8 };
+            if (prologue is not null)
+            {
+                foreach (var pi in prologue)
+                    body.Instructions.Add(pi);
+            }
+
             body.Instructions.Add(Instruction.CreateLdcI4(id ^ idMask));
             body.Instructions.Add(Instruction.CreateLdcI4(argc));
             body.Instructions.Add(Instruction.Create(OpCodes.Newarr, module.CorLibTypes.Object.ToTypeDefOrRef()));
@@ -176,7 +191,7 @@ public static class VmImporter
                 body.Instructions.Add(Instruction.CreateLdcI4(i));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, param));
                 var paramType = param.Type.RemovePinnedAndModifiers();
-                if (paramType is not null && paramType.IsValueType)
+                if (paramType is not null && (paramType.IsValueType || paramType is GenericVar or GenericMVar))
                     body.Instructions.Add(Instruction.Create(OpCodes.Box, paramType.ToTypeDefOrRef()));
                 body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
             }
@@ -188,7 +203,13 @@ public static class VmImporter
                 body.Instructions.Add(Instruction.Create(OpCodes.Pop));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ret));
             }
-            else if (ret.IsValueType)
+            else if (VmStaticDispatchRules.IsUIntPtrSig(ret))
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, module.CorLibTypes.IntPtr.ToTypeDefOrRef()));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+            }
+            else if (ret.IsValueType || ret is GenericVar or GenericMVar)
             {
                 body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, ret.ToTypeDefOrRef()));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ret));
@@ -204,13 +225,25 @@ public static class VmImporter
             return;
         }
 
-        WriteByRefStub(method, run, module, id, idMask);
+        WriteByRefStub(method, run, module, id, idMask, prologue);
     }
 
-    private static void WriteByRefStub(MethodDef method, MethodDef run, ModuleDef module, int id, int idMask)
+    private static void WriteByRefStub(
+        MethodDef method,
+        MethodDef run,
+        ModuleDef module,
+        int id,
+        int idMask,
+        List<Instruction>? prologue = null)
     {
         var argc = method.Parameters.Count;
         var body = new CilBody { InitLocals = true, MaxStack = 8 };
+        if (prologue is not null)
+        {
+            foreach (var pi in prologue)
+                body.Instructions.Add(pi);
+        }
+
         var argsLocal = new Local(new SZArraySig(module.CorLibTypes.Object));
         body.Variables.Add(argsLocal);
 
@@ -238,7 +271,7 @@ public static class VmImporter
                 body.Instructions.Add(Instruction.CreateLdcI4(i));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, param));
                 EmitLoadIndirect(body, elemSig);
-                if (elemSig.IsValueType)
+                if (elemSig.IsValueType || elemSig is GenericVar or GenericMVar)
                     body.Instructions.Add(Instruction.Create(OpCodes.Box, elemSig.ToTypeDefOrRef()));
                 body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
             }
@@ -247,7 +280,7 @@ public static class VmImporter
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, argsLocal));
                 body.Instructions.Add(Instruction.CreateLdcI4(i));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, param));
-                if (paramType is not null && paramType.IsValueType)
+                if (paramType is not null && (paramType.IsValueType || paramType is GenericVar or GenericMVar))
                     body.Instructions.Add(Instruction.Create(OpCodes.Box, paramType.ToTypeDefOrRef()));
                 body.Instructions.Add(Instruction.Create(OpCodes.Stelem_Ref));
             }
@@ -262,7 +295,13 @@ public static class VmImporter
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Pop));
         }
-        else if (ret!.IsValueType)
+        else if (VmStaticDispatchRules.IsUIntPtrSig(ret))
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, module.CorLibTypes.IntPtr.ToTypeDefOrRef()));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, retLocal!));
+        }
+        else if (ret!.IsValueType || ret is GenericVar or GenericMVar)
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, ret.ToTypeDefOrRef()));
             body.Instructions.Add(Instruction.Create(OpCodes.Stloc, retLocal!));
@@ -287,7 +326,26 @@ public static class VmImporter
                 continue;
 
             var elemSig = byRef.Next.RemovePinnedAndModifiers() ?? byRef.Next;
-            if (elemSig.IsValueType)
+            if (elemSig is GenericVar or GenericMVar)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, param));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, argsLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(i));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+                body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, elemSig.ToTypeDefOrRef()));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stobj, elemSig.ToTypeDefOrRef()));
+            }
+            else if (VmStaticDispatchRules.IsNullableSig(elemSig))
+            {
+                // Nullable<T> boxes null for HasValue == false; always unbox.any + stobj even when null.
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldarg, param));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, argsLocal));
+                body.Instructions.Add(Instruction.CreateLdcI4(i));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
+                body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, elemSig.ToTypeDefOrRef()));
+                EmitStoreIndirect(body, elemSig);
+            }
+            else if (elemSig.IsValueType)
             {
                 var skipWrite = Instruction.Create(OpCodes.Nop);
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, argsLocal));
@@ -298,7 +356,15 @@ public static class VmImporter
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, argsLocal));
                 body.Instructions.Add(Instruction.CreateLdcI4(i));
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldelem_Ref));
-                body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, elemSig.ToTypeDefOrRef()));
+                if (VmStaticDispatchRules.IsUIntPtrSig(elemSig))
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, module.CorLibTypes.IntPtr.ToTypeDefOrRef()));
+                    body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+                }
+                else
+                {
+                    body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, elemSig.ToTypeDefOrRef()));
+                }
                 EmitStoreIndirect(body, elemSig);
                 body.Instructions.Add(skipWrite);
             }
@@ -359,6 +425,10 @@ public static class VmImporter
             case ElementType.U8:
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldind_I8));
                 break;
+            case ElementType.I:
+            case ElementType.U:
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldind_I));
+                break;
             case ElementType.R4:
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldind_R4));
                 break;
@@ -366,7 +436,7 @@ public static class VmImporter
                 body.Instructions.Add(Instruction.Create(OpCodes.Ldind_R8));
                 break;
             default:
-                if (elemSig.IsValueType)
+                if (elemSig.IsValueType || elemSig is GenericVar or GenericMVar)
                     body.Instructions.Add(Instruction.Create(OpCodes.Ldobj, elemSig.ToTypeDefOrRef()));
                 else
                     body.Instructions.Add(Instruction.Create(OpCodes.Ldind_Ref));
@@ -396,6 +466,10 @@ public static class VmImporter
             case ElementType.U8:
                 body.Instructions.Add(Instruction.Create(OpCodes.Stind_I8));
                 break;
+            case ElementType.I:
+            case ElementType.U:
+                body.Instructions.Add(Instruction.Create(OpCodes.Stind_I));
+                break;
             case ElementType.R4:
                 body.Instructions.Add(Instruction.Create(OpCodes.Stind_R4));
                 break;
@@ -403,7 +477,7 @@ public static class VmImporter
                 body.Instructions.Add(Instruction.Create(OpCodes.Stind_R8));
                 break;
             default:
-                if (elemSig.IsValueType)
+                if (elemSig.IsValueType || elemSig is GenericVar or GenericMVar)
                     body.Instructions.Add(Instruction.Create(OpCodes.Stobj, elemSig.ToTypeDefOrRef()));
                 else
                     body.Instructions.Add(Instruction.Create(OpCodes.Stind_Ref));
@@ -1305,6 +1379,7 @@ public static class VmImporter
         "LdFldReflectionFallback",
         "LdFldReflectionLegacy",
         "StFldDirectFallback",
+        "FixNativeUIntArgs",
         "StFldReflectionFallback",
         "StFldReflectionLegacy",
         "StFldWithResolvedReflectionField",
@@ -1887,11 +1962,19 @@ public static class VmImporter
                 if (hasThis && !staticDispatchOnly)
                 {
                     var okTarget = Instruction.Create(OpCodes.Nop);
-                    if (declIsValueType && isCtor)
+                    if (declIsValueType && (isCtor || VmStaticDispatchRules.IsNullableTypeDefOrRef(declType)))
                     {
                         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
                         body.Instructions.Add(Instruction.Create(OpCodes.Ldind_Ref));
                         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, okTarget));
+                    }
+
+                    if (VmStaticDispatchRules.IsUIntPtrTypeDefOrRef(declType))
+                    {
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldind_Ref));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Isinst, dest.CorLibTypes.IntPtr.ToTypeDefOrRef()));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, okTarget));
                     }
 
                     body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
@@ -1928,6 +2011,27 @@ public static class VmImporter
                         body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, declType));
                         body.Instructions.Add(Instruction.Create(OpCodes.Stloc, structLocal));
                         body.Instructions.Add(readyTarget);
+                    }
+                    else if (VmStaticDispatchRules.IsUIntPtrTypeDefOrRef(declType))
+                    {
+                        var fromUIntPtr = Instruction.Create(OpCodes.Nop);
+                        var doneUnbox = Instruction.Create(OpCodes.Nop);
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldind_Ref));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Isinst, declType));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, fromUIntPtr));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldind_Ref));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, dest.CorLibTypes.IntPtr.ToTypeDefOrRef()));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, structLocal));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Br, doneUnbox));
+                        body.Instructions.Add(fromUIntPtr);
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldind_Ref));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, declType));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, structLocal));
+                        body.Instructions.Add(doneUnbox);
                     }
                     else
                     {
@@ -2538,6 +2642,13 @@ public static class VmImporter
                         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
                         body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
                         break;
+                    case VmStaticDispatchRules.VmKindNativeInt:
+                        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+                        body.Instructions.Add(VmStaticDispatchRules.IsUIntPtrTypeDefOrRef(type)
+                            ? Instruction.Create(OpCodes.Conv_U)
+                            : Instruction.Create(OpCodes.Conv_I));
+                        body.Instructions.Add(Instruction.Create(OpCodes.Box, type));
+                        break;
                     case VmStaticDispatchRules.VmKindR4:
                         body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
                         body.Instructions.Add(Instruction.Create(OpCodes.Call, unpackR4));
@@ -2627,6 +2738,12 @@ public static class VmImporter
                     case VmStaticDispatchRules.VmKindU8:
                         vmTypeCode = VmStaticDispatchRules.VmTypeI8;
                         break;
+                    case VmStaticDispatchRules.VmKindNativeInt:
+                        body.Instructions.Add(VmStaticDispatchRules.IsUIntPtrTypeDefOrRef(type)
+                            ? Instruction.Create(OpCodes.Conv_U8)
+                            : Instruction.Create(OpCodes.Conv_I8));
+                        vmTypeCode = VmStaticDispatchRules.VmTypeI8;
+                        break;
                     case VmStaticDispatchRules.VmKindR4:
                         body.Instructions.Add(Instruction.Create(OpCodes.Call, packR4));
                         vmTypeCode = VmStaticDispatchRules.VmTypeR4;
@@ -2651,10 +2768,21 @@ public static class VmImporter
 
     private static void EmitCastOrUnbox(CilBody body, TypeSig sig)
     {
-        if (sig.IsValueType)
+        if (VmStaticDispatchRules.IsUIntPtrSig(sig))
+        {
+            var intPtrRef = sig.Module?.CorLibTypes.IntPtr.ToTypeDefOrRef()
+                ?? new TypeRefUser(null, "System", "IntPtr", sig.DefinitionAssembly as IResolutionScope);
+            body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, intPtrRef));
+            body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
+        }
+        else if (sig.IsValueType)
+        {
             body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, sig.ToTypeDefOrRef()));
+        }
         else if (sig.ElementType != ElementType.Object)
+        {
             body.Instructions.Add(Instruction.Create(OpCodes.Castclass, sig.ToTypeDefOrRef()));
+        }
     }
 
     private static bool IsTypeDefOrRefValueType(ITypeDefOrRef type, ModuleDef dest)

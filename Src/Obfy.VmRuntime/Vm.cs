@@ -26,6 +26,7 @@ public static class Vm
     const byte EhKindCatch = 0;
     const byte EhKindFinally = 1;
     const byte EhKindFault = 2;
+    const byte EhKindFilter = 3;
 
     sealed class VmFaultException : InvalidOperationException
     {
@@ -95,6 +96,7 @@ public static class Vm
         R8 = 12,
         Ref = 13,
         Struct = 14,
+        NativeInt = 15,
         Unknown = 0xFF
     }
 
@@ -156,6 +158,7 @@ public static class Vm
         public int MethodId;
         public int Ip;
         public int InstrRelIp;
+        public uint Roll;
         public VmValue[] Args;
         public object?[]? TopArgs;
         public VmValue[] Locals;
@@ -165,6 +168,12 @@ public static class Vm
         public int UnwindCount;
         public CatchEntry[]? CatchStack;
         public int CatchCount;
+        public bool IsFilter;
+        public int FilterClauseIdx;
+        public Exception? FilterException;
+        public bool FilterHasPrevBound;
+        public int FilterPrevBoundStart;
+        public int FilterPrevBoundEnd;
     }
 
     public static object Run(int id, object[] args)
@@ -307,6 +316,12 @@ public static class Vm
                         case (byte)VmOp.ConvU8:
                             Conv(ref f, (byte)VmOp.ConvU8);
                             break;
+                        case (byte)VmOp.ConvI:
+                            Conv(ref f, (byte)VmOp.ConvI);
+                            break;
+                        case (byte)VmOp.ConvU:
+                            Conv(ref f, (byte)VmOp.ConvU);
+                            break;
                         case (byte)VmOp.Ceq:
                             Compare(ref f, (byte)VmOp.Ceq);
                             break;
@@ -408,6 +423,7 @@ public static class Vm
                         case (byte)VmOp.LdelemR4:
                         case (byte)VmOp.LdelemR8:
                         case (byte)VmOp.LdelemRef:
+                        case (byte)VmOp.LdelemI:
                             Ldelem(ref f);
                             break;
                         case (byte)VmOp.StelemI4:
@@ -415,6 +431,7 @@ public static class Vm
                         case (byte)VmOp.StelemR4:
                         case (byte)VmOp.StelemR8:
                         case (byte)VmOp.StelemRef:
+                        case (byte)VmOp.StelemI:
                             Stelem(ref f);
                             break;
                         case (byte)VmOp.Throw:
@@ -425,6 +442,9 @@ public static class Vm
                             break;
                         case (byte)VmOp.Endfinally:
                             exitUnhandled = DoEndfinally(ref frames, ref depth);
+                            break;
+                        case (byte)VmOp.Endfilter:
+                            exitUnhandled = DoEndfilter(ref frames, ref depth);
                             break;
                         case (byte)VmOp.Rethrow:
                             DoRethrow(ref f);
@@ -544,6 +564,9 @@ public static class Vm
                         case (byte)VmOp.LdindRef:
                             Ldind(ref f, (byte)VmOp.LdindRef);
                             break;
+                        case (byte)VmOp.LdindI:
+                            Ldind(ref f, (byte)VmOp.LdindI);
+                            break;
                         case (byte)VmOp.StindI1:
                             Stind(ref f, (byte)VmOp.StindI1);
                             break;
@@ -565,6 +588,9 @@ public static class Vm
                         case (byte)VmOp.StindRef:
                             Stind(ref f, (byte)VmOp.StindRef);
                             break;
+                        case (byte)VmOp.StindI:
+                            Stind(ref f, (byte)VmOp.StindI);
+                            break;
                         case (byte)VmOp.Initobj:
                             Initobj(ref f);
                             break;
@@ -576,6 +602,9 @@ public static class Vm
                             break;
                         case (byte)VmOp.CallvirtConstrained:
                             CallConstrained(ref f);
+                            break;
+                        case (byte)VmOp.SyncRoll:
+                            f.Roll = InitRoll(_starts[f.MethodId], f.Ip - _starts[f.MethodId]);
                             break;
                         case (byte)VmOp.Ret:
                         {
@@ -937,6 +966,7 @@ public static class Vm
         {
             MethodId = id,
             Ip = _starts[id],
+            Roll = InitRoll(_starts[id], 0),
             Args = vmArgs,
             TopArgs = args,
             Locals = AllocateLocals(id),
@@ -976,6 +1006,7 @@ public static class Vm
                 return I4(0);
             case VmKind.I8:
             case VmKind.U8:
+            case VmKind.NativeInt:
                 return I8(0);
             case VmKind.R4:
                 return R4(0f);
@@ -988,6 +1019,8 @@ public static class Vm
 
     static VmValue DefaultCellValueForType(Type elemType)
     {
+        if (elemType == typeof(IntPtr) || elemType == typeof(UIntPtr))
+            return I8(0);
         if (elemType.IsEnum)
             elemType = Enum.GetUnderlyingType(elemType);
         switch (Type.GetTypeCode(elemType))
@@ -1044,6 +1077,12 @@ public static class Vm
                 return R4((float)value);
             case VmKind.R8:
                 return R8((double)value);
+            case VmKind.NativeInt:
+                if (value is IntPtr ip)
+                    return I8(ip.ToInt64());
+                if (value is UIntPtr up)
+                    return I8(unchecked((long)up.ToUInt64()));
+                throw Fault();
             default:
                 return O(value);
         }
@@ -1077,6 +1116,8 @@ public static class Vm
                 return ToFloat(v);
             case VmKind.R8:
                 return ToDouble(v);
+            case VmKind.NativeInt:
+                return IntPtr.Size == 4 ? new IntPtr((int)RequireIntBits(v)) : new IntPtr(RequireIntBits(v));
             case VmKind.Ref:
             case VmKind.Struct:
                 if (v.Type != VmType.O)
@@ -1107,6 +1148,10 @@ public static class Vm
     {
         if (arg == null)
             return O(null!);
+        if (arg is IntPtr ip)
+            return I8(ip.ToInt64());
+        if (arg is UIntPtr up)
+            return I8(unchecked((long)up.ToUInt64()));
         var type = arg.GetType();
         if (type.IsEnum)
             arg = Convert.ChangeType(arg, Enum.GetUnderlyingType(type));
@@ -1157,9 +1202,8 @@ public static class Vm
         if (!expected.IsValueType)
             return O(value);
 
-        var nullable = Nullable.GetUnderlyingType(expected);
-        if (nullable != null)
-            return FromClr(value, nullable);
+        if (Nullable.GetUnderlyingType(expected) != null)
+            return O(value);
 
         if (expected.IsEnum)
             value = Convert.ChangeType(value, Enum.GetUnderlyingType(expected));
@@ -1204,6 +1248,10 @@ public static class Vm
     {
         if (rt == null || rt == typeof(void))
             return null!;
+        if (rt == typeof(IntPtr))
+            return IntPtr.Size == 4 ? new IntPtr((int)RequireIntBits(v)) : new IntPtr(RequireIntBits(v));
+        if (rt == typeof(UIntPtr))
+            return IntPtr.Size == 4 ? new UIntPtr((uint)RequireIntBits(v)) : new UIntPtr(unchecked((ulong)RequireIntBits(v)));
         switch (Type.GetTypeCode(rt))
         {
             case TypeCode.Boolean:
@@ -1239,6 +1287,8 @@ public static class Vm
 
     static object DoRet(ref Frame[] frames, ref int depth, out bool done)
     {
+        if (frames[depth].IsFilter)
+            throw Fault();
         if (_hasStaticMetadata)
         {
             ref var f = ref frames[depth];
@@ -1444,6 +1494,7 @@ public static class Vm
         if (_staticDispatchOnly)
             throw Fault();
         var method = ResolveMethodByIndex(index);
+        FixNativeUIntArgs(method.GetParameters(), args);
         object? result;
         if (byRefCells != null)
         {
@@ -1584,6 +1635,7 @@ public static class Vm
         if (_staticDispatchOnly)
             throw Fault();
         var method = ResolveMethodByIndex(index);
+        FixNativeUIntArgs(method.GetParameters(), args);
         if (!method.IsStatic)
         {
             var declType = method.DeclaringType;
@@ -1731,6 +1783,7 @@ public static class Vm
         {
             MethodId = id,
             Ip = _starts[id],
+            Roll = InitRoll(_starts[id], 0),
             Args = args,
             Locals = AllocateLocals(id),
             Stack = AllocateStack(id),
@@ -1805,7 +1858,8 @@ public static class Vm
         if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0)
         {
             var entry = _typeKinds[index];
-            if ((entry & 0x40) != 0 && v.Ref == null)
+            var kind = (byte)(entry & VmKindValueMask);
+            if ((entry & 0x40) != 0 && kind != (byte)VmKind.Struct && v.Ref == null)
                 throw new NullReferenceException();
             if (TryUnboxAnyDirect(index, v.Ref, out var bits, out var refVal, out var vmType))
             {
@@ -1825,6 +1879,20 @@ public static class Vm
         var type = ResolveTypeByIndex(index);
         if (type.IsValueType)
         {
+            var underlying = Nullable.GetUnderlyingType(type);
+            if (underlying != null)
+            {
+                if (boxed == null)
+                {
+                    Push(ref f, O(null!));
+                    return;
+                }
+                if (!underlying.IsInstanceOfType(boxed) && !SameUnderlyingType(boxed.GetType(), underlying))
+                    throw new InvalidCastException();
+                boxed = CloneIfStruct(boxed, underlying);
+                Push(ref f, O(boxed));
+                return;
+            }
             if (boxed == null)
                 throw new NullReferenceException();
             if (!type.IsInstanceOfType(boxed) && !SameUnderlyingType(boxed.GetType(), type))
@@ -1947,6 +2015,8 @@ public static class Vm
         if (arr is object[] oa) { Push(ref f, O(oa[index])); return; }
         if (arr is bool[] ba) { Push(ref f, I4(ba[index] ? 1 : 0)); return; }
         if (arr is char[] ca) { Push(ref f, I4(ca[index])); return; }
+        if (arr is IntPtr[] ipa) { Push(ref f, I8(ipa[index].ToInt64())); return; }
+        if (arr is UIntPtr[] upa) { Push(ref f, I8(unchecked((long)upa[index].ToUInt64()))); return; }
         // Exact runtime type checks prevent CLR array covariance (byte[] is sbyte[], ushort[] is short[])
         // from sign-extending unsigned elements; Array.Empty<T>().GetType() avoids Type.GetTypeFromHandle in AOT.
         var t = arr.GetType();
@@ -1984,6 +2054,8 @@ public static class Vm
         if (arr is byte[] bya) { bya[index] = (byte)(int)RequireIntBits(value); return; }
         if (arr is short[] sa) { sa[index] = (short)(int)RequireIntBits(value); return; }
         if (arr is ushort[] usa) { usa[index] = (ushort)(int)RequireIntBits(value); return; }
+        if (arr is IntPtr[] ipa) { ipa[index] = IntPtr.Size == 4 ? new IntPtr((int)RequireIntBits(value)) : new IntPtr(RequireIntBits(value)); return; }
+        if (arr is UIntPtr[] upa) { upa[index] = IntPtr.Size == 4 ? new UIntPtr((uint)RequireIntBits(value)) : new UIntPtr(unchecked((ulong)RequireIntBits(value))); return; }
         StelemReflectionFallback(arr, index, value);
     }
 
@@ -2170,7 +2242,122 @@ public static class Vm
         throw Fault();
     }
 
-    static bool TryHandleException(ref Frame[] frames, ref int depth, Exception ex, bool abortTopUnwind = false)
+    static Exception? DoEndfilter(ref Frame[] frames, ref int depth)
+    {
+        ref var f = ref frames[depth];
+        if (!f.IsFilter || depth <= 0)
+            throw Fault();
+
+        var matched = ToI4(Pop(ref f)) != 0;
+        var clauseIdx = f.FilterClauseIdx;
+        var ex = f.FilterException!;
+        var hasPrevBound = f.FilterHasPrevBound;
+        var prevBoundStart = f.FilterPrevBoundStart;
+        var prevBoundEnd = f.FilterPrevBoundEnd;
+
+        frames[depth] = default;
+        depth--;
+
+        if (matched)
+        {
+            EnterMatchedFilterClause(ref frames, ref depth, clauseIdx, ex, hasPrevBound, prevBoundStart, prevBoundEnd);
+            return null;
+        }
+
+        if (!TryHandleException(
+                ref frames,
+                ref depth,
+                ex,
+                abortTopUnwind: false,
+                resumeClauseIdx: clauseIdx + 1,
+                resumeHasPrevBound: hasPrevBound,
+                resumePrevBoundStart: prevBoundStart,
+                resumePrevBoundEnd: prevBoundEnd))
+        {
+            return ex;
+        }
+
+        return null;
+    }
+
+    static void EnterMatchedFilterClause(
+        ref Frame[] frames,
+        ref int depth,
+        int matchedClauseIdx,
+        Exception ex,
+        bool hasPrevBound,
+        int prevBoundStart,
+        int prevBoundEnd)
+    {
+        ref var f = ref frames[depth];
+        var ip = f.InstrRelIp;
+        var ehBegin = _ehStarts[f.MethodId];
+
+        var hasBound = f.UnwindCount > 0 && f.UnwindStack != null && f.UnwindStack[f.UnwindCount - 1].Started;
+        var boundStart = hasBound ? (int)f.UnwindStack![f.UnwindCount - 1].HandlerStart : 0;
+        var boundEnd = hasBound ? (int)f.UnwindStack![f.UnwindCount - 1].HandlerEnd : int.MaxValue;
+
+        VmEhClause[]? batch = null;
+        var batchCount = 0;
+        for (var i = ehBegin; i < matchedClauseIdx; i++)
+        {
+            var c = _ehClauses[i];
+            if (c.TryStart < boundStart || c.TryEnd > boundEnd)
+                continue;
+            if (hasPrevBound && c.TryStart >= prevBoundStart && c.TryEnd <= prevBoundEnd)
+                continue;
+            if (ip < c.TryStart || ip >= c.TryEnd)
+                continue;
+            if (c.Kind == EhKindFinally || c.Kind == EhKindFault)
+                AppendClause(ref batch, ref batchCount, c);
+        }
+
+        if (batchCount > 0)
+        {
+            PruneCatchStack(ref f, batch![0].HandlerStart);
+            for (var i = batchCount - 1; i >= 0; i--)
+            {
+                var c = batch[i];
+                var isOuterLast = i == batchCount - 1;
+                var isInnerFirst = i == 0;
+                PushUnwind(ref f, new UnwindEntry
+                {
+                    HandlerStart = c.HandlerStart,
+                    HandlerEnd = c.HandlerEnd,
+                    IsException = isOuterLast,
+                    HasResumeTarget = false,
+                    ResumeTarget = 0,
+                    CatchClauseAfter = isOuterLast ? matchedClauseIdx : -1,
+                    PendingException = isOuterLast ? ex : null,
+                    Started = isInnerFirst
+                });
+            }
+
+            Branch(ref f, batch[0].HandlerStart);
+            return;
+        }
+
+        var catchClause = _ehClauses[matchedClauseIdx];
+        PruneCatchStack(ref f, catchClause.HandlerStart);
+        PushCatch(ref f, new CatchEntry
+        {
+            HandlerStart = catchClause.HandlerStart,
+            HandlerEnd = catchClause.HandlerEnd,
+            ActiveException = ex
+        });
+        Push(ref f, O(ex));
+        Branch(ref f, catchClause.HandlerStart);
+    }
+
+    static bool TryHandleException(
+        ref Frame[] frames,
+        ref int depth,
+        Exception ex,
+        bool abortTopUnwind = false,
+        int resumeClauseIdx = -1,
+        bool resumeHasPrevBound = false,
+        int resumePrevBoundStart = 0,
+        int resumePrevBoundEnd = 0)
     {
         if (ex is VmFaultException)
             return false;
@@ -2178,6 +2365,26 @@ public static class Vm
         while (depth >= 0)
         {
             ref var f = ref frames[depth];
+            if (f.IsFilter)
+            {
+                var origEx = f.FilterException!;
+                var nextClauseIdx = f.FilterClauseIdx + 1;
+                var savedHasPrev = f.FilterHasPrevBound;
+                var savedPrevStart = f.FilterPrevBoundStart;
+                var savedPrevEnd = f.FilterPrevBoundEnd;
+                frames[depth] = default;
+                depth--;
+                if (depth < 0)
+                    return false;
+                ex = origEx;
+                abortTopUnwind = false;
+                resumeClauseIdx = nextClauseIdx;
+                resumeHasPrevBound = savedHasPrev;
+                resumePrevBoundStart = savedPrevStart;
+                resumePrevBoundEnd = savedPrevEnd;
+                continue;
+            }
+
             f.Sp = 0;
             var ip = f.InstrRelIp;
 
@@ -2189,9 +2396,10 @@ public static class Vm
                 VmEhClause[]? batch = null;
                 var batchCount = 0;
                 var matchedCatchIdx = -1;
-                var hasPrevBound = false;
-                var prevBoundStart = 0;
-                var prevBoundEnd = 0;
+                var hasPrevBound = resumeHasPrevBound;
+                var prevBoundStart = resumePrevBoundStart;
+                var prevBoundEnd = resumePrevBoundEnd;
+                resumeHasPrevBound = false;
 
                 if (abortTopUnwind)
                 {
@@ -2223,11 +2431,52 @@ public static class Vm
 
                         if (c.Kind == EhKindCatch)
                         {
+                            if (resumeClauseIdx >= 0 && i < resumeClauseIdx)
+                                continue;
                             if (MatchesCatchType(c.CatchTypeIdx, ex))
                             {
                                 matchedCatchIdx = i;
                                 break;
                             }
+                        }
+                        else if (c.Kind == EhKindFilter)
+                        {
+                            if (resumeClauseIdx >= 0 && i < resumeClauseIdx)
+                                continue;
+                            var methodId = f.MethodId;
+                            var fArgs = f.Args;
+                            var fLocals = f.Locals;
+                            var next = depth + 1;
+                            if (next >= MaxCallDepth)
+                                throw new InsufficientExecutionStackException();
+                            if (next >= frames.Length)
+                            {
+                                var grown = new Frame[frames.Length * 2];
+                                Array.Copy(frames, grown, frames.Length);
+                                frames = grown;
+                            }
+                            var filterStart = c.CatchTypeIdx;
+                            var start = _starts[methodId];
+                            var filterStack = AllocateStack(methodId);
+                            filterStack[0] = O(ex);
+                            frames[next] = new Frame
+                            {
+                                MethodId = methodId,
+                                Ip = start + filterStart,
+                                Roll = InitRoll(start, filterStart),
+                                Args = fArgs,
+                                Locals = fLocals,
+                                Stack = filterStack,
+                                Sp = 1,
+                                IsFilter = true,
+                                FilterClauseIdx = i,
+                                FilterException = ex,
+                                FilterHasPrevBound = hasPrevBound,
+                                FilterPrevBoundStart = prevBoundStart,
+                                FilterPrevBoundEnd = prevBoundEnd
+                            };
+                            depth = next;
+                            return true;
                         }
                         else if (c.Kind == EhKindFinally || c.Kind == EhKindFault)
                         {
@@ -2244,6 +2493,7 @@ public static class Vm
                     prevBoundStart = aborted.HandlerStart;
                     prevBoundEnd = aborted.HandlerEnd;
                     hasPrevBound = true;
+                    resumeClauseIdx = -1;
                 }
 
                 if (batchCount > 0)
@@ -2300,6 +2550,8 @@ public static class Vm
                 WriteBackTopArgs(ref f);
             frames[depth] = default;
             depth--;
+            resumeClauseIdx = -1;
+            resumeHasPrevBound = false;
         }
 
         return false;
@@ -2567,11 +2819,26 @@ public static class Vm
         if (_staticDispatchOnly)
             throw Fault();
         var field = ResolveFieldByIndex(index);
+        if (field.FieldType == typeof(UIntPtr) && val is IntPtr ipVal)
+            val = IntPtr.Size == 4 ? new UIntPtr((uint)ipVal.ToInt32()) : new UIntPtr(unchecked((ulong)ipVal.ToInt64()));
         if (receiver != null && receiver.GetType().IsValueType)
             receiver = RuntimeHelpers.GetObjectValue(receiver);
         field.SetValue(receiver, val);
         if (receiverCell != null && receiver != null && receiver.GetType().IsValueType)
             receiverCell.Slots[receiverCell.Index] = FromClr(receiver, field.DeclaringType!);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void FixNativeUIntArgs(ParameterInfo[] parameters, object?[] args)
+    {
+        for (var i = 0; i < parameters.Length && i < args.Length; i++)
+        {
+            var pt = parameters[i].ParameterType;
+            if (pt.IsByRef)
+                pt = pt.GetElementType() ?? pt;
+            if (pt == typeof(UIntPtr) && args[i] is IntPtr ipVal)
+                args[i] = IntPtr.Size == 4 ? new UIntPtr((uint)ipVal.ToInt32()) : new UIntPtr(unchecked((ulong)ipVal.ToInt64()));
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -2905,6 +3172,8 @@ public static class Vm
     [MethodImpl(MethodImplOptions.NoInlining)]
     static VmKind VmKindFromType(Type elemType)
     {
+        if (elemType == typeof(IntPtr) || elemType == typeof(UIntPtr))
+            return VmKind.NativeInt;
         if (elemType.IsEnum)
             elemType = Enum.GetUnderlyingType(elemType);
         switch (Type.GetTypeCode(elemType))
@@ -3011,6 +3280,9 @@ public static class Vm
                     throw Fault();
                 Push(ref f, val);
                 break;
+            case (byte)VmOp.LdindI:
+                Push(ref f, I8(IntPtr.Size == 4 ? (int)RequireIntBits(val) : RequireIntBits(val)));
+                break;
             default:
                 throw Fault();
         }
@@ -3050,6 +3322,9 @@ public static class Vm
                 if (val.Type != VmType.O)
                     throw Fault();
                 cell.Slots[cell.Index] = val;
+                break;
+            case (byte)VmOp.StindI:
+                cell.Slots[cell.Index] = I8(IntPtr.Size == 4 ? (int)RequireIntBits(val) : RequireIntBits(val));
                 break;
             default:
                 throw Fault();
@@ -3391,6 +3666,10 @@ public static class Vm
     {
         if (expected == null)
             throw Fault();
+        if (expected == typeof(IntPtr))
+            return IntPtr.Size == 4 ? new IntPtr((int)RequireIntBits(v)) : new IntPtr(RequireIntBits(v));
+        if (expected == typeof(UIntPtr))
+            return IntPtr.Size == 4 ? new UIntPtr((uint)RequireIntBits(v)) : new UIntPtr(unchecked((ulong)RequireIntBits(v)));
         if (expected.IsEnum)
         {
             if (v.Type is not (VmType.I4 or VmType.I8))
@@ -3418,7 +3697,8 @@ public static class Vm
         var end = MethodEnd(f.MethodId);
         if (ip < start || ip >= end)
             throw Fault();
-        var idx = (byte)(_code[ip] ^ KeyByte(ip, start));
+        var idx = (byte)(_code[ip] ^ KeyByte(ip, start, f.Roll));
+        f.Roll = MixRoll(f.Roll, idx, ip - start);
         f.Ip = ip + 1;
         if (idx >= _opMap.Length)
             throw Fault();
@@ -3431,12 +3711,40 @@ public static class Vm
     static int MethodEnd(int id) =>
         id + 1 < _starts.Length ? _starts[id + 1] : _code.Length;
 
-    static byte KeyByte(int ip, int methodStart)
+    static uint InitRoll(int methodStart, int relIp)
+    {
+        unchecked
+        {
+            uint k0 = (uint)(_xorKey[0] | (_xorKey[1] << 8) | (_xorKey[2] << 16) | (_xorKey[3] << 24));
+            uint k1 = (uint)(_xorKey[4] | (_xorKey[5] << 8) | (_xorKey[6] << 16) | (_xorKey[7] << 24));
+            uint s = k0 ^ ((uint)methodStart * 0x85EBCA6Bu) ^ ((uint)relIp * 0x9E3779B9u) ^ 0xA5A5F00Du;
+            s ^= s >> 16;
+            s *= 0x7FEB352Du;
+            s ^= k1;
+            s ^= s >> 15;
+            return s;
+        }
+    }
+
+    static uint MixRoll(uint roll, byte wireOp, int relIp)
+    {
+        unchecked
+        {
+            uint s = roll ^ ((uint)wireOp * 0x9E3779B9u) ^ ((uint)relIp * 0x85EBCA6Bu) ^ 0x517CC1B7u;
+            s = (s << 13) | (s >> 19);
+            s *= 0x7FEB352Du;
+            s ^= s >> 16;
+            return s;
+        }
+    }
+
+    static byte KeyByte(int ip, int methodStart, uint roll)
     {
         unchecked
         {
             uint h = ((uint)ip * 0x9E3779B9u)
                    ^ ((uint)methodStart * 0x85EBCA6Bu)
+                   ^ roll
                    ^ (uint)(_xorKey[ip & 7]
                           | (_xorKey[(ip + 3) & 7] << 8)
                           | (_xorKey[(ip + 5) & 7] << 16)
@@ -3454,7 +3762,7 @@ public static class Vm
         var start = _starts[f.MethodId];
         if (ip < start || ip >= MethodEnd(f.MethodId))
             throw Fault();
-        var b = (byte)(_code[ip] ^ KeyByte(ip, start));
+        var b = (byte)(_code[ip] ^ KeyByte(ip, start, f.Roll));
         f.Ip = ip + 1;
         return b;
     }
@@ -3676,6 +3984,7 @@ public static class Vm
         if (target < start || target >= end)
             throw Fault();
         f.Ip = target;
+        f.Roll = InitRoll(start, offset);
     }
 
     static void DoSwitch(ref Frame f)
@@ -4155,6 +4464,12 @@ public static class Vm
                 break;
             case (byte)VmOp.ConvU4:
                 Push(ref f, I4(unchecked((int)ToU4(v))));
+                break;
+            case (byte)VmOp.ConvI:
+                Push(ref f, I8(IntPtr.Size == 4 ? (int)ToI8(v, unsigned: false) : ToI8(v, unsigned: false)));
+                break;
+            case (byte)VmOp.ConvU:
+                Push(ref f, I8(IntPtr.Size == 4 ? (long)(uint)ToI8(v, unsigned: true) : ToI8(v, unsigned: true)));
                 break;
             default:
                 Push(ref f, I8(ToI8(v, unsigned: true)));

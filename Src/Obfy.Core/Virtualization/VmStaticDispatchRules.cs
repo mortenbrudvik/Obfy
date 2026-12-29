@@ -24,9 +24,37 @@ internal static class VmStaticDispatchRules
     public const byte VmKindR8 = 12;
     public const byte VmKindRef = 13;
     public const byte VmKindStruct = 14;
+    public const byte VmKindNativeInt = 15;
     public const byte VmKindByRefFlag = 0x80;
     public const byte VmKindValueMask = 0x0F;
     public const byte VmKindUnknown = 0xFF;
+
+    internal static bool IsNullableSig(TypeSig? sig) =>
+        sig?.RemovePinnedAndModifiers() is GenericInstSig generic &&
+        string.Equals(generic.GenericType?.TypeDefOrRef?.FullName, NullableFullName, StringComparison.Ordinal);
+
+    internal static bool IsNullableTypeDefOrRef(ITypeDefOrRef? type) =>
+        type switch
+        {
+            null => false,
+            TypeSpec spec => IsNullableSig(spec.TypeSig),
+            _ => string.Equals(type.FullName, NullableFullName, StringComparison.Ordinal)
+        };
+
+    internal static bool IsUIntPtrSig(TypeSig? sig)
+    {
+        var unwrapped = sig?.RemovePinnedAndModifiers();
+        if (unwrapped is null)
+            return false;
+        if (unwrapped.ElementType == ElementType.U)
+            return true;
+        return unwrapped is TypeDefOrRefSig tdr &&
+               string.Equals(tdr.TypeDefOrRef?.FullName, "System.UIntPtr", StringComparison.Ordinal);
+    }
+
+    internal static bool IsUIntPtrTypeDefOrRef(ITypeDefOrRef? type) =>
+        type is not null && (string.Equals(type.FullName, "System.UIntPtr", StringComparison.Ordinal) ||
+                             (type is TypeSpec ts && IsUIntPtrSig(ts.TypeSig)));
 
     private const string IsByRefLikeAttribute = "System.Runtime.CompilerServices.IsByRefLikeAttribute";
     private const string NullableFullName = "System.Nullable`1";
@@ -546,7 +574,7 @@ internal static class VmStaticDispatchRules
         if (TryClassifyKnownCorlibFullName(type.FullName, out kind, out isValueType))
             return true;
 
-        if (type.FullName is "System.IntPtr" or "System.UIntPtr" or NullableFullName)
+        if (string.Equals(type.FullName, NullableFullName, StringComparison.Ordinal))
             return false;
 
         if (IsKnownFrameworkNonRefStruct(type))
@@ -631,6 +659,11 @@ internal static class VmStaticDispatchRules
                 kind = VmKindR8;
                 isValueType = true;
                 return true;
+            case ElementType.I:
+            case ElementType.U:
+                kind = VmKindNativeInt;
+                isValueType = true;
+                return true;
             case ElementType.Class:
             case ElementType.String:
             case ElementType.Object:
@@ -663,8 +696,22 @@ internal static class VmStaticDispatchRules
                     return false;
 
                 var rawType = generic.GenericType?.TypeDefOrRef;
-                if (rawType is null || string.Equals(rawType.FullName, NullableFullName, StringComparison.Ordinal))
+                if (rawType is null)
                     return false;
+
+                if (string.Equals(rawType.FullName, NullableFullName, StringComparison.Ordinal))
+                {
+                    if (generic.GenericArguments.Count != 1)
+                        return false;
+                    if (!TryClassifyTypeSig(generic.GenericArguments[0], dest, out var innerKind, out var innerIsVt, out _) ||
+                        !innerIsVt || (innerKind & VmKindByRefFlag) != 0)
+                    {
+                        return false;
+                    }
+                    kind = VmKindStruct;
+                    isValueType = true;
+                    return true;
+                }
 
                 if (!generic.GenericType!.IsValueType)
                 {
@@ -723,7 +770,7 @@ internal static class VmStaticDispatchRules
         enumUnderlying = null;
 
         if (HasIsByRefLikeAttribute(td) ||
-            td.FullName is NullableFullName or "System.IntPtr" or "System.UIntPtr")
+            string.Equals(td.FullName, NullableFullName, StringComparison.Ordinal))
         {
             isValueType = td.IsValueType;
             return false;
@@ -889,6 +936,11 @@ internal static class VmStaticDispatchRules
                 return true;
             case "System.Double":
                 kind = VmKindR8;
+                isValueType = true;
+                return true;
+            case "System.IntPtr":
+            case "System.UIntPtr":
+                kind = VmKindNativeInt;
                 isValueType = true;
                 return true;
             case "System.String":

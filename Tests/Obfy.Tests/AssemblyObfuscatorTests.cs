@@ -4704,7 +4704,7 @@ public class AssemblyObfuscatorTests
     }
 
     [Fact]
-    public async Task MethodEncryption_WarnsWhenManyGenericMethodsSkipped()
+    public async Task MethodEncryption_EncryptsGenericTypeMethodsWithoutGenericSkipWarning()
     {
         var module = CreateTestModule();
         var generic = new TypeDefUser("TestNamespace", "Box`1", module.CorLibTypes.Object.TypeDefOrRef)
@@ -4726,41 +4726,14 @@ public class AssemblyObfuscatorTests
         var result = await obfuscator.ObfuscateAsync(context);
 
         result.Success.ShouldBeTrue();
-        result.Statistics.ProtectionsApplied.ShouldBe(1);
-        context.Warnings.ShouldContain(w => w.Contains("generic", StringComparison.OrdinalIgnoreCase));
-        context.Warnings.ShouldContain(w => w.Contains("Windows", StringComparison.OrdinalIgnoreCase));
-    }
-
-    [Fact]
-    public async Task MethodEncryption_DoesNotWarnWhenGenericShareIsBelow25Percent()
-    {
-        var module = CreateTestModule();
-        var generic = new TypeDefUser("TestNamespace", "Box`1", module.CorLibTypes.Object.TypeDefOrRef)
-        {
-            Attributes = TypeAttributes.NotPublic | TypeAttributes.Class
-        };
-        generic.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.NonVariant, "T"));
-        module.Types.Add(generic);
-        CreateMethodWithMultipleInstructions(generic, "G0", 12);
-
-        var concrete = CreateTestType(module, "Work");
-        CreateMethodWithMultipleInstructions(concrete, "A", 12);
-        CreateMethodWithMultipleInstructions(concrete, "B", 12);
-        CreateMethodWithMultipleInstructions(concrete, "C", 12);
-        CreateMethodWithMultipleInstructions(concrete, "D", 12);
-
-        var obfuscator = new MethodEncryptionObfuscator(new Mock<ILogger<MethodEncryptionObfuscator>>().Object);
-        var context = PipelineContext.ForAssembly(module, new ObfySettings { Protection = { MethodEncryption = true } });
-        var result = await obfuscator.ObfuscateAsync(context);
-
-        result.Success.ShouldBeTrue();
-        context.SkippedItems.Count(s => s.Reason == SkipReason.GenericMethod).ShouldBe(1);
+        result.Statistics.ProtectionsApplied.ShouldBe(5);
+        context.SkippedItems.Count(s => s.Reason == SkipReason.GenericMethod).ShouldBe(0);
         context.Warnings.ShouldNotContain(w => w.Contains("generic", StringComparison.OrdinalIgnoreCase));
         context.Warnings.ShouldContain(w => w.Contains("Windows", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public async Task MethodEncryption_SkipsGenericMethodsOnConcreteTypes()
+    public async Task MethodEncryption_EncryptsGenericMethodsOnConcreteTypes()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module, "Work");
@@ -4773,9 +4746,8 @@ public class AssemblyObfuscatorTests
         var result = await obfuscator.ObfuscateAsync(context);
 
         result.Success.ShouldBeTrue();
-        context.SkippedItems.ShouldContain(s =>
-            s.Reason == SkipReason.GenericMethod && s.ItemName.Contains("Foo"));
-        context.MethodEncryptionMetadata!.Entries.ShouldNotContain(e => e.Method.Name == "Foo");
+        context.SkippedItems.ShouldNotContain(s => s.Reason == SkipReason.GenericMethod);
+        context.MethodEncryptionMetadata!.Entries.ShouldContain(e => e.Method.Name == "Foo");
         context.MethodEncryptionMetadata.Entries.ShouldContain(e => e.Method.Name == "Go");
     }
 

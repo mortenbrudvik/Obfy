@@ -16,10 +16,10 @@ public class VmEncoderScreeningTests
     private static readonly IReadOnlyDictionary<MethodDef, int> EmptyIds =
         new Dictionary<MethodDef, int>();
 
-    // --- Nullable<T> operands (finding 2) -------------------------------------------------
+    // --- Nullable<T> operands (Phase 4: supported cleanly) --------------------------------
 
     [Fact]
-    public void NullableField_LoadedAndBoxed_Skips()
+    public void NullableField_LoadedAndBoxed_Encodes()
     {
         const string source = """
             public class Holder {
@@ -27,26 +27,32 @@ public class VmEncoderScreeningTests
                 public object Get() => Nf;
             }
             """;
-        AssertSkips(source, "Holder", "Get", VmSkipReasons.NonPrimitiveValuetype);
+        using var module = VmFixHarness.Compile(source, OptimizationLevel.Release);
+        VmEncoder.TryEncode(VmFixHarness.Find(module, "Holder", "Get"), EmptyIds, new VmMemberTables(), out _, out var reason)
+            .ShouldBeTrue(reason);
     }
 
     [Fact]
-    public void UnboxAnyNullable_Skips()
+    public void UnboxAnyNullable_Encodes()
     {
         // unbox.any int? then box int?: null must stay null, a value must round-trip.
         const string source = "public static class Lib { public static object Pass(object o) => (int?)o; }";
-        AssertSkips(source, "Lib", "Pass", VmSkipReasons.NonPrimitiveValuetype);
+        using var module = VmFixHarness.Compile(source, OptimizationLevel.Release);
+        VmEncoder.TryEncode(VmFixHarness.Find(module, "Lib", "Pass"), EmptyIds, new VmMemberTables(), out _, out var reason)
+            .ShouldBeTrue(reason);
     }
 
     [Fact]
-    public void IsinstNullable_Skips()
+    public void IsinstNullable_Encodes()
     {
         const string source = "public static class Lib { public static bool IsInt(object o) => o is int?; }";
-        AssertSkips(source, "Lib", "IsInt", VmSkipReasons.NonPrimitiveValuetype);
+        using var module = VmFixHarness.Compile(source, OptimizationLevel.Release);
+        VmEncoder.TryEncode(VmFixHarness.Find(module, "Lib", "IsInt"), EmptyIds, new VmMemberTables(), out _, out var reason)
+            .ShouldBeTrue(reason);
     }
 
     [Fact]
-    public void CalleeReturningNullable_Skips()
+    public void CalleeReturningNullable_Encodes()
     {
         const string source = """
             public static class Lib {
@@ -55,7 +61,9 @@ public class VmEncoderScreeningTests
                 public static void Pipe() { Sink(Source()); }
             }
             """;
-        AssertSkips(source, "Lib", "Pipe", VmSkipReasons.NonPrimitiveValuetype);
+        using var module = VmFixHarness.Compile(source, OptimizationLevel.Release);
+        VmEncoder.TryEncode(VmFixHarness.Find(module, "Lib", "Pipe"), EmptyIds, new VmMemberTables(), out _, out var reason)
+            .ShouldBeTrue(reason);
     }
 
     [Fact]

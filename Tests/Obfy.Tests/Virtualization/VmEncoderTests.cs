@@ -205,38 +205,74 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_EhFilter_Skips()
+    public void TryEncode_EhFilter_EncodesCleanly()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
         var method = CreateInt32Method(type, "WithFilterEh", 0);
+        var local = new Local(module.CorLibTypes.Int32);
+        method.Body.Variables.Add(local);
+
+        var tryStart = Instruction.Create(OpCodes.Ldc_I4_1);
+        var filterStart = Instruction.Create(OpCodes.Pop);
+        var handlerStart = Instruction.Create(OpCodes.Pop);
+        var afterAll = Instruction.Create(OpCodes.Ldloc_0);
+
+        method.Body.Instructions.Add(tryStart);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Stloc_0));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterAll));
+        method.Body.Instructions.Add(filterStart);
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Endfilter));
+        method.Body.Instructions.Add(handlerStart);
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Stloc_0));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Leave, afterAll));
+        method.Body.Instructions.Add(afterAll);
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         method.Body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Filter)
         {
-            TryStart = method.Body.Instructions[0],
-            TryEnd = method.Body.Instructions[1],
-            FilterStart = method.Body.Instructions[0],
-            HandlerStart = method.Body.Instructions[1],
-            HandlerEnd = method.Body.Instructions[1]
+            TryStart = tryStart,
+            TryEnd = filterStart,
+            FilterStart = filterStart,
+            HandlerStart = handlerStart,
+            HandlerEnd = afterAll
         });
 
-        VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.ExceptionHandlers);
+        VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out _, out _, out var clauses, out var skipReason)
+            .ShouldBeTrue(skipReason);
+        clauses.Length.ShouldBe(1);
+        clauses[0].Kind.ShouldBe(VmEhClause.KindFilter);
     }
 
     [Fact]
-    public void TryEncode_Generic_Skips()
+    public void TryEncode_Generic_DirectEncodes_CompoundSkips()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
-        var method = CreateInt32Method(type, "Gen", 0);
-        method.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.NonVariant, "T"));
-        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
-        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        var direct = CreateInt32Method(type, "GenDirect", 0);
+        direct.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.NonVariant, "T"));
+        direct.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        direct.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
-        VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
+        VmEncoder.TryEncode(direct, EmptyIds, new VmMemberTables(), out _, out var directSkip)
+            .ShouldBeTrue(directSkip);
+
+        var listType = new TypeRefUser(module, "System.Collections.Generic", "List`1", module.CorLibTypes.AssemblyRef);
+        var compoundSig = MethodSig.CreateStatic(
+            module.CorLibTypes.Int32,
+            new GenericInstSig(new ClassSig(listType), new GenericMVar(0)));
+        compoundSig.GenParamCount = 1;
+        var compound = new MethodDefUser("GenCompound", compoundSig, MethodImplAttributes.IL, MethodAttributes.Public | MethodAttributes.Static)
+        {
+            Body = new CilBody()
+        };
+        compound.GenericParameters.Add(new GenericParamUser(0, GenericParamAttributes.NonVariant, "T"));
+        compound.Body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+        compound.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        type.Methods.Add(compound);
+
+        VmEncoder.TryEncode(compound, EmptyIds, new VmMemberTables(), out _, out var skipReason)
             .ShouldBeFalse();
         skipReason.ShouldBe(VmSkipReasons.Generic);
     }
@@ -534,7 +570,7 @@ public class VmEncoderTests
     }
 
     [Fact]
-    public void TryEncode_NullableIntReturn_Skips()
+    public void TryEncode_NullableIntReturn_Encodes()
     {
         var module = CreateTestModule();
         var type = CreateTestType(module);
@@ -546,13 +582,13 @@ public class VmEncoderTests
             MethodImplAttributes.IL,
             MethodAttributes.Public | MethodAttributes.Static);
         method.Body = new CilBody();
-        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        method.Body.Instructions.Add(Instruction.Create(OpCodes.Ldnull));
         method.Body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         type.Methods.Add(method);
 
         VmEncoder.TryEncode(method, EmptyIds, new VmMemberTables(), out _, out var skipReason)
-            .ShouldBeFalse();
-        skipReason.ShouldBe(VmSkipReasons.NonPrimitiveValuetype);
+            .ShouldBeTrue(skipReason);
+        skipReason.ShouldBeNull();
     }
 
     [Fact]
@@ -1029,8 +1065,9 @@ public class VmEncoderTests
             .ShouldBeTrue($"expected encode to succeed, skipReason={skipReason}");
         skipReason.ShouldBeNull();
         code[0].ShouldBe((byte)VmOp.Br);
-        BitConverter.ToUInt16(code, 1).ShouldBe((ushort)8);
-        code[8].ShouldBe((byte)VmOp.Ret);
+        code[8].ShouldBe((byte)VmOp.SyncRoll);
+        BitConverter.ToUInt16(code, 1).ShouldBe((ushort)9);
+        code[9].ShouldBe((byte)VmOp.Ret);
     }
 
     private static EncodeResult Encode(Action<CilBody> fill, int paramCount = 2)

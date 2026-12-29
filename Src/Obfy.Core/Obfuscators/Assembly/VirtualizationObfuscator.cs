@@ -8,12 +8,13 @@ using Obfy.Core.Virtualization;
 namespace Obfy.Core.Obfuscators.Assembly;
 
 /// <summary>
-/// Replaces eligible instance and static methods with a stub that calls the imported
-/// <c>Obfy.Runtime.Vm.Run</c> interpreter. Supports <c>catch</c>/<c>finally</c>/<c>fault</c> EH
-/// (skips <c>filter</c> clauses), generic methods/types/calls, byref, custom structs,
-/// <c>Nullable{T}</c>, and constructors. Uses reflection-free static IL dispatchers on
-/// <see cref="VmImporter"/> across all runtime profiles (and restricts targets to statically
-/// dispatchable members on NativeAOT / Unity IL2CPP / Blazor WASM). Selection, encoding,
+/// Replaces eligible instance, static, generic, and reference-type constructor methods with a
+/// stub that calls the imported <c>Obfy.Runtime.Vm.Run</c> interpreter. Supports
+/// <c>catch</c>/<c>finally</c>/<c>fault</c>/<c>filter</c> EH, closed &amp; direct open generics,
+/// byref, custom structs, <c>Nullable{T}</c>, <c>IntPtr</c>/<c>UIntPtr</c>, reference-type
+/// constructors, and a basic-block rolling bytecode keystream. Uses reflection-free static IL
+/// dispatchers on <see cref="VmImporter"/> across all runtime profiles (and restricts targets to
+/// statically dispatchable members on NativeAOT / Unity IL2CPP / Blazor WASM). Selection, encoding,
 /// seed XOR / encrypted pool generation, and import are delegated to <see cref="VmEncoder"/>,
 /// <see cref="VmSeed"/>, and <see cref="VmImporter"/>.
 /// </summary>
@@ -152,7 +153,7 @@ public class VirtualizationObfuscator : IObfuscator
             var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
             var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
             var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
-            VmSeed.Apply(blob, starts, opMap, xorKey, cloneEncodedByCanonical, seed);
+            VmSeed.Apply(blob, starts, opMap, xorKey, cloneEncodedByCanonical, seed, ehStarts, ehTable);
 
             var localCounts = new byte[encoded.Count];
             var maxStacks = new byte[encoded.Count];
@@ -167,8 +168,10 @@ public class VirtualizationObfuscator : IObfuscator
             {
                 // Strip modifiers like the parameters below: init-only setters return void modreq(IsExternalInit),
                 // and a custom modifier does not belong in the ldtoken type signature.
+                // Also replace open generic parameters (!0 / !!0) with System.Object because Vm.<cctor> is non-generic;
+                // WriteStub boxes/unboxes !0/!!0 at the boundary so the VM treats them as opaque reference slots.
                 var returnTypeSigs = encoded
-                    .Select(e => e.Method.MethodSig.RetType.RemovePinnedAndModifiers() ?? e.Method.MethodSig.RetType)
+                    .Select(e => NormalizeVmMetadataSig(e.Method.MethodSig.RetType, module))
                     .ToList();
                 var returnTypes = returnTypeSigs
                     .Select(s => s.ToTypeDefOrRef())
@@ -182,7 +185,7 @@ public class VirtualizationObfuscator : IObfuscator
                     argumentCounts[i] = parameters.Count;
                     foreach (var parameter in parameters)
                     {
-                        var signature = parameter.Type.RemovePinnedAndModifiers() ?? parameter.Type;
+                        var signature = NormalizeVmMetadataSig(parameter.Type, module);
                         argumentTypeSigs.Add(signature);
                         argumentTypes.Add(signature.ToTypeDefOrRef());
                     }
@@ -207,7 +210,7 @@ public class VirtualizationObfuscator : IObfuscator
             }
 
             for (var i = 0; i < encoded.Count; i++)
-                VmImporter.WriteStub(encoded[i].Method, run, i, idMask);
+                VmImporter.WriteStub(encoded[i].Method, run, i, idMask, encoded[i].PrologueInstructionCount);
 
             stats.ProtectionsApplied = encoded.Count;
             _logger.LogInformation("Virtualized {Count} methods", encoded.Count);
@@ -361,7 +364,7 @@ public class VirtualizationObfuscator : IObfuscator
                 var reserve = branchOffsetReserve?.Invoke(method) ?? 0;
                 if (!VmEncoder.TryEncode(
                         method, ids, tables,
-                        out var code, out var localCount, out var maxStack, out var ehClauses, out var reason,
+                        out var code, out var localCount, out var maxStack, out var ehClauses, out var prologueCount, out var reason,
                         reserve, methodTableReserve, staticDispatchOnly))
                 {
                     onDropped?.Invoke(method, reason);
@@ -369,13 +372,31 @@ public class VirtualizationObfuscator : IObfuscator
                     break;
                 }
 
-                encoded.Add(new EncodedMethod(method, code, localCount, maxStack, ehClauses));
+                encoded.Add(new EncodedMethod(method, code, localCount, maxStack, ehClauses, prologueCount));
             }
 
             if (failed is null)
                 return (encoded, tables);
             chosen.Remove(failed);
         }
+    }
+
+    private static TypeSig NormalizeVmMetadataSig(TypeSig sig, ModuleDef module)
+    {
+        var unwrapped = sig.RemovePinnedAndModifiers() ?? sig;
+        if (unwrapped is GenericVar or GenericMVar)
+            return module.CorLibTypes.Object;
+        if (unwrapped is ByRefSig byRef)
+        {
+            var inner = byRef.Next?.RemovePinnedAndModifiers() ?? byRef.Next;
+            if (inner is GenericVar or GenericMVar)
+                return new ByRefSig(module.CorLibTypes.Object);
+        }
+
+        if (VmStaticDispatchRules.HasOpenGenericSig(unwrapped))
+            return module.CorLibTypes.Object;
+
+        return unwrapped;
     }
 
     private static byte[] Concat(List<EncodedMethod> encoded)

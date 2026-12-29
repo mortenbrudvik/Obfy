@@ -12,7 +12,7 @@ namespace Obfy.Core.Virtualization;
 /// </summary>
 public static class VmSeed
 {
-    internal const int OpCount = 117;
+    internal const int OpCount = 125;
     internal const int BogusSwitchSlotCount = 12;
 
     /// <summary>
@@ -338,9 +338,46 @@ public static class VmSeed
         (uint)(key[offset] | (key[offset + 1] << 8) | (key[offset + 2] << 16) | (key[offset + 3] << 24));
 
     /// <summary>
-    /// IP-dependent rolling keystream byte matching <c>Obfy.Runtime.Vm.KeyByte</c>.
+    /// Deterministic basic-block rolling cipher seed matching <c>Obfy.Runtime.Vm.InitRoll</c>.
     /// </summary>
-    internal static byte KeyByte(byte[] xorKey, int ip, int methodStart)
+    internal static uint InitRoll(byte[] xorKey, int methodStart, int relIp)
+    {
+        unchecked
+        {
+            uint k0 = (uint)(xorKey[0] | (xorKey[1] << 8) | (xorKey[2] << 16) | (xorKey[3] << 24));
+            uint k1 = (uint)(xorKey[4] | (xorKey[5] << 8) | (xorKey[6] << 16) | (xorKey[7] << 24));
+            uint s = k0 ^ ((uint)methodStart * 0x85EBCA6Bu) ^ ((uint)relIp * 0x9E3779B9u) ^ 0xA5A5F00Du;
+            s ^= s >> 16;
+            s *= 0x7FEB352Du;
+            s ^= k1;
+            s ^= s >> 15;
+            return s;
+        }
+    }
+
+    /// <summary>
+    /// Advances the rolling cipher state using the decrypted wire opcode byte and relative instruction IP,
+    /// matching <c>Obfy.Runtime.Vm.MixRoll</c>.
+    /// </summary>
+    internal static uint MixRoll(uint roll, byte wireOp, int relIp)
+    {
+        unchecked
+        {
+            uint s = roll ^ ((uint)wireOp * 0x9E3779B9u) ^ ((uint)relIp * 0x85EBCA6Bu) ^ 0x517CC1B7u;
+            s = (s << 13) | (s >> 19);
+            s *= 0x7FEB352Du;
+            s ^= s >> 16;
+            return s;
+        }
+    }
+
+    /// <summary>
+    /// IP- and instruction-chain-dependent rolling keystream byte matching <c>Obfy.Runtime.Vm.KeyByte</c>.
+    /// </summary>
+    internal static byte KeyByte(byte[] xorKey, int ip, int methodStart) =>
+        KeyByte(xorKey, ip, methodStart, InitRoll(xorKey, methodStart, 0));
+
+    internal static byte KeyByte(byte[] xorKey, int ip, int methodStart, uint roll)
     {
         ArgumentNullException.ThrowIfNull(xorKey);
         if (xorKey.Length != 8)
@@ -350,6 +387,7 @@ public static class VmSeed
         {
             uint h = ((uint)ip * 0x9E3779B9u)
                    ^ ((uint)methodStart * 0x85EBCA6Bu)
+                   ^ roll
                    ^ (uint)(xorKey[ip & 7]
                           | (xorKey[(ip + 3) & 7] << 8)
                           | (xorKey[(ip + 5) & 7] << 16)
@@ -374,7 +412,9 @@ public static class VmSeed
         byte[] opMap,
         byte[] xorKey,
         byte[]? cloneEncodedByCanonical = null,
-        byte[]? seed = null)
+        byte[]? seed = null,
+        int[]? ehStarts = null,
+        int[]? ehTable = null)
     {
         ArgumentNullException.ThrowIfNull(blob);
         ArgumentNullException.ThrowIfNull(starts);
@@ -417,22 +457,110 @@ public static class VmSeed
         {
             var start = starts[m];
             var end = m + 1 < starts.Length ? starts[m + 1] : blob.Length;
+
+            // Collect basic-block entry relative offsets (branch/switch/leave targets and EH entries)
+            // so the rolling keystream resets deterministically at every control-flow entry point.
+            var leaders = CollectMethodBlockLeaders(blob, start, end, m, ehStarts, ehTable);
+
+            var roll = InitRoll(xorKey, start, 0);
             for (var i = start; i < end;)
             {
+                var relIp = i - start;
+                if (relIp > 0 && leaders.Contains(relIp))
+                    roll = InitRoll(xorKey, start, relIp);
+
                 var size = VmIsa.EncodedSize(blob, i);
                 if (i + size > end)
                     throw new ArgumentException("Instruction crosses method boundary.", nameof(blob));
+
                 var canonical = blob[i];
                 var useClone = cloneEncodedByCanonical is { Length: 256 } &&
                                cloneEncodedByCanonical[canonical] != 0 &&
                                (unchecked((cloneSelectorSeed ^ ((uint)i * 0x9E3779B9u) ^ ((uint)m * 0x85EBCA6Bu)) >> 15) & 1u) != 0;
-                blob[i] = useClone ? cloneEncodedByCanonical![canonical] : inverse[canonical];
+                var wireOp = useClone ? cloneEncodedByCanonical![canonical] : inverse[canonical];
+
+                // Encrypt opcode with current rolling state, then advance rolling state with wireOp
+                // so operands and subsequent instructions in the basic block chain off the decrypted opcode.
+                blob[i] = (byte)(wireOp ^ KeyByte(xorKey, i, start, roll));
+                roll = MixRoll(roll, wireOp, relIp);
+
+                for (var k = 1; k < size; k++)
+                    blob[i + k] ^= KeyByte(xorKey, i + k, start, roll);
+
+                if (canonical == (byte)VmOp.SyncRoll)
+                    roll = InitRoll(xorKey, start, (i + size) - start);
+
                 i += size;
             }
-
-            for (var ip = start; ip < end; ip++)
-                blob[ip] ^= KeyByte(xorKey, ip, start);
         }
+    }
+
+    private static HashSet<int> CollectMethodBlockLeaders(
+        byte[] blob,
+        int start,
+        int end,
+        int methodIndex,
+        int[]? ehStarts,
+        int[]? ehTable)
+    {
+        var leaders = new HashSet<int> { 0 };
+        for (var i = start; i < end;)
+        {
+            var size = VmIsa.EncodedSize(blob, i);
+            if (i + size > end)
+                throw new ArgumentException("Instruction crosses method boundary.", nameof(blob));
+
+            switch ((VmOp)blob[i])
+            {
+                case VmOp.Br:
+                case VmOp.Brtrue:
+                case VmOp.Brfalse:
+                case VmOp.Beq:
+                case VmOp.Bne:
+                case VmOp.Blt:
+                case VmOp.Ble:
+                case VmOp.Bgt:
+                case VmOp.Bge:
+                case VmOp.BltUn:
+                case VmOp.BleUn:
+                case VmOp.BgtUn:
+                case VmOp.BgeUn:
+                case VmOp.Leave:
+                    leaders.Add(BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(i + 1)));
+                    break;
+                case VmOp.LdlocLdcI4Blt:
+                    leaders.Add(BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(i + 6)));
+                    break;
+                case VmOp.LdlocLdlocBlt:
+                    leaders.Add(BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(i + 3)));
+                    break;
+                case VmOp.Switch:
+                    var count = BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(i + 1));
+                    for (var k = 0; k < count; k++)
+                        leaders.Add(BinaryPrimitives.ReadUInt16LittleEndian(blob.AsSpan(i + 3 + k * 2)));
+                    break;
+            }
+
+            i += size;
+        }
+
+        if (ehStarts is not null && ehTable is not null && methodIndex + 1 < ehStarts.Length)
+        {
+            var ehBegin = ehStarts[methodIndex];
+            var ehEnd = ehStarts[methodIndex + 1];
+            for (var c = ehBegin; c < ehEnd; c++)
+            {
+                var w0 = ehTable[c * 3 + 0];
+                var w1 = ehTable[c * 3 + 1];
+                var w2 = ehTable[c * 3 + 2];
+                leaders.Add(w0 & 0xFFFF); // TryStart
+                leaders.Add(w1 & 0xFFFF); // HandlerStart
+                if ((w2 & 0xFF) == VmEhClause.KindFilter)
+                    leaders.Add((w2 >> 16) & 0xFFFF); // FilterStart
+            }
+        }
+
+        return leaders;
     }
 
     private sealed class HmacByteStream

@@ -130,9 +130,10 @@ public class VmLocalInitTests
             (byte)Obfy.Core.Virtualization.VmOp.Stloc,
             (byte)0
         });
-        code[3].ShouldBe((byte)Obfy.Core.Virtualization.VmOp.Ldarg);
-        code[5].ShouldBe((byte)Obfy.Core.Virtualization.VmOp.Brfalse);
-        BitConverter.ToUInt16(code, 6).ShouldBe((ushort)3, "the branch target is the first real instruction, after the prologue");
+        code[3].ShouldBe((byte)Obfy.Core.Virtualization.VmOp.SyncRoll);
+        code[4].ShouldBe((byte)Obfy.Core.Virtualization.VmOp.Ldarg);
+        code[6].ShouldBe((byte)Obfy.Core.Virtualization.VmOp.Brfalse);
+        BitConverter.ToUInt16(code, 7).ShouldBe((ushort)4, "the branch target is the first real instruction, after the zero-init and SyncRoll");
     }
 
     private static object? Run(string source, string method, int dropStoreOfLocal, params object?[] args)

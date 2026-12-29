@@ -123,7 +123,7 @@ internal static class VmFixHarness
         var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
         var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
         var (localKindCounts, localKinds) = VmEncoder.PackLocalKinds(encoded);
-        VmSeed.Apply(code, starts, identity, xorKey);
+        VmSeed.Apply(code, starts, identity, xorKey, ehStarts: ehStarts, ehTable: ehTable);
         var returnTypeSigs = methods.Select(m => Strip(m.MethodSig.RetType)).ToList();
         var returnTypes = returnTypeSigs.Select(s => s.ToTypeDefOrRef()).ToList();
         var argumentCounts = methods.Select(m => m.Parameters.Count).ToArray();

@@ -650,9 +650,9 @@ public sealed class Wave6MethodCryptAndManagedPackerTests : IDisposable
             {
                 public static int Compute(int x)
                 {
-                    int? boxed = x * 17 + 9;
-                    int r = boxed ?? 0;
-                    return r ^ 0x25;
+                    Span<int> buf = stackalloc int[1];
+                    buf[0] = x * 17 + 9;
+                    return buf[0] ^ 0x25;
                 }
             }
 
@@ -662,15 +662,27 @@ public sealed class Wave6MethodCryptAndManagedPackerTests : IDisposable
 
                 public EncryptedInstanceWorker(int seed)
                 {
-                    _seed = seed + 100;
+                    Span<int> buf = stackalloc int[1];
+                    buf[0] = seed + 100;
+                    _seed = buf[0];
                 }
 
-                public int ReadScaled(int factor) => (_seed * factor) - 7;
+                public int ReadScaled(int factor)
+                {
+                    Span<int> buf = stackalloc int[1];
+                    buf[0] = (_seed * factor) - 7;
+                    return buf[0];
+                }
             }
 
             public static class NeverTouchedWorker
             {
-                public static int DeadCalc(int x) => x * 31 + 11;
+                public static int DeadCalc(int x)
+                {
+                    Span<int> buf = stackalloc int[1];
+                    buf[0] = x * 31 + 11;
+                    return buf[0];
+                }
             }
 
             public static class OuterScope
@@ -679,8 +691,9 @@ public sealed class Wave6MethodCryptAndManagedPackerTests : IDisposable
                 {
                     public static int Calc(int delta)
                     {
-                        int? scaled = delta * 7 + 3;
-                        return scaled ?? 0;
+                        Span<int> buf = stackalloc int[1];
+                        buf[0] = delta * 7 + 3;
+                        return buf[0];
                     }
                 }
 

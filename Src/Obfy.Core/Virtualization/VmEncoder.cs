@@ -13,7 +13,8 @@ internal sealed record EncodedMethod(
     byte[] Code,
     int LocalCount,
     int MaxStack,
-    VmEhClause[] EhClauses);
+    VmEhClause[] EhClauses,
+    int PrologueInstructionCount = 0);
 
 /// <summary>
 /// Encodes eligible CIL into the Obfy VM ISA. Does not mutate method bodies.
@@ -159,6 +160,33 @@ public static class VmEncoder
         out string? skipReason,
         int branchOffsetReserve = 0,
         int methodTableReserve = 0,
+        bool staticDispatchOnly = false) =>
+        TryEncode(
+            method,
+            virtualizedIds,
+            tables,
+            out code,
+            out localCount,
+            out maxStack,
+            out ehClauses,
+            out _,
+            out skipReason,
+            branchOffsetReserve,
+            methodTableReserve,
+            staticDispatchOnly);
+
+    internal static bool TryEncode(
+        MethodDef method,
+        IReadOnlyDictionary<MethodDef, int> virtualizedIds,
+        VmMemberTables tables,
+        out byte[] code,
+        out int localCount,
+        out int maxStack,
+        out VmEhClause[] ehClauses,
+        out int prologueInstructionCount,
+        out string? skipReason,
+        int branchOffsetReserve = 0,
+        int methodTableReserve = 0,
         bool staticDispatchOnly = false)
     {
         ArgumentNullException.ThrowIfNull(method);
@@ -169,6 +197,7 @@ public static class VmEncoder
         localCount = 0;
         maxStack = 0;
         ehClauses = Array.Empty<VmEhClause>();
+        prologueInstructionCount = 0;
         skipReason = null;
 
         if (method.Body is null || !method.HasBody || method.IsAbstract || method.IsPinvokeImpl
@@ -178,16 +207,23 @@ public static class VmEncoder
             return false;
         }
 
-        if (method.IsConstructor)
+        if (method.IsStaticConstructor)
         {
             skipReason = VmSkipReasons.Constructor;
             return false;
         }
 
-        if (method.HasGenericParameters || HasGenericDeclaringType(method.DeclaringType))
+        var startInstrIndex = 0;
+        if (method.IsConstructor)
         {
-            skipReason = VmSkipReasons.Generic;
-            return false;
+            if (!TrySplitConstructorPrologue(method, out var prologueEndIndex))
+            {
+                skipReason = VmSkipReasons.Constructor;
+                return false;
+            }
+
+            prologueInstructionCount = prologueEndIndex + 1;
+            startInstrIndex = prologueInstructionCount;
         }
 
         var body = method.Body;
@@ -195,13 +231,19 @@ public static class VmEncoder
         {
             foreach (var eh in body.ExceptionHandlers)
             {
-                if (eh.HandlerType is not (ExceptionHandlerType.Catch or ExceptionHandlerType.Finally or ExceptionHandlerType.Fault))
+                if (eh.HandlerType is not (ExceptionHandlerType.Catch or ExceptionHandlerType.Finally or ExceptionHandlerType.Fault or ExceptionHandlerType.Filter))
                 {
                     skipReason = VmSkipReasons.ExceptionHandlers;
                     return false;
                 }
 
                 if (eh.TryStart is null || eh.HandlerStart is null)
+                {
+                    skipReason = VmSkipReasons.InvalidBytecode;
+                    return false;
+                }
+
+                if (eh.HandlerType == ExceptionHandlerType.Filter && eh.FilterStart is null)
                 {
                     skipReason = VmSkipReasons.InvalidBytecode;
                     return false;
@@ -218,12 +260,6 @@ public static class VmEncoder
                     if (HasOpenGenericParameter(eh.CatchType))
                     {
                         skipReason = VmSkipReasons.Generic;
-                        return false;
-                    }
-
-                    if (IsNullableType(eh.CatchType) || IsNativeIntType(eh.CatchType))
-                    {
-                        skipReason = VmSkipReasons.NonPrimitiveValuetype;
                         return false;
                     }
 
@@ -244,7 +280,7 @@ public static class VmEncoder
         }
 
         var retSigCheck = method.MethodSig?.RetType;
-        if (VmStaticDispatchRules.HasOpenGenericSig(retSigCheck))
+        if (IsDisallowedOpenGenericSig(retSigCheck))
         {
             skipReason = VmSkipReasons.Generic;
             return false;
@@ -264,7 +300,8 @@ public static class VmEncoder
 
         foreach (var param in method.Parameters)
         {
-            if (VmStaticDispatchRules.HasOpenGenericSig(param.Type))
+            var isGenericRefThis = param.IsHiddenThisParameter && method.DeclaringType is { IsValueType: false };
+            if (!isGenericRefThis && IsDisallowedOpenGenericSig(param.Type))
             {
                 skipReason = VmSkipReasons.Generic;
                 return false;
@@ -285,7 +322,7 @@ public static class VmEncoder
 
         foreach (var local in body.Variables)
         {
-            if (VmStaticDispatchRules.HasOpenGenericSig(local.Type))
+            if (IsDisallowedOpenGenericSig(local.Type))
             {
                 skipReason = VmSkipReasons.Generic;
                 return false;
@@ -313,6 +350,7 @@ public static class VmEncoder
         if (staticDispatchOnly && method.Module is { } destModule)
         {
             if (method.MethodSig?.RetType is { } retSig &&
+                !IsDirectOpenGenericVar(retSig) &&
                 (!VmStaticDispatchRules.IsAccessibleTypeSig(retSig, destModule) ||
                  !VmStaticDispatchRules.TryClassifyTypeSig(retSig, destModule, out _, out _, out _)))
             {
@@ -323,6 +361,7 @@ public static class VmEncoder
             foreach (var param in method.Parameters)
             {
                 if (!param.IsHiddenThisParameter &&
+                    !IsDirectOpenGenericVar(param.Type) &&
                     (!VmStaticDispatchRules.IsAccessibleTypeSig(param.Type, destModule) ||
                      !VmStaticDispatchRules.TryClassifyTypeSig(param.Type, destModule, out _, out _, out _)))
                 {
@@ -333,8 +372,9 @@ public static class VmEncoder
 
             foreach (var local in body.Variables)
             {
-                if (!VmStaticDispatchRules.IsAccessibleTypeSig(local.Type, destModule) ||
-                    !VmStaticDispatchRules.TryClassifyTypeSig(local.Type, destModule, out _, out _, out _))
+                if (!IsDirectOpenGenericVar(local.Type) &&
+                    (!VmStaticDispatchRules.IsAccessibleTypeSig(local.Type, destModule) ||
+                     !VmStaticDispatchRules.TryClassifyTypeSig(local.Type, destModule, out _, out _, out _)))
                 {
                     skipReason = VmSkipReasons.InaccessibleMember;
                     return false;
@@ -351,7 +391,11 @@ public static class VmEncoder
         for (var i = 0; i < body.Instructions.Count; i++)
             instrIndices[body.Instructions[i]] = i;
 
+        for (var i = 0; i < startInstrIndex; i++)
+            effects.Add(default);
+
         var protectedTargets = CollectProtectedTargets(body);
+        var blockLeaderTargets = CollectBlockLeaderTargets(body);
         VmOp? lastOp = null;
 
         // A VM frame starts with every local as int32 zero. Locals of any other type get a typed
@@ -374,10 +418,18 @@ public static class VmEncoder
         }
 
         var peakStack = buffer.Count > 0 ? 1 : 0;
+        var prevCouldFallThrough = buffer.Count > 0;
+        var lastSyncOffset = -1;
 
-        for (var idx = 0; idx < body.Instructions.Count; idx++)
+        for (var idx = startInstrIndex; idx < body.Instructions.Count; idx++)
         {
             var instr = body.Instructions[idx];
+            if (prevCouldFallThrough && blockLeaderTargets.Contains(instr) && buffer.Count != lastSyncOffset)
+            {
+                buffer.Add((byte)VmOp.SyncRoll);
+                lastSyncOffset = buffer.Count;
+            }
+
             var startOffset = buffer.Count;
             offsets[instr] = startOffset;
 
@@ -385,6 +437,7 @@ public static class VmEncoder
             if (codeName is Code.Nop or Code.Unaligned)
             {
                 effects.Add(new InstrEffect(0, 0, Terminal: false, ClearsStack: false, Target: null, SwitchTargets: null, Advance: 1));
+                prevCouldFallThrough = true;
                 continue;
             }
 
@@ -419,6 +472,7 @@ public static class VmEncoder
                     effects.Add(default);
                 }
 
+                prevCouldFallThrough = true;
                 idx += fusedConsumed - 1;
                 continue;
             }
@@ -466,6 +520,7 @@ public static class VmEncoder
                     SwitchTargets: null,
                     Advance: 2));
                 offsets[body.Instructions[idx + 1]] = startOffset;
+                prevCouldFallThrough = true;
                 effects.Add(default);
                 idx++;
                 continue;
@@ -533,16 +588,17 @@ public static class VmEncoder
             }
 
             effects.Add(new InstrEffect(pop, push, terminal, clearsStack, target, switchTargets, Advance: 1));
+            prevCouldFallThrough = !terminal;
         }
 
-        // Fixed-point BFS over all reachable instructions (plus EH handler entry points) so
-        // backward-branched loops and catch/finally handlers are measured in peakStack.
+        // Fixed-point BFS over all reachable instructions (plus EH handler/filter entry points) so
+        // backward-branched loops and catch/filter/finally handlers are measured in peakStack.
         var heightAt = new Dictionary<int, int>(body.Instructions.Count);
         var queue = new Queue<int>();
-        if (effects.Count > 0)
+        if (effects.Count > startInstrIndex)
         {
-            heightAt[0] = 0;
-            queue.Enqueue(0);
+            heightAt[startInstrIndex] = 0;
+            queue.Enqueue(startInstrIndex);
         }
 
         if (body.HasExceptionHandlers)
@@ -556,12 +612,29 @@ public static class VmEncoder
                     return false;
                 }
 
-                var entryHeight = eh.HandlerType == ExceptionHandlerType.Catch ? 1 : 0;
+                var entryHeight = eh.HandlerType is ExceptionHandlerType.Catch or ExceptionHandlerType.Filter ? 1 : 0;
                 if (!PropagateHeight(heightAt, queue, handlerIdx, entryHeight))
                 {
                     skipReason = VmSkipReasons.StackHeightMismatch;
                     tables.Rollback(checkpoint);
                     return false;
+                }
+
+                if (eh.HandlerType == ExceptionHandlerType.Filter)
+                {
+                    if (!instrIndices.TryGetValue(eh.FilterStart!, out var filterIdx))
+                    {
+                        skipReason = VmSkipReasons.InvalidBytecode;
+                        tables.Rollback(checkpoint);
+                        return false;
+                    }
+
+                    if (!PropagateHeight(heightAt, queue, filterIdx, 1))
+                    {
+                        skipReason = VmSkipReasons.StackHeightMismatch;
+                        tables.Rollback(checkpoint);
+                        return false;
+                    }
                 }
             }
         }
@@ -667,7 +740,7 @@ public static class VmEncoder
             WriteU16At(buffer, operandIndex, (ushort)dest);
         }
 
-        if (lastOp is not (VmOp.Ret or VmOp.Throw or VmOp.Br or VmOp.Endfinally or VmOp.Rethrow or VmOp.Leave))
+        if (lastOp is not (VmOp.Ret or VmOp.Throw or VmOp.Br or VmOp.Endfinally or VmOp.Endfilter or VmOp.Rethrow or VmOp.Leave))
         {
             skipReason = VmSkipReasons.InvalidBytecode;
             tables.Rollback(checkpoint);
@@ -741,11 +814,30 @@ public static class VmEncoder
                         ExceptionHandlerType.Catch => VmEhClause.KindCatch,
                         ExceptionHandlerType.Finally => VmEhClause.KindFinally,
                         ExceptionHandlerType.Fault => VmEhClause.KindFault,
+                        ExceptionHandlerType.Filter => VmEhClause.KindFilter,
                         _ => (byte)0xFF
                     };
-                    var catchTypeIdx = eh.HandlerType == ExceptionHandlerType.Catch
-                        ? tables.AddType(eh.CatchType!)
-                        : VmEhClause.NoCatchType;
+                    ushort catchTypeIdx;
+                    if (eh.HandlerType == ExceptionHandlerType.Catch)
+                    {
+                        catchTypeIdx = tables.AddType(eh.CatchType!);
+                    }
+                    else if (eh.HandlerType == ExceptionHandlerType.Filter)
+                    {
+                        if (!offsets.TryGetValue(eh.FilterStart!, out var filterStart) ||
+                            filterStart >= handlerStart ||
+                            filterStart > ushort.MaxValue - branchOffsetReserve)
+                        {
+                            skipReason = VmSkipReasons.InvalidBytecode;
+                            tables.Rollback(checkpoint);
+                            return false;
+                        }
+                        catchTypeIdx = (ushort)filterStart;
+                    }
+                    else
+                    {
+                        catchTypeIdx = VmEhClause.NoCatchType;
+                    }
                     clauses[i] = new VmEhClause(
                         (ushort)tryStart,
                         (ushort)tryEnd,
@@ -777,6 +869,158 @@ public static class VmEncoder
         maxStack = peakStack;
         skipReason = null;
         return true;
+    }
+
+    private static HashSet<Instruction> CollectBlockLeaderTargets(CilBody body)
+    {
+        var leaders = new HashSet<Instruction>();
+        for (var i = 0; i < body.Instructions.Count; i++)
+        {
+            var operand = body.Instructions[i].Operand;
+            if (operand is Instruction target)
+            {
+                leaders.Add(target);
+            }
+            else if (operand is IList<Instruction> targets)
+            {
+                for (var k = 0; k < targets.Count; k++)
+                {
+                    if (targets[k] is not null)
+                        leaders.Add(targets[k]);
+                }
+            }
+        }
+
+        if (body.HasExceptionHandlers)
+        {
+            foreach (var eh in body.ExceptionHandlers)
+            {
+                if (eh.TryStart is not null) leaders.Add(eh.TryStart);
+                if (eh.HandlerStart is not null) leaders.Add(eh.HandlerStart);
+                if (eh.FilterStart is not null) leaders.Add(eh.FilterStart);
+            }
+        }
+
+        return leaders;
+    }
+
+    private static bool TrySplitConstructorPrologue(MethodDef method, out int prologueEndIndex)
+    {
+        prologueEndIndex = -1;
+        if (!method.IsConstructor || method.IsStaticConstructor || method.DeclaringType is null)
+            return false;
+        if (method.DeclaringType.IsValueType)
+            return false;
+
+        var body = method.Body;
+        if (body is null || body.Instructions.Count < 4)
+            return false;
+
+        var instrs = body.Instructions;
+        var declType = method.DeclaringType;
+        var baseType = declType.BaseType;
+        var callIdx = -1;
+        for (var i = 0; i < instrs.Count; i++)
+        {
+            var instr = instrs[i];
+            var code = instr.OpCode.Code;
+            // Disallow branches or local accesses inside the constructor prologue so cloning the prologue
+            // into the stub never collides with stub locals or internal branch targets.
+            if (instr.OpCode.FlowControl is FlowControl.Branch or FlowControl.Cond_Branch or FlowControl.Throw or FlowControl.Return)
+                return false;
+            if (code is Code.Ldloc or Code.Ldloc_S or Code.Ldloc_0 or Code.Ldloc_1 or Code.Ldloc_2 or Code.Ldloc_3
+                or Code.Stloc or Code.Stloc_S or Code.Stloc_0 or Code.Stloc_1 or Code.Stloc_2 or Code.Stloc_3
+                or Code.Ldloca or Code.Ldloca_S)
+            {
+                return false;
+            }
+
+            if (code == Code.Call && instr.Operand is IMethod called && called.Name == ".ctor" &&
+                (ReferenceEquals(called.DeclaringType, declType) ||
+                 (baseType is not null && string.Equals(called.DeclaringType?.FullName, baseType.FullName, StringComparison.Ordinal)) ||
+                 string.Equals(called.DeclaringType?.FullName, declType.FullName, StringComparison.Ordinal)))
+            {
+                callIdx = i;
+                break;
+            }
+        }
+
+        if (callIdx < 1 || callIdx >= instrs.Count - 1)
+            return false;
+
+        // Require at least one meaningful instruction after the base/this constructor call (skip empty ctors).
+        var hasBodyAfter = false;
+        for (var i = callIdx + 1; i < instrs.Count; i++)
+        {
+            if (instrs[i].OpCode.Code is not (Code.Nop or Code.Ret))
+            {
+                hasBodyAfter = true;
+                break;
+            }
+        }
+
+        if (!hasBodyAfter)
+            return false;
+
+        // Verify no branch after callIdx targets an instruction in [0..callIdx], and no EH clause overlaps [0..callIdx].
+        var prologueSet = new HashSet<Instruction>();
+        for (var i = 0; i <= callIdx; i++)
+            prologueSet.Add(instrs[i]);
+
+        for (var i = callIdx + 1; i < instrs.Count; i++)
+        {
+            var op = instrs[i].Operand;
+            if (op is Instruction target && prologueSet.Contains(target))
+                return false;
+            if (op is IList<Instruction> targets)
+            {
+                for (var k = 0; k < targets.Count; k++)
+                {
+                    if (targets[k] is not null && prologueSet.Contains(targets[k]))
+                        return false;
+                }
+            }
+        }
+
+        if (body.HasExceptionHandlers)
+        {
+            foreach (var eh in body.ExceptionHandlers)
+            {
+                if ((eh.TryStart is not null && prologueSet.Contains(eh.TryStart)) ||
+                    (eh.TryEnd is not null && prologueSet.Contains(eh.TryEnd)) ||
+                    (eh.HandlerStart is not null && prologueSet.Contains(eh.HandlerStart)) ||
+                    (eh.HandlerEnd is not null && prologueSet.Contains(eh.HandlerEnd)) ||
+                    (eh.FilterStart is not null && prologueSet.Contains(eh.FilterStart)))
+                {
+                    return false;
+                }
+            }
+        }
+
+        prologueEndIndex = callIdx;
+        return true;
+    }
+
+    private static bool IsDirectOpenGenericVar(TypeSig? sig)
+    {
+        sig = sig?.RemovePinnedAndModifiers();
+        if (sig is ByRefSig byRef)
+            sig = byRef.Next?.RemovePinnedAndModifiers();
+        return sig is GenericVar or GenericMVar;
+    }
+
+    private static bool IsDisallowedOpenGenericSig(TypeSig? sig)
+    {
+        sig = sig?.RemovePinnedAndModifiers();
+        if (sig is ByRefSig byRef)
+            sig = byRef.Next?.RemovePinnedAndModifiers();
+        if (sig is null)
+            return false;
+        // Direct T / !!0 parameters, returns, and locals are boxed/unboxed cleanly in the stub.
+        // Compound open-generic types (e.g. List<T>, KeyValuePair<T, U>, T[]) stay skipped.
+        if (sig is GenericVar or GenericMVar)
+            return false;
+        return VmStaticDispatchRules.HasOpenGenericSig(sig);
     }
 
     private static HashSet<Instruction> CollectProtectedTargets(CilBody body)
@@ -989,13 +1233,36 @@ public static class VmEncoder
         foreach (var eh in handlers)
         {
             var matchesKind = wantCatch
-                ? eh.HandlerType == ExceptionHandlerType.Catch
+                ? eh.HandlerType is ExceptionHandlerType.Catch or ExceptionHandlerType.Filter
                 : eh.HandlerType is ExceptionHandlerType.Finally or ExceptionHandlerType.Fault;
             if (!matchesKind || eh.HandlerStart is null || !instrIndices.TryGetValue(eh.HandlerStart, out var start))
                 continue;
             var end = eh.HandlerEnd is not null && instrIndices.TryGetValue(eh.HandlerEnd, out var endIdx)
                 ? endIdx
                 : instrCount;
+            if (idx >= start && idx < end)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsInstructionInsideFilter(
+        IList<ExceptionHandler> handlers,
+        Dictionary<Instruction, int> instrIndices,
+        int idx)
+    {
+        foreach (var eh in handlers)
+        {
+            if (eh.HandlerType != ExceptionHandlerType.Filter ||
+                eh.FilterStart is null ||
+                eh.HandlerStart is null ||
+                !instrIndices.TryGetValue(eh.FilterStart, out var start) ||
+                !instrIndices.TryGetValue(eh.HandlerStart, out var end))
+            {
+                continue;
+            }
+
             if (idx >= start && idx < end)
                 return true;
         }
@@ -1276,6 +1543,20 @@ public static class VmEncoder
                 terminal = true;
                 op = VmOp.Endfinally;
                 return true;
+            case Code.Endfilter:
+                if (!method.Body.HasExceptionHandlers ||
+                    !IsInstructionInsideFilter(method.Body.ExceptionHandlers, instrIndices, instrIndex))
+                {
+                    return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
+                }
+
+                buffer.Add((byte)VmOp.Endfilter);
+                pop = 1;
+                push = 0;
+                terminal = true;
+                clearsStack = true;
+                op = VmOp.Endfilter;
+                return true;
             case Code.Ret:
                 buffer.Add((byte)VmOp.Ret);
                 pop = ReturnsVoid(method) ? 0 : 1;
@@ -1313,6 +1594,8 @@ public static class VmEncoder
                 return WriteSimple(buffer, VmOp.LdelemI4, 2, 1, out pop, out push, out op);
             case Code.Ldelem_I8:
                 return WriteSimple(buffer, VmOp.LdelemI8, 2, 1, out pop, out push, out op);
+            case Code.Ldelem_I:
+                return WriteSimple(buffer, VmOp.LdelemI, 2, 1, out pop, out push, out op);
             case Code.Ldelem_R4:
                 return WriteSimple(buffer, VmOp.LdelemR4, 2, 1, out pop, out push, out op);
             case Code.Ldelem_R8:
@@ -1323,6 +1606,8 @@ public static class VmEncoder
                 return WriteSimple(buffer, VmOp.StelemI4, 3, 0, out pop, out push, out op);
             case Code.Stelem_I8:
                 return WriteSimple(buffer, VmOp.StelemI8, 3, 0, out pop, out push, out op);
+            case Code.Stelem_I:
+                return WriteSimple(buffer, VmOp.StelemI, 3, 0, out pop, out push, out op);
             case Code.Stelem_R4:
                 return WriteSimple(buffer, VmOp.StelemR4, 3, 0, out pop, out push, out op);
             case Code.Stelem_R8:
@@ -1343,6 +1628,8 @@ public static class VmEncoder
                 return WriteSimple(buffer, VmOp.LdindU4, 1, 1, out pop, out push, out op);
             case Code.Ldind_I8:
                 return WriteSimple(buffer, VmOp.LdindI8, 1, 1, out pop, out push, out op);
+            case Code.Ldind_I:
+                return WriteSimple(buffer, VmOp.LdindI, 1, 1, out pop, out push, out op);
             case Code.Ldind_R4:
                 return WriteSimple(buffer, VmOp.LdindR4, 1, 1, out pop, out push, out op);
             case Code.Ldind_R8:
@@ -1357,6 +1644,8 @@ public static class VmEncoder
                 return WriteSimple(buffer, VmOp.StindI4, 2, 0, out pop, out push, out op);
             case Code.Stind_I8:
                 return WriteSimple(buffer, VmOp.StindI8, 2, 0, out pop, out push, out op);
+            case Code.Stind_I:
+                return WriteSimple(buffer, VmOp.StindI, 2, 0, out pop, out push, out op);
             case Code.Stind_R4:
                 return WriteSimple(buffer, VmOp.StindR4, 2, 0, out pop, out push, out op);
             case Code.Stind_R8:
@@ -1366,8 +1655,12 @@ public static class VmEncoder
             case Code.Initobj:
                 return TryWriteType(instr, method.Module, tables, VmOp.Initobj, 1, 0, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Ldobj:
+                if (instr.Operand is TypeSpec ldobjTs && IsDirectOpenGenericVar(ldobjTs.TypeSig))
+                    return WriteSimple(buffer, VmOp.LdindRef, 1, 1, out pop, out push, out op);
                 return TryWriteType(instr, method.Module, tables, VmOp.Ldobj, 1, 1, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             case Code.Stobj:
+                if (instr.Operand is TypeSpec stobjTs && IsDirectOpenGenericVar(stobjTs.TypeSig))
+                    return WriteSimple(buffer, VmOp.StindRef, 2, 0, out pop, out push, out op);
                 return TryWriteType(instr, method.Module, tables, VmOp.Stobj, 2, 0, staticDispatchOnly, buffer, out pop, out push, out skipReason, out op);
             default:
                 return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
@@ -1405,8 +1698,6 @@ public static class VmEncoder
             return Fail(VmSkipReasons.ByRef, out skipReason);
         if (IsByRefLike(constrainedType, assumeUnresolvedValueTypeIsByRefLike: false))
             return Fail(VmSkipReasons.ByRef, out skipReason);
-        if (IsNullableType(constrainedType) || IsNativeIntType(constrainedType))
-            return Fail(VmSkipReasons.NonPrimitiveValuetype, out skipReason);
 
         if (next.Operand is not IMethod called || VmStaticDispatchRules.HasOpenGenericMember(called))
             return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
@@ -1418,6 +1709,26 @@ public static class VmEncoder
         var argc = ParameterCount(called);
         if (argc > 255)
             return Fail(VmSkipReasons.IndexOutOfRange, out skipReason);
+
+        // Redirect constrained. Nullable<T> + callvirt object::{ToString,GetHashCode,Equals} to the
+        // Nullable<T> override via direct Call so HasValue == false produces "" / 0 / (arg == null)
+        // instead of null-dereferencing a boxed null Nullable<T>.
+        if (VmStaticDispatchRules.IsNullableTypeDefOrRef(constrainedType) &&
+            called.DeclaringType is not null &&
+            string.Equals(called.DeclaringType.FullName, "System.Object", StringComparison.Ordinal) &&
+            called.Name.String is "ToString" or "GetHashCode" or "Equals" &&
+            caller.Module is { } nullableMod)
+        {
+            var nullableOverride = new MemberRefUser(nullableMod, called.Name, called.MethodSig, constrainedType);
+            if (staticDispatchOnly && !VmStaticDispatchRules.CanStaticDispatchMethod(nullableOverride, isNewobj: false, nullableMod))
+                return Fail(VmSkipReasons.InaccessibleMember, out skipReason);
+
+            pop = argc;
+            push = ReturnsVoid(called) ? 0 : 1;
+            buffer.Add((byte)VmOp.Call);
+            WriteU16(buffer, tables.AddMethod(nullableOverride, VmMemberTables.CallFlag));
+            return true;
+        }
 
         if (staticDispatchOnly && caller.Module is { } dest &&
             (!VmStaticDispatchRules.CanStaticDispatchType(constrainedType, VmOp.Box, dest) ||
@@ -1458,8 +1769,6 @@ public static class VmEncoder
             return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
         if (IsByRefLike(called.DeclaringType, assumeUnresolvedValueTypeIsByRefLike: false))
             return Fail(VmSkipReasons.ByRef, out skipReason);
-        if (IsNullableType(called.DeclaringType) || IsNativeIntType(called.DeclaringType))
-            return Fail(VmSkipReasons.NonPrimitiveValuetype, out skipReason);
         if (!isCallvirt && IsVirtualInstance(called))
             return Fail(VmSkipReasons.VirtualBaseCall, out skipReason);
         if (!IsSupportedSignature(called, out var signatureReason))
@@ -1473,6 +1782,9 @@ public static class VmEncoder
         push = ReturnsVoid(called) ? 0 : 1;
 
         if (!isCallvirt && called is MethodDef def && virtualizedIds.TryGetValue(def, out var id)
+            && !def.IsConstructor
+            && !def.HasGenericParameters
+            && !HasGenericDeclaringType(def.DeclaringType)
             && !NeedsPreciseTypeInit(def, caller))
         {
             if (id is < 0 or > ushort.MaxValue)
@@ -1520,8 +1832,6 @@ public static class VmEncoder
             return Fail(VmSkipReasons.InvalidBytecode, out skipReason);
         if (IsByRefLike(ctor.DeclaringType, assumeUnresolvedValueTypeIsByRefLike: false))
             return Fail(VmSkipReasons.ByRef, out skipReason);
-        if (IsNullableType(ctor.DeclaringType) || IsNativeIntType(ctor.DeclaringType))
-            return Fail(VmSkipReasons.NonPrimitiveValuetype, out skipReason);
         if (!IsSupportedSignature(ctor, out var ctorReason))
             return Fail(ctorReason!, out skipReason);
         if (staticDispatchOnly && callerModule is { } dest &&
@@ -1560,8 +1870,6 @@ public static class VmEncoder
             return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
         if (IsByRefLike(field.DeclaringType, assumeUnresolvedValueTypeIsByRefLike: false))
             return Fail(VmSkipReasons.ByRef, out skipReason);
-        if (IsNullableType(field.DeclaringType) || IsNativeIntType(field.DeclaringType))
-            return Fail(VmSkipReasons.NonPrimitiveValuetype, out skipReason);
         var resolvedFieldType = VmStaticDispatchRules.ResolveMemberTypeSig(field.FieldSig?.Type, field.DeclaringType);
         if (resolvedFieldType is null)
             return Fail(VmSkipReasons.UnsupportedOpcode, out skipReason);
@@ -1605,11 +1913,6 @@ public static class VmEncoder
             return Fail(VmSkipReasons.ByRef, out skipReason);
         if (opcode is not VmOp.Newarr && IsByRefLike(type, assumeUnresolvedValueTypeIsByRefLike: false))
             return Fail(VmSkipReasons.ByRef, out skipReason);
-
-        // Nullable<T> and native int types have no representation in the VM: box/unbox/isinst/castclass/initobj/ldobj/stobj
-        // would fault on a present value and mishandle null.
-        if (opcode is not VmOp.Newarr && (IsNullableType(type) || IsNativeIntType(type)))
-            return Fail(VmSkipReasons.NonPrimitiveValuetype, out skipReason);
         if (staticDispatchOnly && callerModule is { } dest &&
             !VmStaticDispatchRules.CanStaticDispatchType(type, opcode, dest))
         {
@@ -1704,6 +2007,8 @@ public static class VmEncoder
             Code.Conv_R8 => VmOp.ConvR8,
             Code.Conv_U4 => VmOp.ConvU4,
             Code.Conv_U8 => VmOp.ConvU8,
+            Code.Conv_I => VmOp.ConvI,
+            Code.Conv_U => VmOp.ConvU,
             _ => default
         };
         return op != default;
@@ -2039,33 +2344,12 @@ public static class VmEncoder
             return false;
         }
 
-        if (sig.ElementType is ElementType.I or ElementType.U || IsNullableSig(sig) || IsNativeIntSig(sig))
-        {
-            reason = VmSkipReasons.NonPrimitiveValuetype;
-            return false;
-        }
-
         return true;
     }
 
     private static bool IsNullableSig(TypeSig? sig) =>
         sig?.RemovePinnedAndModifiers() is GenericInstSig generic
         && generic.GenericType?.TypeDefOrRef?.FullName == NullableFullName;
-
-    private static bool IsNativeIntSig(TypeSig? sig) =>
-        sig?.RemovePinnedAndModifiers() is TypeDefOrRefSig tdr
-        && IsNativeIntType(tdr.TypeDefOrRef);
-
-    private static bool IsNullableType(ITypeDefOrRef? type) =>
-        type switch
-        {
-            null => false,
-            TypeSpec spec => IsNullableSig(spec.TypeSig),
-            _ => type.FullName == NullableFullName
-        };
-
-    private static bool IsNativeIntType(ITypeDefOrRef? type) =>
-        type?.FullName is "System.IntPtr" or "System.UIntPtr";
 
     private static bool IsUnsupportedValueType(TypeSig? sig)
     {
@@ -2074,7 +2358,7 @@ public static class VmEncoder
             sig = byRef.Next?.RemovePinnedAndModifiers();
         if (sig is null)
             return false;
-        return sig.ElementType is ElementType.I or ElementType.U || IsNullableSig(sig) || IsNativeIntSig(sig);
+        return false;
     }
 
     /// <summary>
@@ -2111,7 +2395,7 @@ public static class VmEncoder
                     or ElementType.I2 or ElementType.U2
                     or ElementType.I4 or ElementType.U4:
                     continue; // a fresh frame slot already reads as int32 zero
-                case ElementType.I8 or ElementType.U8:
+                case ElementType.I8 or ElementType.U8 or ElementType.I or ElementType.U:
                     buffer.Add((byte)VmOp.LdcI8);
                     WriteI64(buffer, 0);
                     break;
@@ -2124,11 +2408,12 @@ public static class VmEncoder
                     WriteI64(buffer, 0);
                     break;
                 case ElementType.Class or ElementType.Object or ElementType.String
-                    or ElementType.SZArray or ElementType.Array or ElementType.ByRef:
+                    or ElementType.SZArray or ElementType.Array or ElementType.ByRef
+                    or ElementType.Var or ElementType.MVar:
                     buffer.Add((byte)VmOp.Ldnull);
                     break;
                 case ElementType.GenericInst:
-                    if (!sig.IsValueType)
+                    if (!sig.IsValueType || IsNullableSig(sig))
                     {
                         buffer.Add((byte)VmOp.Ldnull);
                         break;
@@ -2142,6 +2427,14 @@ public static class VmEncoder
                         maxLocalIndex = local.Index;
                     continue;
                 case ElementType.ValueType:
+                    if (sig is TypeDefOrRefSig vtTdr &&
+                        vtTdr.TypeDefOrRef?.FullName is "System.IntPtr" or "System.UIntPtr")
+                    {
+                        buffer.Add((byte)VmOp.LdcI8);
+                        WriteI64(buffer, 0);
+                        break;
+                    }
+
                     if (TryGetEnumUnderlyingElementType(sig, methodModule, out var enumUnderlying))
                     {
                         if (enumUnderlying is ElementType.I8 or ElementType.U8)
@@ -2359,6 +2652,8 @@ public static class VmEncoder
             return false;
         if (called.Name == ".ctor" || IsValueTypeDeclaringType(called.DeclaringType))
             return false;
+        if (called.DeclaringType?.FullName == "System.Object" && called.Name == "GetType")
+            return false;
         var baseMethod = called is MethodSpec ms ? ms.Method : called;
         var resolved = baseMethod?.ResolveMethodDef();
         // An unresolved instance call (base.F() whose declaring type is not in this module)
@@ -2382,11 +2677,13 @@ public static class VmEncoder
 
         if (type.IsValueType)
             return true;
-        if (VmStaticDispatchRules.IsKnownFrameworkNonRefStruct(type))
+        if (VmStaticDispatchRules.IsKnownFrameworkNonRefStruct(type) ||
+            VmStaticDispatchRules.IsNullableTypeDefOrRef(type))
             return true;
         return type.FullName is "System.Boolean" or "System.Char" or "System.SByte" or "System.Byte"
             or "System.Int16" or "System.UInt16" or "System.Int32" or "System.UInt32"
-            or "System.Int64" or "System.UInt64" or "System.Single" or "System.Double";
+            or "System.Int64" or "System.UInt64" or "System.Single" or "System.Double"
+            or "System.IntPtr" or "System.UIntPtr";
     }
 
     private static int ParameterCount(IMethod method)

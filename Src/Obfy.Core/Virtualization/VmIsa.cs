@@ -33,7 +33,10 @@ public enum VmOp : byte
     LdindI1 = 97, LdindU1 = 98, LdindI2 = 99, LdindU2 = 100,
     LdindI4 = 101, LdindU4 = 102, LdindI8 = 103, LdindR4 = 104, LdindR8 = 105, LdindRef = 106,
     StindI1 = 107, StindI2 = 108, StindI4 = 109, StindI8 = 110, StindR4 = 111, StindR8 = 112, StindRef = 113,
-    Initobj = 114, Ldobj = 115, Stobj = 116, CallvirtConstrained = 117
+    Initobj = 114, Ldobj = 115, Stobj = 116, CallvirtConstrained = 117,
+    Endfilter = 118, ConvI = 119, ConvU = 120,
+    LdindI = 121, StindI = 122, LdelemI = 123, StelemI = 124,
+    SyncRoll = 125
 }
 
 #if !NETSTANDARD2_0
@@ -51,6 +54,7 @@ internal readonly record struct VmEhClause(
     public const byte KindCatch = 0;
     public const byte KindFinally = 1;
     public const byte KindFault = 2;
+    public const byte KindFilter = 3;
     public const ushort NoCatchType = 0xFFFF;
 }
 

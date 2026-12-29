@@ -261,11 +261,17 @@ public class DecompilerResistanceTests
         var encryptResult = await new MethodEncryptionObfuscator(new Mock<ILogger<MethodEncryptionObfuscator>>().Object)
             .ObfuscateAsync(context);
         encryptResult.Success.ShouldBeTrue();
-        context.SkippedItems.Count(s => s.Reason == SkipReason.GenericMethod).ShouldBe(4);
+        // Phase 4: generic type/method definitions are now encrypted directly by MethodEncryption (0 generic skips).
+        context.SkippedItems.Count(s => s.Reason == SkipReason.GenericMethod).ShouldBe(0);
+        context.MethodEncryptionMetadata!.Entries.Count.ShouldBe(5);
 
+        // Verify ReportService still summarizes SkipReason.GenericMethod items cleanly when reported by other passes.
+        var syntheticSkips = Enumerable.Range(0, 4)
+            .Select(i => new SkippedItem { ItemName = $"NS.Box`1::G{i}", Reason = SkipReason.GenericMethod })
+            .ToList();
         var result = ObfuscationResult.Successful(
             encryptResult.Statistics,
-            skippedItems: context.SkippedItems.ToList(),
+            skippedItems: syntheticSkips,
             warnings: context.Warnings.ToList());
 
         var report = new ReportService(

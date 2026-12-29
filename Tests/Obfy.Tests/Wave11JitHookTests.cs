@@ -200,7 +200,7 @@ public class Wave11JitHookTests : IDisposable
     }
 
     [Fact]
-    public async Task MethodEncryption_JitHook_FallbacksAndSupersedesLazy_AndSkipsNestedInGenericOuterType()
+    public async Task MethodEncryption_JitHook_FallbacksAndSupersedesLazy_AndEncryptsNestedInGenericOuterType()
     {
         const string libSource = """
             public static class LibHelper
@@ -267,8 +267,8 @@ public class Wave11JitHookTests : IDisposable
         portCtx.Warnings.ShouldContain(w => w.Contains("requires native packing", StringComparison.OrdinalIgnoreCase));
         portCtx.MethodEncryptionMetadata.ShouldNotBeNull();
         portCtx.MethodEncryptionMetadata!.IsJitHook.ShouldBeFalse();
-        portCtx.MethodEncryptionMetadata.Entries.ShouldNotContain(e => e.Method.DeclaringType.Name == "NestedInsideGeneric");
-        portCtx.SkippedItems.ShouldContain(s => s.ItemName.Contains("NestedInsideGeneric", StringComparison.Ordinal));
+        portCtx.MethodEncryptionMetadata.Entries.ShouldContain(e => e.Method.DeclaringType.Name == "NestedInsideGeneric");
+        portCtx.SkippedItems.ShouldNotContain(s => s.ItemName.Contains("NestedInsideGeneric", StringComparison.Ordinal));
         portCtx.Module!.Dispose();
 
         // LazyMethodEncryption clears AggressiveInlining and sets NoInlining.
@@ -298,7 +298,7 @@ public class Wave11JitHookTests : IDisposable
         superCtx.Warnings.ShouldContain(w => w.Contains("supersedes lazyMethodEncryption", StringComparison.OrdinalIgnoreCase));
         superCtx.MethodEncryptionMetadata.ShouldNotBeNull();
         superCtx.MethodEncryptionMetadata!.IsJitHook.ShouldBeTrue();
-        superCtx.MethodEncryptionMetadata.Entries.ShouldNotContain(e => e.Method.DeclaringType.Name == "NestedInsideGeneric");
+        superCtx.MethodEncryptionMetadata.Entries.ShouldContain(e => e.Method.DeclaringType.Name == "NestedInsideGeneric");
         superCtx.Module!.Types.Any(t => t.FullName == "Obfy.Runtime.<MethodCrypt>").ShouldBeFalse();
         var jitCalc = superCtx.Module.Types.Single(t => t.Name == "InlineTarget").FindMethod("Calc")!;
         (jitCalc.ImplAttributes & MethodImplAttributes.AggressiveInlining).ShouldBe((MethodImplAttributes)0);

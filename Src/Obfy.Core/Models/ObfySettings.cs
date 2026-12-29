@@ -287,6 +287,7 @@ public class ObfySettings
         Packing.Enabled = false;
         Packing.HostPath = null;
         Packing.SelfContained = false;
+        Packing.SingleFileBundle = false;
         Packing.RuntimeRoot = null;
         Incremental.Enabled = false;
     }
@@ -796,27 +797,33 @@ public class ProtectionSettings
 }
 
 /// <summary>
-/// Target native x64 ABI selection for <see cref="ProtectionSettings.NativeOffload"/>.
+/// Target native ABI selection for <see cref="ProtectionSettings.NativeOffload"/>.
 /// </summary>
 public enum NativeOffloadAbi
 {
     /// <summary>
-    /// Emit both Win64 and SysV AMD64 native blobs (portable across Windows, Linux, and macOS x64).
+    /// Emit Win64, SysV AMD64, and ARM64 native blobs (portable across Windows, Linux, and macOS x64/ARM64).
     /// </summary>
-    [System.ComponentModel.Description("All (Win64 + SysV)")]
+    [System.ComponentModel.Description("All (Win64 + SysV + ARM64)")]
     All,
 
     /// <summary>
-    /// Emit only the Win64 native blob (Windows x64 only; omits SysV code and libc P/Invokes).
+    /// Emit only the Win64 native blob (Windows x64 only; omits SysV/ARM64 code and libc P/Invokes).
     /// </summary>
     [System.ComponentModel.Description("Win64 only")]
     Win64,
 
     /// <summary>
-    /// Emit only the SysV AMD64 native blob (Linux/macOS x64 only; omits Win64 code and kernel32 P/Invokes).
+    /// Emit only the SysV AMD64 native blob (Linux/macOS x64 only; omits Win64/ARM64 code and kernel32 P/Invokes).
     /// </summary>
     [System.ComponentModel.Description("SysV AMD64 only")]
-    SysVAmd64
+    SysVAmd64,
+
+    /// <summary>
+    /// Emit only the ARM64 (AAPCS64) native blob (Windows, Linux, and macOS ARM64; omits x64 blobs).
+    /// </summary>
+    [System.ComponentModel.Description("ARM64 only")]
+    Arm64
 }
 
 /// <summary>
@@ -1206,6 +1213,14 @@ public class PackingSettings
     public bool SelfContained { get; set; } = false;
 
     /// <summary>
+    /// When <see langword="true"/> together with <see cref="SelfContained"/>, embeds the compressed
+    /// self-contained .NET runtime archive directly inside the native executable (authenticated by
+    /// SHA-256 inside the AES-256-GCM overlay) and extracts it once on first launch into a
+    /// content-addressed local cache instead of staging an adjacent <c>runtime/</c> directory.
+    /// </summary>
+    public bool SingleFileBundle { get; set; } = false;
+
+    /// <summary>
     /// Optional path to a self-contained runtime directory (flat publish output or standard
     /// <c>dotnet_root</c> layout with <c>host/fxr</c> and <c>shared</c>). When omitted, Obfy
     /// probes the input assembly's directory and its <c>runtime</c> subdirectory.
@@ -1248,6 +1263,7 @@ public class PackingSettings
         Rid = Rid,
         HostPath = HostPath,
         SelfContained = SelfContained,
+        SingleFileBundle = SingleFileBundle,
         RuntimeRoot = RuntimeRoot
     };
 }

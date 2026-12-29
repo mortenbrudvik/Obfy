@@ -31,7 +31,7 @@ typedef int (CORECLR_DELEGATE_CALLTYPE *obfy_run_fn)(
     int payload_len,
     void *host_digest,
     int host_digest_len);
-#if defined(_M_X64)
+#if defined(_M_X64) || defined(_M_ARM64)
 typedef struct ObfyCorInfoMethodInfoPrefix
 {
     void *ftn;           /* +0x00 */
@@ -144,28 +144,7 @@ static int invalid_payload(void)
     return host_failed_enc(enc_invalid_payload, sizeof(enc_invalid_payload), 0x3Au, 0x19u);
 }
 
-#if defined(_M_X64)
-static int compare_jit_entries(const void *lhs, const void *rhs)
-{
-    const ObfyJitMethodEntry *a = (const ObfyJitMethodEntry *)lhs;
-    const ObfyJitMethodEntry *b = (const ObfyJitMethodEntry *)rhs;
-    if (a->il_size < b->il_size) return -1;
-    if (a->il_size > b->il_size) return 1;
-    if (a->nonce_lo < b->nonce_lo) return -1;
-    if (a->nonce_lo > b->nonce_lo) return 1;
-    if (a->nonce_hi < b->nonce_hi) return -1;
-    if (a->nonce_hi > b->nonce_hi) return 1;
-    return 0;
-}
-
-static int jit_table_magic_valid(uint32_t magic)
-{
-    /* Avoid emitting contiguous "OJT1" bytes in .text under /O2. */
-    volatile uint32_t mask = 0xA55A3C71u;
-    volatile uint32_t masked_expected = 0x940E763Eu; /* 0x31544A4Fu ^ 0xA55A3C71u */
-    return (magic ^ mask) == masked_expected ? 1 : 0;
-}
-
+#if defined(_M_X64) || defined(_M_ARM64)
 static void cleanup_jit_hook(void)
 {
     if (g_hook_installed != 0)
@@ -204,7 +183,7 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
         return 0;
 
     memcpy(&hdr, plain, sizeof(hdr));
-    if (!jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
+    if (!obfy_jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
     {
         SecureZeroMemory(&hdr, sizeof(hdr));
         return 0;
@@ -254,7 +233,7 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
                 sorted = 0;
         }
         if (!sorted)
-            qsort(entries, (size_t)hdr.entry_count, sizeof(ObfyJitMethodEntry), compare_jit_entries);
+            qsort(entries, (size_t)hdr.entry_count, sizeof(ObfyJitMethodEntry), obfy_jit_compare_entries);
 
         if (!VirtualProtect(entries, alloc_bytes, PAGE_READONLY, &old_prot))
         {
@@ -315,39 +294,9 @@ static int32_t __stdcall obfy_hook_compile_method(
     memset(key, 0, sizeof(key));
     __try
     {
-        uint32_t lo = 0u;
-        uint32_t hi = g_jit_entry_count;
-        const ObfyJitMethodEntry *matched = NULL;
+        const ObfyJitMethodEntry *matched;
         il_size = info->ILCodeSize;
-
-        while (lo < hi)
-        {
-            uint32_t mid = lo + ((hi - lo) >> 1);
-            if (g_jit_entries[mid].il_size < il_size)
-                lo = mid + 1u;
-            else
-                hi = mid;
-        }
-
-        if (lo < g_jit_entry_count && g_jit_entries[lo].il_size == il_size)
-        {
-            uint8_t digest[OBFY_HASH_SIZE];
-            uint32_t idx;
-            obfy_sha256(info->ILCode, (size_t)il_size, digest);
-            for (idx = lo; idx < g_jit_entry_count && g_jit_entries[idx].il_size == il_size; idx++)
-            {
-                volatile uint8_t diff = 0u;
-                size_t k;
-                for (k = 0; k < OBFY_HASH_SIZE; k++)
-                    diff = (uint8_t)(diff | (uint8_t)(g_jit_entries[idx].cipher_hash[k] ^ digest[k]));
-                if (diff == 0u)
-                {
-                    matched = &g_jit_entries[idx];
-                    break;
-                }
-            }
-            SecureZeroMemory(digest, sizeof(digest));
-        }
+        matched = obfy_jit_find_entry(g_jit_entries, g_jit_entry_count, info->ILCode, il_size);
 
         if (matched != NULL)
         {
@@ -461,6 +410,33 @@ static int is_suspicious_prologue(const uint8_t *p, size_t avail)
 {
     if (p == NULL || avail == 0u)
         return 1;
+#if defined(_M_ARM64) || defined(__aarch64__)
+    if (avail < 4u)
+        return 1;
+    {
+        uint32_t insn = (uint32_t)p[0] |
+                        ((uint32_t)p[1] << 8) |
+                        ((uint32_t)p[2] << 16) |
+                        ((uint32_t)p[3] << 24);
+        /* ARM64 BRK #imm16 software breakpoint */
+        if ((insn & 0xFFE0001Fu) == 0xD4200000u)
+            return 1;
+        /* ARM64 unconditional B imm26 detour */
+        if ((insn & 0xFC000000u) == 0x14000000u)
+            return 1;
+        /* ARM64 LDR Xt, #imm19 + BR Xt inline detour */
+        if (avail >= 8u)
+        {
+            uint32_t insn2 = (uint32_t)p[4] |
+                             ((uint32_t)p[5] << 8) |
+                             ((uint32_t)p[6] << 16) |
+                             ((uint32_t)p[7] << 24);
+            if ((insn & 0xFF000000u) == 0x58000000u && (insn2 & 0xFFFFFC1Fu) == 0xD61F0000u)
+                return 1;
+        }
+    }
+    return 0;
+#else
     if (p[0] == 0xCCu || p[0] == 0xE9u || p[0] == 0xEBu)
         return 1;
     if (avail >= 2u && p[0] == 0xFFu && p[1] == 0x25u)
@@ -468,6 +444,7 @@ static int is_suspicious_prologue(const uint8_t *p, size_t avail)
     if (avail >= 12u && p[0] == 0x48u && p[1] == 0xB8u && p[10] == 0xFFu && p[11] == 0xE0u)
         return 1;
     return 0;
+#endif
 }
 
 static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_name, uint32_t host_flags)
@@ -556,13 +533,15 @@ static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_
     MemoryBarrier();
     g_hook_installed = 1;
     (void)InterlockedExchangePointer((PVOID volatile *)&vtable[0], (PVOID)obfy_hook_compile_method);
+    MemoryBarrier();
+    (void)FlushInstructionCache(GetCurrentProcess(), &vtable[0], sizeof(void *));
 
     if (!VirtualProtect(&vtable[0], sizeof(void *), old_prot, &dummy_prot))
         return 0;
 
     return 1;
 }
-#endif /* defined(_M_X64) */
+#endif /* defined(_M_X64) || defined(_M_ARM64) */
 
 static int read_exact(HANDLE file, void *buf, uint32_t len)
 {
@@ -1268,6 +1247,550 @@ done:
     return ok;
 }
 
+static int resolve_hostfxr_in_root_w(
+    const wchar_t *root_dir,
+    wchar_t *hostfxr_path,
+    size_t hostfxr_cap,
+    wchar_t *dotnet_root,
+    size_t root_cap)
+{
+    static const uint16_t enc_lib_name[11] = {
+        0x2829u, 0x2917u, 0x2ADCu, 0x2B92u, 0x2D7Bu, 0x2E2Cu, 0x2FF9u, 0x30ECu, 0x319Du, 0x335Cu, 0x340Bu
+    };
+    static const uint16_t enc_host_seg[4] = {
+        0x4A0Du, 0x4BA9u, 0x4D54u, 0x4EFCu
+    };
+    static const uint16_t enc_fxr_seg[3] = {
+        0x5B11u, 0x5C8Au, 0x5E1Fu
+    };
+    wchar_t lib_name[12];
+    wchar_t host_seg[5];
+    wchar_t fxr_seg[4];
+    int ok = 0;
+
+    if (!root_dir || root_dir[0] == L'\0')
+        return 0;
+
+    obfy_decode_wstr(lib_name, enc_lib_name, 11u, 0x2841u, 0x0137u);
+    obfy_decode_wstr(host_seg, enc_host_seg, 4u, 0x4A65u, 0x0161u);
+    obfy_decode_wstr(fxr_seg, enc_fxr_seg, 3u, 0x5B77u, 0x017Bu);
+
+    if (find_highest_fxr_w(root_dir, host_seg, fxr_seg, lib_name, hostfxr_path, hostfxr_cap) &&
+        copy_trimmed_dir_w(dotnet_root, root_cap, root_dir))
+    {
+        ok = 1;
+        goto done;
+    }
+
+    if (copy_trimmed_dir_w(dotnet_root, root_cap, root_dir) &&
+        wcscpy_s(hostfxr_path, hostfxr_cap, dotnet_root) == 0 &&
+        path_append_w(hostfxr_path, hostfxr_cap, lib_name) &&
+        is_regular_file_w(hostfxr_path))
+    {
+        ok = 1;
+        goto done;
+    }
+
+done:
+    obfy_secure_zero(lib_name, sizeof(lib_name));
+    obfy_secure_zero(host_seg, sizeof(host_seg));
+    obfy_secure_zero(fxr_seg, sizeof(fxr_seg));
+    if (!ok)
+    {
+        hostfxr_path[0] = L'\0';
+        dotnet_root[0] = L'\0';
+    }
+    return ok;
+}
+
+static int ensure_dir_exists_w(const wchar_t *path)
+{
+    if (CreateDirectoryW(path, NULL))
+        return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS)
+    {
+        DWORD attrs = GetFileAttributesW(path);
+        return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0u;
+    }
+    return 0;
+}
+
+static int ensure_parent_dirs_w(const wchar_t *root_dir, const wchar_t *full_file_path)
+{
+    size_t root_len = wcslen(root_dir);
+    size_t full_len = wcslen(full_file_path);
+    wchar_t *buf;
+    size_t i;
+    int ok = 1;
+
+    if (full_len <= root_len)
+        return 0;
+
+    buf = (wchar_t *)malloc((full_len + 1u) * sizeof(wchar_t));
+    if (!buf)
+        return 0;
+    memcpy(buf, full_file_path, (full_len + 1u) * sizeof(wchar_t));
+
+    for (i = root_len + 1u; i < full_len; i++)
+    {
+        if (buf[i] == L'\\')
+        {
+            buf[i] = L'\0';
+            if (!ensure_dir_exists_w(buf))
+            {
+                ok = 0;
+                break;
+            }
+            buf[i] = L'\\';
+        }
+    }
+
+    free(buf);
+    return ok;
+}
+
+static void delete_dir_recursive_w(const wchar_t *dir)
+{
+    wchar_t *pattern;
+    wchar_t *child;
+    WIN32_FIND_DATAW fd;
+    HANDLE find;
+
+    if (!dir || dir[0] == L'\0')
+        return;
+
+    pattern = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    child = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    if (!pattern || !child)
+    {
+        free(pattern);
+        free(child);
+        return;
+    }
+
+    if (copy_trimmed_dir_w(pattern, OBFY_PATH_CCH, dir) &&
+        path_append_w(pattern, OBFY_PATH_CCH, L"*"))
+    {
+        find = FindFirstFileW(pattern, &fd);
+        if (find != INVALID_HANDLE_VALUE)
+        {
+            do
+            {
+                if (wcscmp(fd.cFileName, L".") == 0 || wcscmp(fd.cFileName, L"..") == 0)
+                    continue;
+                if (copy_trimmed_dir_w(child, OBFY_PATH_CCH, dir) &&
+                    path_append_w(child, OBFY_PATH_CCH, fd.cFileName))
+                {
+                    if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0u)
+                    {
+                        delete_dir_recursive_w(child);
+                    }
+                    else
+                    {
+                        SetFileAttributesW(child, FILE_ATTRIBUTE_NORMAL);
+                        DeleteFileW(child);
+                    }
+                }
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+        }
+    }
+
+    free(pattern);
+    free(child);
+    RemoveDirectoryW(dir);
+}
+
+static int write_exact_file_w(const wchar_t *path, const uint8_t *data, size_t len)
+{
+    HANDLE f = CreateFileW(
+        path,
+        GENERIC_WRITE,
+        0,
+        NULL,
+        CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+    size_t written_total = 0u;
+    int ok = 1;
+
+    if (f == INVALID_HANDLE_VALUE)
+        return 0;
+
+    while (written_total < len)
+    {
+        size_t rem = len - written_total;
+        DWORD chunk = rem > (size_t)0x40000000u ? (DWORD)0x40000000u : (DWORD)rem;
+        DWORD written = 0;
+        if (!WriteFile(f, data + written_total, chunk, &written, NULL) || written == 0)
+        {
+            ok = 0;
+            break;
+        }
+        written_total += (size_t)written;
+    }
+
+    if (!CloseHandle(f))
+        ok = 0;
+    return ok;
+}
+
+static int check_bundle_ready_w(const wchar_t *cache_dir, const char expected_hex[65])
+{
+    wchar_t *ready_path = NULL;
+    wchar_t *probe_fxr = NULL;
+    wchar_t *probe_root = NULL;
+    HANDLE f = INVALID_HANDLE_VALUE;
+    LARGE_INTEGER li;
+    uint8_t buf[64];
+    int ok = 0;
+
+    ready_path = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    probe_fxr = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    probe_root = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    if (!ready_path || !probe_fxr || !probe_root)
+        goto done;
+
+    if (!copy_trimmed_dir_w(ready_path, OBFY_PATH_CCH, cache_dir) ||
+        !path_append_w(ready_path, OBFY_PATH_CCH, L".ready"))
+    {
+        goto done;
+    }
+
+    f = CreateFileW(
+        ready_path,
+        GENERIC_READ,
+        FILE_SHARE_READ,
+        NULL,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        goto done;
+
+    if (GetFileType(f) != FILE_TYPE_DISK ||
+        !GetFileSizeEx(f, &li) ||
+        li.QuadPart != 64 ||
+        !read_exact(f, buf, 64u))
+    {
+        goto done;
+    }
+
+    if (!obfy_ct_equal(buf, (const uint8_t *)expected_hex, 64u))
+        goto done;
+
+    if (!resolve_hostfxr_in_root_w(cache_dir, probe_fxr, OBFY_PATH_CCH, probe_root, OBFY_PATH_CCH))
+        goto done;
+
+    ok = 1;
+
+done:
+    if (f != INVALID_HANDLE_VALUE)
+        CloseHandle(f);
+    free(ready_path);
+    free(probe_fxr);
+    free(probe_root);
+    return ok;
+}
+
+static int resolve_bundle_cache_dir_w(const char hex16[17], wchar_t *out_dir, size_t out_cap)
+{
+    wchar_t *base = NULL;
+    wchar_t whex[17];
+    DWORD n;
+    size_t i;
+    int ok = 0;
+
+    base = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    if (!base)
+        return 0;
+
+    n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, OBFY_PATH_CCH);
+    if (n == 0 || n >= OBFY_PATH_CCH)
+    {
+        n = GetTempPathW(OBFY_PATH_CCH, base);
+        if (n == 0 || n >= OBFY_PATH_CCH)
+            goto done;
+    }
+
+    if (!copy_trimmed_dir_w(out_dir, out_cap, base) ||
+        !path_append_w(out_dir, out_cap, L"Obfy") ||
+        !ensure_dir_exists_w(out_dir) ||
+        !path_append_w(out_dir, out_cap, L"rt") ||
+        !ensure_dir_exists_w(out_dir))
+    {
+        goto done;
+    }
+
+    for (i = 0u; i < 16u; i++)
+        whex[i] = (wchar_t)(unsigned char)hex16[i];
+    whex[16] = L'\0';
+
+    if (!path_append_w(out_dir, out_cap, whex))
+        goto done;
+
+    ok = 1;
+
+done:
+    free(base);
+    if (!ok)
+        out_dir[0] = L'\0';
+    return ok;
+}
+
+static int extract_single_file_bundle_w(
+    HANDLE self_file,
+    uint64_t bundle_offset,
+    const ObfyBundleRefHeader *ref,
+    wchar_t *out_cache_dir,
+    size_t out_cap)
+{
+    char hex_full[OBFY_HASH_SIZE * 2u + 1u];
+    char hex16[17];
+    wchar_t *cache_dir = NULL;
+    wchar_t *tmp_dir = NULL;
+    wchar_t *file_path = NULL;
+    wchar_t *ready_path = NULL;
+    uint8_t *scratch = NULL;
+    uint8_t *comp_buf = NULL;
+    uint8_t *uncomp_buf = NULL;
+    ObfySha256Ctx sha;
+    uint8_t actual_sha256[OBFY_HASH_SIZE];
+    ObfyBundleArchiveHeader ahdr;
+    LARGE_INTEGER seek_pos;
+    uint64_t remaining;
+    uint32_t i;
+    int tmp_created = 0;
+    int ok = 0;
+
+    obfy_hex_encode_lower(ref->bundle_sha256, OBFY_HASH_SIZE, hex_full);
+    memcpy(hex16, hex_full, 16u);
+    hex16[16] = '\0';
+
+    cache_dir = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    tmp_dir = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    file_path = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    ready_path = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+    if (!cache_dir || !tmp_dir || !file_path || !ready_path)
+        goto cleanup;
+
+    if (!resolve_bundle_cache_dir_w(hex16, cache_dir, OBFY_PATH_CCH))
+        goto cleanup;
+
+    /* Fast path: cache directory already extracted and verified. */
+    if (check_bundle_ready_w(cache_dir, hex_full))
+    {
+        if (wcscpy_s(out_cache_dir, out_cap, cache_dir) == 0)
+            ok = 1;
+        goto cleanup;
+    }
+
+    /* Stream-verify SHA-256 of the entire trailing bundle before touching the filesystem. */
+    scratch = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, OBFY_HASH_CHUNK_SIZE);
+    if (!scratch)
+        goto cleanup;
+
+    obfy_sha256_init(&sha);
+    if (!sha256_hash_file_range(&sha, self_file, bundle_offset, ref->bundle_length, scratch, OBFY_HASH_CHUNK_SIZE))
+    {
+        obfy_secure_zero(&sha, sizeof(sha));
+        goto cleanup;
+    }
+    obfy_sha256_final(&sha, actual_sha256);
+    if (!obfy_ct_equal(actual_sha256, ref->bundle_sha256, OBFY_HASH_SIZE))
+    {
+        obfy_secure_zero(actual_sha256, sizeof(actual_sha256));
+        goto cleanup;
+    }
+    obfy_secure_zero(actual_sha256, sizeof(actual_sha256));
+
+    if (bundle_offset > (uint64_t)INT64_MAX)
+        goto cleanup;
+    seek_pos.QuadPart = (LONGLONG)bundle_offset;
+    if (!SetFilePointerEx(self_file, seek_pos, NULL, FILE_BEGIN) ||
+        !read_exact(self_file, &ahdr, (uint32_t)sizeof(ahdr)))
+    {
+        goto cleanup;
+    }
+
+    if (!obfy_bundle_archive_magic_valid(ahdr.magic) ||
+        ahdr.version != OBFY_BUNDLE_ARCHIVE_VERSION ||
+        ahdr.flags != 0u ||
+        ahdr.file_count == 0u ||
+        ahdr.file_count > 65536u)
+    {
+        goto cleanup;
+    }
+
+    if (_snwprintf_s(
+            tmp_dir,
+            OBFY_PATH_CCH,
+            _TRUNCATE,
+            L"%ls.tmp.%lu.%llu",
+            cache_dir,
+            (unsigned long)GetCurrentProcessId(),
+            (unsigned long long)GetTickCount64()) < 0)
+    {
+        goto cleanup;
+    }
+
+    if (!CreateDirectoryW(tmp_dir, NULL))
+        goto cleanup;
+    tmp_created = 1;
+
+    remaining = ref->bundle_length - (uint64_t)sizeof(ahdr);
+    for (i = 0u; i < ahdr.file_count; i++)
+    {
+        ObfyBundleEntryHeader ehdr;
+        char rel_utf8[OBFY_BUNDLE_MAX_PATH + 1u];
+        wchar_t rel_w[OBFY_BUNDLE_MAX_PATH + 1u];
+        int wlen;
+        int k;
+
+        if (remaining < (uint64_t)sizeof(ehdr) ||
+            !read_exact(self_file, &ehdr, (uint32_t)sizeof(ehdr)))
+        {
+            goto cleanup;
+        }
+        remaining -= (uint64_t)sizeof(ehdr);
+
+        if (ehdr.path_len == 0u ||
+            ehdr.path_len > OBFY_BUNDLE_MAX_PATH ||
+            (ehdr.method != OBFY_BUNDLE_METHOD_STORED && ehdr.method != OBFY_BUNDLE_METHOD_DEFLATE) ||
+            ehdr.uncompressed_size > 256u * 1024u * 1024u ||
+            (uint64_t)ehdr.path_len > remaining ||
+            (uint64_t)ehdr.compressed_size > remaining - (uint64_t)ehdr.path_len)
+        {
+            goto cleanup;
+        }
+
+        if (ehdr.method == OBFY_BUNDLE_METHOD_STORED && ehdr.compressed_size != ehdr.uncompressed_size)
+            goto cleanup;
+
+        if (!read_exact(self_file, rel_utf8, (uint32_t)ehdr.path_len))
+            goto cleanup;
+        remaining -= (uint64_t)ehdr.path_len;
+        rel_utf8[ehdr.path_len] = '\0';
+
+        if (!obfy_bundle_path_is_safe(rel_utf8, (size_t)ehdr.path_len))
+            goto cleanup;
+
+        wlen = MultiByteToWideChar(
+            CP_UTF8,
+            MB_ERR_INVALID_CHARS,
+            rel_utf8,
+            (int)ehdr.path_len,
+            rel_w,
+            (int)OBFY_BUNDLE_MAX_PATH);
+        if (wlen <= 0 || wlen > (int)OBFY_BUNDLE_MAX_PATH)
+            goto cleanup;
+        rel_w[wlen] = L'\0';
+        for (k = 0; k < wlen; k++)
+        {
+            if (rel_w[k] == L'/')
+                rel_w[k] = L'\\';
+        }
+
+        if (!copy_trimmed_dir_w(file_path, OBFY_PATH_CCH, tmp_dir) ||
+            !path_append_w(file_path, OBFY_PATH_CCH, rel_w) ||
+            !ensure_parent_dirs_w(tmp_dir, file_path))
+        {
+            goto cleanup;
+        }
+
+        if (ehdr.compressed_size > 0u)
+        {
+            comp_buf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, (size_t)ehdr.compressed_size);
+            if (!comp_buf || !read_exact(self_file, comp_buf, ehdr.compressed_size))
+                goto cleanup;
+            remaining -= (uint64_t)ehdr.compressed_size;
+        }
+
+        if (ehdr.method == OBFY_BUNDLE_METHOD_DEFLATE)
+        {
+            if (ehdr.uncompressed_size > 0u)
+            {
+                uncomp_buf = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, (size_t)ehdr.uncompressed_size);
+                if (!uncomp_buf)
+                    goto cleanup;
+            }
+            if (!obfy_deflate_inflate(
+                    comp_buf,
+                    (size_t)ehdr.compressed_size,
+                    uncomp_buf,
+                    (size_t)ehdr.uncompressed_size))
+            {
+                goto cleanup;
+            }
+            if (!write_exact_file_w(file_path, uncomp_buf, (size_t)ehdr.uncompressed_size))
+                goto cleanup;
+            if (uncomp_buf)
+            {
+                HeapFree(GetProcessHeap(), 0, uncomp_buf);
+                uncomp_buf = NULL;
+            }
+        }
+        else
+        {
+            if (!write_exact_file_w(file_path, comp_buf, (size_t)ehdr.uncompressed_size))
+                goto cleanup;
+        }
+
+        if (comp_buf)
+        {
+            HeapFree(GetProcessHeap(), 0, comp_buf);
+            comp_buf = NULL;
+        }
+    }
+
+    if (remaining != 0ULL)
+        goto cleanup;
+
+    if (!copy_trimmed_dir_w(ready_path, OBFY_PATH_CCH, tmp_dir) ||
+        !path_append_w(ready_path, OBFY_PATH_CCH, L".ready") ||
+        !write_exact_file_w(ready_path, (const uint8_t *)hex_full, 64u))
+    {
+        goto cleanup;
+    }
+
+    if (MoveFileW(tmp_dir, cache_dir))
+    {
+        tmp_created = 0;
+    }
+    else
+    {
+        /* Concurrent launch race: if another process finished populating cache_dir, reuse it. */
+        if (!check_bundle_ready_w(cache_dir, hex_full))
+            goto cleanup;
+        delete_dir_recursive_w(tmp_dir);
+        tmp_created = 0;
+    }
+
+    if (!check_bundle_ready_w(cache_dir, hex_full))
+        goto cleanup;
+
+    if (wcscpy_s(out_cache_dir, out_cap, cache_dir) == 0)
+        ok = 1;
+
+cleanup:
+    if (comp_buf)
+        HeapFree(GetProcessHeap(), 0, comp_buf);
+    if (uncomp_buf)
+        HeapFree(GetProcessHeap(), 0, uncomp_buf);
+    if (scratch)
+    {
+        obfy_secure_zero(scratch, OBFY_HASH_CHUNK_SIZE);
+        HeapFree(GetProcessHeap(), 0, scratch);
+    }
+    if (tmp_created)
+        delete_dir_recursive_w(tmp_dir);
+    free(cache_dir);
+    free(tmp_dir);
+    free(file_path);
+    free(ready_path);
+    return ok;
+}
+
 static void clear_env_w(const uint16_t *enc, size_t count, uint16_t mask, uint16_t step)
 {
     wchar_t name[32];
@@ -1482,7 +2005,8 @@ static int load_and_run(
     int32_t plain_len,
     const uint8_t expected_cfg_sha256[OBFY_HASH_SIZE],
     uint32_t flags,
-    uint8_t host_digest[OBFY_HASH_SIZE])
+    uint8_t host_digest[OBFY_HASH_SIZE],
+    const wchar_t *bundle_root)
 {
     char_t *hostfxr_path = NULL;
     size_t path_size = OBFY_PATH_CCH;
@@ -1545,7 +2069,7 @@ static int load_and_run(
 
     sanitize_environment(flags);
 
-#if defined(_M_X64)
+#if defined(_M_X64) || defined(_M_ARM64)
     if ((flags & OBFY_FLAG_JIT_HOOK) != 0u &&
         !parse_jit_table(plain, (uint32_t)plain_len, &pe_ptr, &pe_len))
     {
@@ -1698,7 +2222,35 @@ static int load_and_run(
         goto cleanup;
     }
 
-    if ((flags & OBFY_FLAG_SELF_CONTAINED) != 0u)
+    if ((flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) != 0u)
+    {
+        static const uint16_t enc_dotnet_root_env[11] = {
+            0x3A53u, 0x3B0Du, 0x3C39u, 0x3DD6u, 0x3E86u, 0x3FBAu, 0x4146u, 0x4216u, 0x4320u, 0x44D5u, 0x4591u
+        };
+        wchar_t dotnet_root_env[12];
+        if (bundle_root == NULL ||
+            bundle_root[0] == L'\0' ||
+            !resolve_hostfxr_in_root_w(bundle_root, hostfxr_path, OBFY_PATH_CCH, dotnet_root, OBFY_PATH_CCH))
+        {
+            host_failed_enc(enc_err_bundled_missing, sizeof(enc_err_bundled_missing), 0xB9u, 0x2Bu);
+            goto cleanup;
+        }
+
+        obfy_decode_wstr(dotnet_root_env, enc_dotnet_root_env, 11u, 0x3A17u, 0x012Bu);
+        SetEnvironmentVariableW(dotnet_root_env, dotnet_root);
+        obfy_secure_zero(dotnet_root_env, sizeof(dotnet_root_env));
+
+        hostfxr = LoadLibraryExW(
+            hostfxr_path,
+            NULL,
+            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!hostfxr)
+        {
+            host_failed_enc(enc_err_bundled_missing, sizeof(enc_err_bundled_missing), 0xB9u, 0x2Bu);
+            goto cleanup;
+        }
+    }
+    else if ((flags & OBFY_FLAG_SELF_CONTAINED) != 0u)
     {
         if (!resolve_self_contained_hostfxr(app_base, hostfxr_path, OBFY_PATH_CCH, dotnet_root, OBFY_PATH_CCH))
         {
@@ -1857,7 +2409,7 @@ static int load_and_run(
         goto cleanup;
     }
 
-#if defined(_M_X64)
+#if defined(_M_X64) || defined(_M_ARM64)
     if ((flags & OBFY_FLAG_JIT_HOOK) != 0u && g_jit_entry_count > 0u && !install_jit_hook(get_fn, type_name, flags))
     {
         obfy_secure_zero(type_name, sizeof(type_name));
@@ -1872,7 +2424,7 @@ static int load_and_run(
     exit_code = (int)result;
 
 cleanup:
-#if defined(_M_X64)
+#if defined(_M_X64) || defined(_M_ARM64)
     cleanup_jit_hook();
 #endif
     if (bs_plain != NULL)
@@ -1987,7 +2539,7 @@ int wmain(int argc, wchar_t **argv)
     }
 
     saved_flags = hdr.flags;
-#if !defined(_M_X64)
+#if !defined(_M_X64) && !defined(_M_ARM64)
     if ((saved_flags & OBFY_FLAG_JIT_HOOK) != 0u)
     {
         obfy_secure_zero(&hdr, sizeof(hdr));
@@ -2029,7 +2581,11 @@ int wmain(int argc, wchar_t **argv)
         CloseHandle(file);
         return invalid_payload();
     }
-    CloseHandle(file);
+    if ((saved_flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) == 0u)
+    {
+        CloseHandle(file);
+        file = INVALID_HANDLE_VALUE;
+    }
 
     memcpy(aad, &hdr, OBFY_AAD_SIZE);
     memcpy(nonce, hdr.nonce, OBFY_NONCE_SIZE);
@@ -2058,6 +2614,8 @@ int wmain(int argc, wchar_t **argv)
         plain_len == 0u ||
         plain_len > (uint32_t)INT32_MAX)
     {
+        if (file != INVALID_HANDLE_VALUE)
+            CloseHandle(file);
         if (plain)
         {
             SecureZeroMemory(plain, plain_len);
@@ -2068,7 +2626,47 @@ int wmain(int argc, wchar_t **argv)
         return invalid_payload();
     }
 
-    rc = load_and_run(plain, (int32_t)plain_len, expected_cfg_sha256, saved_flags, binding_hash);
+    {
+        uint8_t *payload_ptr = plain;
+        uint32_t payload_rem = plain_len;
+        wchar_t *bundle_root = NULL;
+
+        if ((saved_flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) != 0u)
+        {
+            ObfyBundleRefHeader bundle_ref;
+            uint64_t bundle_offset = overlay_offset + OBFY_HEADER_SIZE + (uint64_t)payload_len;
+            int bundle_ok = 0;
+
+            if (obfy_parse_bundle_ref(plain, plain_len, &bundle_ref, &payload_ptr, &payload_rem) &&
+                bundle_offset <= size &&
+                bundle_ref.bundle_length <= size - bundle_offset)
+            {
+                bundle_root = (wchar_t *)calloc(OBFY_PATH_CCH, sizeof(wchar_t));
+                if (bundle_root != NULL &&
+                    extract_single_file_bundle_w(file, bundle_offset, &bundle_ref, bundle_root, OBFY_PATH_CCH))
+                {
+                    bundle_ok = 1;
+                }
+            }
+
+            SecureZeroMemory(&bundle_ref, sizeof(bundle_ref));
+            CloseHandle(file);
+            file = INVALID_HANDLE_VALUE;
+
+            if (!bundle_ok)
+            {
+                free(bundle_root);
+                SecureZeroMemory(binding_hash, sizeof(binding_hash));
+                SecureZeroMemory(expected_cfg_sha256, sizeof(expected_cfg_sha256));
+                SecureZeroMemory(plain, plain_len);
+                HeapFree(GetProcessHeap(), 0, plain);
+                return invalid_payload();
+            }
+        }
+
+        rc = load_and_run(payload_ptr, (int32_t)payload_rem, expected_cfg_sha256, saved_flags, binding_hash, bundle_root);
+        free(bundle_root);
+    }
     SecureZeroMemory(binding_hash, sizeof(binding_hash));
     SecureZeroMemory(expected_cfg_sha256, sizeof(expected_cfg_sha256));
     SecureZeroMemory(plain, plain_len);

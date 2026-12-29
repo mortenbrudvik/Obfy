@@ -786,7 +786,7 @@ public sealed class Wave15SecurityHardeningWave3Tests : IDisposable
         {
             var helper = modAll.Types.Single(t => t.Name == "<NativeOffload>");
             allBlobLen = helper.FindField("_blob")!.InitialValue!.Length;
-            helper.FindField("_h")!.InitialValue!.Length.ShouldBe(64);
+            helper.FindField("_h")!.InitialValue!.Length.ShouldBe(96);
         }
 
         using (var modWin = ModuleDefMD.Load(await File.ReadAllBytesAsync(outWin)))

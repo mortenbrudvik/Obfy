@@ -384,6 +384,11 @@
           "default": false,
           "description": "When true, configure the native host to resolve a bundled .NET runtime strictly from app-local locations (app directory or runtime/ subfolder) and fail closed instead of using a machine-wide runtime. Requires a native RID."
         },
+        "singleFileBundle": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true alongside selfContained, embeds the compressed self-contained .NET runtime directly inside the native executable (authenticated via SHA-256 in the AES-256-GCM overlay) and extracts it on first launch into a local cache instead of staging an adjacent runtime/ directory."
+        },
         "runtimeRoot": {
           "type": ["string", "null"],
           "default": null,
@@ -472,7 +477,7 @@
     },
     "nativeOffloadAbi": {
       "type": "string",
-      "enum": ["All", "all", "Win64", "win64", "SysVAmd64", "sysvAmd64", "sysvamd64"]
+      "enum": ["All", "all", "Win64", "win64", "SysVAmd64", "sysvAmd64", "sysvamd64", "Arm64", "arm64"]
     }
   }
 }

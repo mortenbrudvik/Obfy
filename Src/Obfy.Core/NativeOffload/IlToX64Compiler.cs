@@ -11,9 +11,48 @@ internal enum NativeAbi
     SysVAmd64
 }
 
+internal enum NativeStackKind : byte
+{
+    I4,
+    I8,
+    R4,
+    R8
+}
+
+internal sealed class NativeFrameState
+{
+    public NativeStackKind[] Stack { get; }
+    public int Depth => Stack.Length;
+
+    public NativeFrameState(NativeStackKind[] stack) => Stack = stack;
+
+    public bool Matches(NativeFrameState other)
+    {
+        if (Stack.Length != other.Stack.Length)
+            return false;
+        for (var i = 0; i < Stack.Length; i++)
+        {
+            if (Stack[i] != other.Stack[i])
+                return false;
+        }
+
+        return true;
+    }
+}
+
+internal sealed record NativeOffloadPlan(
+    Instruction[] Instructions,
+    Dictionary<Instruction, int> IndexByInstr,
+    NativeFrameState[] EntryStates,
+    ElementType[] ParamTypes,
+    ElementType[] LocalTypes,
+    ElementType ReturnType,
+    int MaxStack,
+    bool HasDivRem);
+
 /// <summary>
-/// Pure-C# ahead-of-time IL-to-x86-64 compiler for pure static primitive integer/boolean/native-int
-/// leaf methods. Verifies stack heights and ECMA-335 <c>I4</c>/<c>I8</c> operand types statically
+/// Pure-C# ahead-of-time IL-to-x86-64 compiler for pure static primitive integer/boolean/native-int/floating-point
+/// leaf methods. Verifies stack heights and ECMA-335 <c>I4</c>/<c>I8</c>/<c>R4</c>/<c>R8</c> operand types statically
 /// before emitting position-independent machine code for both Win64 and SysV AMD64 ABIs.
 /// </summary>
 internal static class IlToX64Compiler
@@ -35,42 +74,9 @@ internal static class IlToX64Compiler
     private static readonly X64Reg[] NonRcxScratchPool =
         [X64Reg.Rax, X64Reg.Rdx, X64Reg.R8, X64Reg.R9, X64Reg.R10, X64Reg.R11];
 
-    private enum StackKind : byte
-    {
-        I4,
-        I8
-    }
-
-    private sealed class FrameState
-    {
-        public StackKind[] Stack { get; }
-        public int Depth => Stack.Length;
-
-        public FrameState(StackKind[] stack) => Stack = stack;
-
-        public bool Matches(FrameState other)
-        {
-            if (Stack.Length != other.Stack.Length)
-                return false;
-            for (var i = 0; i < Stack.Length; i++)
-            {
-                if (Stack[i] != other.Stack[i])
-                    return false;
-            }
-
-            return true;
-        }
-    }
-
-    private sealed record VerifiedPlan(
-        Instruction[] Instructions,
-        Dictionary<Instruction, int> IndexByInstr,
-        FrameState[] EntryStates,
-        ElementType[] ParamTypes,
-        ElementType[] LocalTypes,
-        ElementType ReturnType,
-        int MaxStack,
-        bool HasDivRem);
+    // XMM0..XMM5 are volatile (caller-saved) on BOTH Win64 and SysV AMD64.
+    private static readonly X64XmmReg[] ScratchXmmPool =
+        [X64XmmReg.Xmm0, X64XmmReg.Xmm1, X64XmmReg.Xmm2, X64XmmReg.Xmm3, X64XmmReg.Xmm4, X64XmmReg.Xmm5];
 
     public static (bool Eligible, string? SkipReason) CheckEligibility(MethodDef method, ModuleDef module)
     {
@@ -106,10 +112,10 @@ internal static class IlToX64Compiler
         return true;
     }
 
-    private static bool TryVerify(
+    internal static bool TryVerify(
         MethodDef method,
         ModuleDef module,
-        out VerifiedPlan? plan,
+        out NativeOffloadPlan? plan,
         out string? skipReason)
     {
         plan = null;
@@ -158,23 +164,17 @@ internal static class IlToX64Compiler
 
         var instructions = method.Body.Instructions.ToArray();
         var indexByInstr = new Dictionary<Instruction, int>(instructions.Length);
-        var hasDivRem = false;
         for (var i = 0; i < instructions.Length; i++)
         {
             indexByInstr[instructions[i]] = i;
             var opCode = instructions[i].OpCode.Code;
             if (!IsAllowedOpcode(opCode))
                 return Fail($"unsupported opcode '{instructions[i].OpCode}'", out skipReason);
-            if (opCode is Code.Div or Code.Rem or Code.Div_Un or Code.Rem_Un)
-                hasDivRem = true;
         }
 
-        if (hasDivRem && method.Parameters.Count > MaxDivRemParameters)
-            return Fail($"more than {MaxDivRemParameters} parameters with div/rem fault output", out skipReason);
-
-        var entryStates = new FrameState?[instructions.Length];
+        var entryStates = new NativeFrameState?[instructions.Length];
         var worklist = new Queue<int>();
-        entryStates[0] = new FrameState([]);
+        entryStates[0] = new NativeFrameState([]);
         worklist.Enqueue(0);
         var maxStack = 0;
 
@@ -212,13 +212,25 @@ internal static class IlToX64Compiler
             }
         }
 
-        var finalized = new FrameState[instructions.Length];
+        var finalized = new NativeFrameState[instructions.Length];
+        var hasDivRem = false;
         for (var i = 0; i < instructions.Length; i++)
         {
             if (entryStates[i] is null)
                 return Fail("contains unreachable IL instructions", out skipReason);
             finalized[i] = entryStates[i]!;
+
+            var opCode = instructions[i].OpCode.Code;
+            if (opCode is Code.Div or Code.Rem or Code.Div_Un or Code.Rem_Un)
+            {
+                var lhsKind = finalized[i].Stack[finalized[i].Depth - 2];
+                if (!IsFloat(lhsKind))
+                    hasDivRem = true;
+            }
         }
+
+        if (hasDivRem && method.Parameters.Count > MaxDivRemParameters)
+            return Fail($"more than {MaxDivRemParameters} parameters with div/rem fault output", out skipReason);
 
         var totalParams = paramTypes.Length + (hasDivRem ? 1 : 0);
         var usedBytes = ((long)totalParams + localTypes.Length + maxStack) * 8L;
@@ -226,16 +238,16 @@ internal static class IlToX64Compiler
         if (alignedFrameSize > MaxFrameSize)
             return Fail("stack frame exceeds 4096-byte leaf limit", out skipReason);
 
-        plan = new VerifiedPlan(instructions, indexByInstr, finalized, paramTypes, localTypes, retType, maxStack, hasDivRem);
+        plan = new NativeOffloadPlan(instructions, indexByInstr, finalized, paramTypes, localTypes, retType, maxStack, hasDivRem);
         skipReason = null;
         return true;
     }
 
     private static bool MergeState(
-        FrameState?[] entryStates,
+        NativeFrameState?[] entryStates,
         Queue<int> worklist,
         int targetIdx,
-        FrameState incoming,
+        NativeFrameState incoming,
         out string? error)
     {
         if (entryStates[targetIdx] is null)
@@ -261,13 +273,13 @@ internal static class IlToX64Compiler
         int idx,
         Instruction[] instructions,
         Dictionary<Instruction, int> indexByInstr,
-        FrameState state,
+        NativeFrameState state,
         ElementType[] paramTypes,
         ElementType[] localTypes,
         ElementType retType,
         out bool fallthrough,
         out int[]? branchTargets,
-        out FrameState? nextState,
+        out NativeFrameState? nextState,
         out string? error)
     {
         fallthrough = true;
@@ -275,10 +287,10 @@ internal static class IlToX64Compiler
         nextState = null;
         error = null;
 
-        var stack = new List<StackKind>(state.Stack);
+        var stack = new List<NativeStackKind>(state.Stack);
         var code = instr.OpCode.Code;
 
-        bool Pop(out StackKind kind, out string? popErr)
+        bool Pop(out NativeStackKind kind, out string? popErr)
         {
             if (stack.Count == 0)
             {
@@ -306,6 +318,9 @@ internal static class IlToX64Compiler
             return false;
         }
 
+        static bool IsCompatibleStore(NativeStackKind valKind, NativeStackKind expected) =>
+            valKind == expected || (IsFloat(valKind) && IsFloat(expected));
+
         switch (code)
         {
             case Code.Nop:
@@ -332,7 +347,7 @@ internal static class IlToX64Compiler
                     if (!Pop(out var valKind, out error))
                         return false;
                     var expected = ToStackKind(paramTypes[argIdx]);
-                    if (valKind != expected)
+                    if (!IsCompatibleStore(valKind, expected))
                     {
                         error = $"starg type mismatch at IL index {idx} ({valKind} -> {expected})";
                         return false;
@@ -365,7 +380,7 @@ internal static class IlToX64Compiler
                     if (!Pop(out var valKind, out error))
                         return false;
                     var expected = ToStackKind(localTypes[locIdx]);
-                    if (valKind != expected)
+                    if (!IsCompatibleStore(valKind, expected))
                     {
                         error = $"stloc type mismatch at IL index {idx} ({valKind} -> {expected})";
                         return false;
@@ -385,11 +400,29 @@ internal static class IlToX64Compiler
             case Code.Ldc_I4_7:
             case Code.Ldc_I4_8:
             case Code.Ldc_I4_M1:
-                stack.Add(StackKind.I4);
+                stack.Add(NativeStackKind.I4);
                 break;
 
             case Code.Ldc_I8:
-                stack.Add(StackKind.I8);
+                stack.Add(NativeStackKind.I8);
+                break;
+
+            case Code.Ldc_R4:
+                if (instr.Operand is not float)
+                {
+                    error = $"invalid ldc.r4 operand at IL index {idx}";
+                    return false;
+                }
+                stack.Add(NativeStackKind.R4);
+                break;
+
+            case Code.Ldc_R8:
+                if (instr.Operand is not double)
+                {
+                    error = $"invalid ldc.r8 operand at IL index {idx}";
+                    return false;
+                }
+                stack.Add(NativeStackKind.R8);
                 break;
 
             case Code.Dup:
@@ -410,6 +443,25 @@ internal static class IlToX64Compiler
             case Code.Sub:
             case Code.Mul:
             case Code.Div:
+                {
+                    if (!Pop(out var rhs, out error) || !Pop(out var lhs, out error))
+                        return false;
+                    if (IsFloat(lhs) && IsFloat(rhs))
+                    {
+                        stack.Add(lhs == NativeStackKind.R8 || rhs == NativeStackKind.R8
+                            ? NativeStackKind.R8
+                            : NativeStackKind.R4);
+                        break;
+                    }
+                    if (IsFloat(lhs) || IsFloat(rhs) || lhs != rhs)
+                    {
+                        error = $"mixed operand types ({lhs}, {rhs}) at {instr.OpCode} (IL index {idx})";
+                        return false;
+                    }
+                    stack.Add(lhs);
+                    break;
+                }
+
             case Code.Div_Un:
             case Code.Rem:
             case Code.Rem_Un:
@@ -419,6 +471,11 @@ internal static class IlToX64Compiler
                 {
                     if (!Pop(out var rhs, out error) || !Pop(out var lhs, out error))
                         return false;
+                    if (IsFloat(lhs) || IsFloat(rhs))
+                    {
+                        error = $"floating-point {instr.OpCode} is not supported (IL index {idx})";
+                        return false;
+                    }
                     if (lhs != rhs)
                     {
                         error = $"mixed I4/I8 operand types at {instr.OpCode} (IL index {idx})";
@@ -429,10 +486,20 @@ internal static class IlToX64Compiler
                 }
 
             case Code.Neg:
-            case Code.Not:
-                if (!Pop(out var unaryKind, out error))
+                if (!Pop(out var negKind, out error))
                     return false;
-                stack.Add(unaryKind);
+                stack.Add(negKind);
+                break;
+
+            case Code.Not:
+                if (!Pop(out var notKind, out error))
+                    return false;
+                if (IsFloat(notKind))
+                {
+                    error = $"floating-point not is not supported (IL index {idx})";
+                    return false;
+                }
+                stack.Add(notKind);
                 break;
 
             case Code.Shl:
@@ -441,7 +508,12 @@ internal static class IlToX64Compiler
                 {
                     if (!Pop(out var shiftKind, out error) || !Pop(out var valKind, out error))
                         return false;
-                    if (shiftKind != StackKind.I4)
+                    if (IsFloat(valKind))
+                    {
+                        error = $"floating-point shift is not supported at {instr.OpCode} (IL index {idx})";
+                        return false;
+                    }
+                    if (shiftKind != NativeStackKind.I4)
                     {
                         error = $"shift amount must be I4 at {instr.OpCode} (IL index {idx})";
                         return false;
@@ -458,7 +530,7 @@ internal static class IlToX64Compiler
             case Code.Conv_U4:
                 if (!Pop(out _, out error))
                     return false;
-                stack.Add(StackKind.I4);
+                stack.Add(NativeStackKind.I4);
                 break;
 
             case Code.Conv_I8:
@@ -467,7 +539,30 @@ internal static class IlToX64Compiler
             case Code.Conv_U:
                 if (!Pop(out _, out error))
                     return false;
-                stack.Add(StackKind.I8);
+                stack.Add(NativeStackKind.I8);
+                break;
+
+            case Code.Conv_R4:
+                if (!Pop(out _, out error))
+                    return false;
+                stack.Add(NativeStackKind.R4);
+                break;
+
+            case Code.Conv_R8:
+                if (!Pop(out _, out error))
+                    return false;
+                stack.Add(NativeStackKind.R8);
+                break;
+
+            case Code.Conv_R_Un:
+                if (!Pop(out var convUnSrc, out error))
+                    return false;
+                if (IsFloat(convUnSrc))
+                {
+                    error = $"conv.r.un requires integer operand at IL index {idx}";
+                    return false;
+                }
+                stack.Add(NativeStackKind.R8);
                 break;
 
             case Code.Ceq:
@@ -478,12 +573,12 @@ internal static class IlToX64Compiler
                 {
                     if (!Pop(out var rhs, out error) || !Pop(out var lhs, out error))
                         return false;
-                    if (lhs != rhs)
+                    if (!(IsFloat(lhs) && IsFloat(rhs)) && (IsFloat(lhs) || IsFloat(rhs) || lhs != rhs))
                     {
-                        error = $"mixed I4/I8 comparison at {instr.OpCode} (IL index {idx})";
+                        error = $"mixed comparison operands ({lhs}, {rhs}) at {instr.OpCode} (IL index {idx})";
                         return false;
                     }
-                    stack.Add(StackKind.I4);
+                    stack.Add(NativeStackKind.I4);
                     break;
                 }
 
@@ -502,8 +597,13 @@ internal static class IlToX64Compiler
             case Code.Brtrue:
             case Code.Brtrue_S:
                 {
-                    if (!Pop(out _, out error))
+                    if (!Pop(out var condKind, out error))
                         return false;
+                    if (IsFloat(condKind))
+                    {
+                        error = $"floating-point {instr.OpCode} is not supported (IL index {idx})";
+                        return false;
+                    }
                     if (!TryTarget(instr.Operand, out var targetIdx, out error))
                         return false;
                     branchTargets = [targetIdx];
@@ -533,9 +633,9 @@ internal static class IlToX64Compiler
                 {
                     if (!Pop(out var rhs, out error) || !Pop(out var lhs, out error))
                         return false;
-                    if (lhs != rhs)
+                    if (!(IsFloat(lhs) && IsFloat(rhs)) && (IsFloat(lhs) || IsFloat(rhs) || lhs != rhs))
                     {
-                        error = $"mixed I4/I8 branch comparison at {instr.OpCode} (IL index {idx})";
+                        error = $"mixed branch comparison ({lhs}, {rhs}) at {instr.OpCode} (IL index {idx})";
                         return false;
                     }
                     if (!TryTarget(instr.Operand, out var targetIdx, out error))
@@ -548,7 +648,7 @@ internal static class IlToX64Compiler
                 {
                     if (!Pop(out var indexKind, out error))
                         return false;
-                    if (indexKind != StackKind.I4)
+                    if (indexKind != NativeStackKind.I4)
                     {
                         error = $"switch index must be I4 at IL index {idx}";
                         return false;
@@ -590,7 +690,7 @@ internal static class IlToX64Compiler
                         }
 
                         var expected = ToStackKind(retType);
-                        if (stack[0] != expected)
+                        if (!IsCompatibleStore(stack[0], expected))
                         {
                             error = $"ret type mismatch at IL index {idx} ({stack[0]} -> {expected})";
                             return false;
@@ -608,11 +708,11 @@ internal static class IlToX64Compiler
                 return false;
         }
 
-        nextState = new FrameState(stack.ToArray());
+        nextState = new NativeFrameState(stack.ToArray());
         return true;
     }
 
-    private static byte[] Emit(VerifiedPlan plan, NativeAbi abi)
+    internal static byte[] Emit(NativeOffloadPlan plan, NativeAbi abi)
     {
         var asm = new X64Assembler();
         var paramCount = plan.ParamTypes.Length;
@@ -657,27 +757,76 @@ internal static class IlToX64Compiler
         asm.EmitPrologue(frameSize);
 
         // Save register parameters first to avoid clobbering any incoming register (especially RDI/RSI on SysV).
-        var argRegs = abi == NativeAbi.Win64 ? Win64ArgRegs : SysVArgRegs;
-        var regArgCount = Math.Min(totalParamCount, argRegs.Length);
-        for (var i = 0; i < regArgCount; i++)
-            asm.MovRbpFromR64(paramDisp[i], argRegs[i]);
-
-        var stackArgBase = abi == NativeAbi.Win64 ? 0x30 : 0x10;
         var stackCopyReg = PickOneFrom(X64Reg.Rax, X64Reg.R10, X64Reg.R11);
-        for (var i = regArgCount; i < totalParamCount; i++)
+        if (abi == NativeAbi.Win64)
         {
-            var callerDisp = stackArgBase + (i - regArgCount) * 8;
-            asm.MovR64FromRbp(stackCopyReg, callerDisp);
-            asm.MovRbpFromR64(paramDisp[i], stackCopyReg);
+            var regArgCount = Math.Min(totalParamCount, Win64ArgRegs.Length);
+            for (var i = 0; i < regArgCount; i++)
+            {
+                if (i < paramCount && plan.ParamTypes[i] == ElementType.R4)
+                    asm.MovssStore(X64Reg.Rbp, paramDisp[i], (X64XmmReg)i);
+                else if (i < paramCount && plan.ParamTypes[i] == ElementType.R8)
+                    asm.MovsdStore(X64Reg.Rbp, paramDisp[i], (X64XmmReg)i);
+                else
+                    asm.MovRbpFromR64(paramDisp[i], Win64ArgRegs[i]);
+            }
+
+            for (var i = regArgCount; i < totalParamCount; i++)
+            {
+                var callerDisp = 0x30 + (i - regArgCount) * 8;
+                asm.MovR64FromRbp(stackCopyReg, callerDisp);
+                asm.MovRbpFromR64(paramDisp[i], stackCopyReg);
+            }
+        }
+        else
+        {
+            var intIdx = 0;
+            var fpIdx = 0;
+            var stackIdx = 0;
+            List<(int ParamIndex, int CallerDisp)>? stackArgs = null;
+
+            for (var i = 0; i < totalParamCount; i++)
+            {
+                if (i < paramCount && plan.ParamTypes[i] == ElementType.R4)
+                {
+                    if (fpIdx < 8)
+                        asm.MovssStore(X64Reg.Rbp, paramDisp[i], (X64XmmReg)fpIdx++);
+                    else
+                        (stackArgs ??= new()).Add((i, 0x10 + stackIdx++ * 8));
+                }
+                else if (i < paramCount && plan.ParamTypes[i] == ElementType.R8)
+                {
+                    if (fpIdx < 8)
+                        asm.MovsdStore(X64Reg.Rbp, paramDisp[i], (X64XmmReg)fpIdx++);
+                    else
+                        (stackArgs ??= new()).Add((i, 0x10 + stackIdx++ * 8));
+                }
+                else
+                {
+                    if (intIdx < SysVArgRegs.Length)
+                        asm.MovRbpFromR64(paramDisp[i], SysVArgRegs[intIdx++]);
+                    else
+                        (stackArgs ??= new()).Add((i, 0x10 + stackIdx++ * 8));
+                }
+            }
+
+            if (stackArgs is not null)
+            {
+                foreach (var (paramIndex, callerDisp) in stackArgs)
+                {
+                    asm.MovR64FromRbp(stackCopyReg, callerDisp);
+                    asm.MovRbpFromR64(paramDisp[paramIndex], stackCopyReg);
+                }
+            }
         }
 
         var faultEpilogueLabel = plan.HasDivRem ? asm.DefineLabel() : -1;
 
-        // Normalize sub-32-bit incoming parameters once in their frame slots.
+        // Normalize sub-32-bit incoming integer parameters once in their frame slots.
         for (var i = 0; i < paramCount; i++)
         {
             var pType = plan.ParamTypes[i];
-            if (pType is ElementType.I8 or ElementType.U8 or ElementType.I or ElementType.U)
+            if (pType is ElementType.I8 or ElementType.U8 or ElementType.I or ElementType.U or ElementType.R4 or ElementType.R8)
                 continue;
 
             var rNorm = PickScratchReg();
@@ -731,10 +880,9 @@ internal static class IlToX64Compiler
                 case Code.Starg_S:
                     {
                         TryGetArgIndex(instr, code, paramCount, out var argIdx, out _);
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        NormalizeValueInReg(asm, r, plan.ParamTypes[argIdx], canonicalizeBool: true);
-                        asm.MovRbpFromR64(paramDisp[argIdx], r);
+                        var dstType = plan.ParamTypes[argIdx];
+                        var srcKind = entry.Stack[depth - 1];
+                        EmitStoreSlot(asm, evalDisp[depth - 1], paramDisp[argIdx], srcKind, dstType);
                         break;
                     }
 
@@ -761,10 +909,9 @@ internal static class IlToX64Compiler
                 case Code.Stloc_3:
                     {
                         TryGetLocalIndex(instr, code, localCount, out var locIdx, out _);
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        NormalizeValueInReg(asm, r, plan.LocalTypes[locIdx], canonicalizeBool: true);
-                        asm.MovRbpFromR64(localDisp[locIdx], r);
+                        var dstType = plan.LocalTypes[locIdx];
+                        var srcKind = entry.Stack[depth - 1];
+                        EmitStoreSlot(asm, evalDisp[depth - 1], localDisp[locIdx], srcKind, dstType);
                         break;
                     }
 
@@ -795,6 +942,22 @@ internal static class IlToX64Compiler
                         break;
                     }
 
+                case Code.Ldc_R4:
+                    {
+                        PickTwoScratchRegs(out var rDst, out var rTmp);
+                        EmitSplitConst32(asm, rDst, rTmp, BitConverter.SingleToInt32Bits((float)instr.Operand));
+                        asm.MovRbpFromR64(evalDisp[depth], rDst);
+                        break;
+                    }
+
+                case Code.Ldc_R8:
+                    {
+                        PickTwoScratchRegs(out var rDst, out var rTmp);
+                        EmitSplitConst64(asm, rDst, rTmp, BitConverter.DoubleToInt64Bits((double)instr.Operand));
+                        asm.MovRbpFromR64(evalDisp[depth], rDst);
+                        break;
+                    }
+
                 case Code.Dup:
                     {
                         var r = PickScratchReg();
@@ -812,7 +975,14 @@ internal static class IlToX64Compiler
                 case Code.Or:
                 case Code.Xor:
                     {
-                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        var lhsKind = entry.Stack[depth - 2];
+                        var rhsKind = entry.Stack[depth - 1];
+                        if (IsFloat(lhsKind))
+                        {
+                            EmitFloatBinaryOp(asm, code, lhsKind, rhsKind, evalDisp[depth - 2], evalDisp[depth - 1]);
+                            break;
+                        }
+                        var is64 = lhsKind == NativeStackKind.I8;
                         PickFourScratchRegs(out var rLhs, out var rRhs, out var rT1, out var rT2);
                         asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
@@ -823,7 +993,14 @@ internal static class IlToX64Compiler
 
                 case Code.Mul:
                     {
-                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        var lhsKind = entry.Stack[depth - 2];
+                        var rhsKind = entry.Stack[depth - 1];
+                        if (IsFloat(lhsKind))
+                        {
+                            EmitFloatBinaryOp(asm, code, lhsKind, rhsKind, evalDisp[depth - 2], evalDisp[depth - 1]);
+                            break;
+                        }
+                        var is64 = lhsKind == NativeStackKind.I8;
                         PickTwoScratchRegs(out var rLhs, out var rRhs);
                         asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
@@ -837,7 +1014,14 @@ internal static class IlToX64Compiler
                 case Code.Rem:
                 case Code.Rem_Un:
                     {
-                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        var lhsKind = entry.Stack[depth - 2];
+                        var rhsKind = entry.Stack[depth - 1];
+                        if (IsFloat(lhsKind))
+                        {
+                            EmitFloatBinaryOp(asm, code, lhsKind, rhsKind, evalDisp[depth - 2], evalDisp[depth - 1]);
+                            break;
+                        }
+                        var is64 = lhsKind == NativeStackKind.I8;
                         asm.MovR64FromRbp(X64Reg.Rax, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(X64Reg.Rcx, evalDisp[depth - 1]);
                         EmitDivRemFaultGuards(asm, code, is64, faultSlotDisp, faultEpilogueLabel);
@@ -848,17 +1032,36 @@ internal static class IlToX64Compiler
 
                 case Code.Neg:
                     {
-                        var is64 = entry.Stack[depth - 1] == StackKind.I8;
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        if (is64) asm.Neg64(r); else asm.Neg32(r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        var kind = entry.Stack[depth - 1];
+                        if (kind == NativeStackKind.R4)
+                        {
+                            var r = PickScratchReg();
+                            asm.MovR32FromRbp(r, evalDisp[depth - 1]);
+                            asm.XorR32Imm32(r, unchecked((int)0x80000000));
+                            asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        }
+                        else if (kind == NativeStackKind.R8)
+                        {
+                            PickTwoScratchRegs(out var r, out var rTmp);
+                            asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                            asm.MovR64Imm(rTmp, long.MinValue);
+                            asm.Xor64(r, rTmp);
+                            asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        }
+                        else
+                        {
+                            var is64 = kind == NativeStackKind.I8;
+                            var r = PickScratchReg();
+                            asm.MovR64FromRbp(r, evalDisp[depth - 1]);
+                            if (is64) asm.Neg64(r); else asm.Neg32(r);
+                            asm.MovRbpFromR64(evalDisp[depth - 1], r);
+                        }
                         break;
                     }
 
                 case Code.Not:
                     {
-                        var is64 = entry.Stack[depth - 1] == StackKind.I8;
+                        var is64 = entry.Stack[depth - 1] == NativeStackKind.I8;
                         var r = PickScratchReg();
                         asm.MovR64FromRbp(r, evalDisp[depth - 1]);
                         if (is64) asm.Not64(r); else asm.Not32(r);
@@ -870,7 +1073,7 @@ internal static class IlToX64Compiler
                 case Code.Shr:
                 case Code.Shr_Un:
                     {
-                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        var is64 = entry.Stack[depth - 2] == NativeStackKind.I8;
                         var rVal = NonRcxScratchPool[RandomNumberGenerator.GetInt32(NonRcxScratchPool.Length)];
                         asm.MovR64FromRbp(rVal, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(X64Reg.Rcx, evalDisp[depth - 1]);
@@ -891,72 +1094,20 @@ internal static class IlToX64Compiler
                     }
 
                 case Code.Conv_I1:
-                    {
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        asm.MovsxR32R8(r, r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
-                        break;
-                    }
-
                 case Code.Conv_U1:
-                    {
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        asm.MovzxR32R8(r, r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
-                        break;
-                    }
-
                 case Code.Conv_I2:
-                    {
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        asm.MovsxR32R16(r, r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
-                        break;
-                    }
-
                 case Code.Conv_U2:
-                    {
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        asm.MovzxR32R16(r, r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
-                        break;
-                    }
-
                 case Code.Conv_I4:
                 case Code.Conv_U4:
-                    {
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        asm.MovR32R32(r, r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
-                        break;
-                    }
-
                 case Code.Conv_I8:
-                case Code.Conv_I:
-                    {
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        if (entry.Stack[depth - 1] == StackKind.I4)
-                            asm.MovsxR64R32(r, r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
-                        break;
-                    }
-
                 case Code.Conv_U8:
+                case Code.Conv_I:
                 case Code.Conv_U:
-                    {
-                        var r = PickScratchReg();
-                        asm.MovR64FromRbp(r, evalDisp[depth - 1]);
-                        if (entry.Stack[depth - 1] == StackKind.I4)
-                            asm.MovR32R32(r, r);
-                        asm.MovRbpFromR64(evalDisp[depth - 1], r);
-                        break;
-                    }
+                case Code.Conv_R4:
+                case Code.Conv_R8:
+                case Code.Conv_R_Un:
+                    EmitConversion(asm, code, entry.Stack[depth - 1], evalDisp[depth - 1]);
+                    break;
 
                 case Code.Ceq:
                 case Code.Cgt:
@@ -964,7 +1115,14 @@ internal static class IlToX64Compiler
                 case Code.Clt:
                 case Code.Clt_Un:
                     {
-                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        var lhsKind = entry.Stack[depth - 2];
+                        var rhsKind = entry.Stack[depth - 1];
+                        if (IsFloat(lhsKind))
+                        {
+                            EmitFloatCompare(asm, code, lhsKind, rhsKind, evalDisp[depth - 2], evalDisp[depth - 1]);
+                            break;
+                        }
+                        var is64 = lhsKind == NativeStackKind.I8;
                         PickTwoScratchRegs(out var rLhs, out var rRhs);
                         asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
@@ -985,7 +1143,7 @@ internal static class IlToX64Compiler
                 case Code.Brtrue:
                 case Code.Brtrue_S:
                     {
-                        var is64 = entry.Stack[depth - 1] == StackKind.I8;
+                        var is64 = entry.Stack[depth - 1] == NativeStackKind.I8;
                         var r = PickScratchReg();
                         asm.MovR64FromRbp(r, evalDisp[depth - 1]);
                         if (is64) asm.Test64(r, r); else asm.Test32(r, r);
@@ -1015,12 +1173,20 @@ internal static class IlToX64Compiler
                 case Code.Blt_Un:
                 case Code.Blt_Un_S:
                     {
-                        var is64 = entry.Stack[depth - 2] == StackKind.I8;
+                        var lhsKind = entry.Stack[depth - 2];
+                        var rhsKind = entry.Stack[depth - 1];
+                        var targetLabel = labels[plan.IndexByInstr[(Instruction)instr.Operand]];
+                        if (IsFloat(lhsKind))
+                        {
+                            EmitFloatBranch(asm, code, lhsKind, rhsKind, evalDisp[depth - 2], evalDisp[depth - 1], targetLabel);
+                            break;
+                        }
+                        var is64 = lhsKind == NativeStackKind.I8;
                         PickTwoScratchRegs(out var rLhs, out var rRhs);
                         asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
                         if (is64) asm.Cmp64(rLhs, rRhs); else asm.Cmp32(rLhs, rRhs);
-                        asm.Jcc(GetBranchCondition(code), labels[plan.IndexByInstr[(Instruction)instr.Operand]]);
+                        asm.Jcc(GetBranchCondition(code), targetLabel);
                         break;
                     }
 
@@ -1041,8 +1207,36 @@ internal static class IlToX64Compiler
                 case Code.Ret:
                     if (plan.ReturnType != ElementType.Void)
                     {
-                        asm.MovR64FromRbp(X64Reg.Rax, evalDisp[0]);
-                        NormalizeValueInReg(asm, X64Reg.Rax, plan.ReturnType, canonicalizeBool: true);
+                        var retSrcKind = entry.Stack[0];
+                        if (plan.ReturnType == ElementType.R4)
+                        {
+                            if (retSrcKind == NativeStackKind.R8)
+                            {
+                                asm.MovsdLoad(X64XmmReg.Xmm0, X64Reg.Rbp, evalDisp[0]);
+                                asm.Cvtsd2ss(X64XmmReg.Xmm0, X64XmmReg.Xmm0);
+                            }
+                            else
+                            {
+                                asm.MovssLoad(X64XmmReg.Xmm0, X64Reg.Rbp, evalDisp[0]);
+                            }
+                        }
+                        else if (plan.ReturnType == ElementType.R8)
+                        {
+                            if (retSrcKind == NativeStackKind.R4)
+                            {
+                                asm.MovssLoad(X64XmmReg.Xmm0, X64Reg.Rbp, evalDisp[0]);
+                                asm.Cvtss2sd(X64XmmReg.Xmm0, X64XmmReg.Xmm0);
+                            }
+                            else
+                            {
+                                asm.MovsdLoad(X64XmmReg.Xmm0, X64Reg.Rbp, evalDisp[0]);
+                            }
+                        }
+                        else
+                        {
+                            asm.MovR64FromRbp(X64Reg.Rax, evalDisp[0]);
+                            NormalizeValueInReg(asm, X64Reg.Rax, plan.ReturnType, canonicalizeBool: true);
+                        }
                     }
                     asm.EmitEpilogue();
                     break;
@@ -1052,10 +1246,499 @@ internal static class IlToX64Compiler
         if (plan.HasDivRem)
         {
             asm.MarkLabel(faultEpilogueLabel);
+            if (plan.ReturnType is ElementType.R4 or ElementType.R8)
+            {
+                asm.Xor32(X64Reg.Rax, X64Reg.Rax);
+                asm.MovdToXmm(X64XmmReg.Xmm0, X64Reg.Rax);
+            }
             asm.EmitEpilogue();
         }
 
         return asm.ToArray();
+    }
+
+    private static X64XmmReg PickScratchXmm() =>
+        ScratchXmmPool[RandomNumberGenerator.GetInt32(ScratchXmmPool.Length)];
+
+    private static void PickTwoScratchXmms(out X64XmmReg x0, out X64XmmReg x1)
+    {
+        var i0 = RandomNumberGenerator.GetInt32(ScratchXmmPool.Length);
+        var i1 = (i0 + 1 + RandomNumberGenerator.GetInt32(ScratchXmmPool.Length - 1)) % ScratchXmmPool.Length;
+        x0 = ScratchXmmPool[i0];
+        x1 = ScratchXmmPool[i1];
+    }
+
+    private static void EmitStoreSlot(
+        X64Assembler asm,
+        int srcDisp,
+        int dstDisp,
+        NativeStackKind srcKind,
+        ElementType dstType)
+    {
+        if (dstType == ElementType.R4 && srcKind == NativeStackKind.R8)
+        {
+            var x = PickScratchXmm();
+            asm.MovsdLoad(x, X64Reg.Rbp, srcDisp);
+            asm.Cvtsd2ss(x, x);
+            asm.MovssStore(X64Reg.Rbp, dstDisp, x);
+            return;
+        }
+
+        if (dstType == ElementType.R8 && srcKind == NativeStackKind.R4)
+        {
+            var x = PickScratchXmm();
+            asm.MovssLoad(x, X64Reg.Rbp, srcDisp);
+            asm.Cvtss2sd(x, x);
+            asm.MovsdStore(X64Reg.Rbp, dstDisp, x);
+            return;
+        }
+
+        var r = PickScratchReg();
+        asm.MovR64FromRbp(r, srcDisp);
+        NormalizeValueInReg(asm, r, dstType, canonicalizeBool: true);
+        asm.MovRbpFromR64(dstDisp, r);
+    }
+
+    private static void LoadFloatOperands(
+        X64Assembler asm,
+        NativeStackKind lhsKind,
+        NativeStackKind rhsKind,
+        int lhsDisp,
+        int rhsDisp,
+        out X64XmmReg xLhs,
+        out X64XmmReg xRhs,
+        out bool isDouble)
+    {
+        isDouble = lhsKind == NativeStackKind.R8 || rhsKind == NativeStackKind.R8;
+        PickTwoScratchXmms(out xLhs, out xRhs);
+
+        if (lhsKind == NativeStackKind.R8)
+        {
+            asm.MovsdLoad(xLhs, X64Reg.Rbp, lhsDisp);
+        }
+        else
+        {
+            asm.MovssLoad(xLhs, X64Reg.Rbp, lhsDisp);
+            if (isDouble)
+                asm.Cvtss2sd(xLhs, xLhs);
+        }
+
+        if (rhsKind == NativeStackKind.R8)
+        {
+            asm.MovsdLoad(xRhs, X64Reg.Rbp, rhsDisp);
+        }
+        else
+        {
+            asm.MovssLoad(xRhs, X64Reg.Rbp, rhsDisp);
+            if (isDouble)
+                asm.Cvtss2sd(xRhs, xRhs);
+        }
+    }
+
+    private static void EmitFloatBinaryOp(
+        X64Assembler asm,
+        Code code,
+        NativeStackKind lhsKind,
+        NativeStackKind rhsKind,
+        int lhsDisp,
+        int rhsDisp)
+    {
+        LoadFloatOperands(asm, lhsKind, rhsKind, lhsDisp, rhsDisp, out var xLhs, out var xRhs, out var isDouble);
+        switch (code)
+        {
+            case Code.Add:
+                if (isDouble) asm.Addsd(xLhs, xRhs); else asm.Addss(xLhs, xRhs);
+                break;
+            case Code.Sub:
+                if (isDouble) asm.Subsd(xLhs, xRhs); else asm.Subss(xLhs, xRhs);
+                break;
+            case Code.Mul:
+                if (isDouble) asm.Mulsd(xLhs, xRhs); else asm.Mulss(xLhs, xRhs);
+                break;
+            case Code.Div:
+                if (isDouble) asm.Divsd(xLhs, xRhs); else asm.Divss(xLhs, xRhs);
+                break;
+        }
+
+        if (isDouble)
+            asm.MovsdStore(X64Reg.Rbp, lhsDisp, xLhs);
+        else
+            asm.MovssStore(X64Reg.Rbp, lhsDisp, xLhs);
+    }
+
+    private static void EmitFloatCompare(
+        X64Assembler asm,
+        Code code,
+        NativeStackKind lhsKind,
+        NativeStackKind rhsKind,
+        int lhsDisp,
+        int rhsDisp)
+    {
+        LoadFloatOperands(asm, lhsKind, rhsKind, lhsDisp, rhsDisp, out var xLhs, out var xRhs, out var isDouble);
+        PickTwoScratchRegs(out var rDst, out var rTmp);
+
+        switch (code)
+        {
+            case Code.Ceq:
+                // Equal and ordered: ZF=1 && PF=0
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.SetccR8(X64Cond.E, rDst);
+                asm.Setnp(rTmp);
+                asm.And32(rDst, rTmp);
+                asm.MovzxR32R8(rDst, rDst);
+                break;
+
+            case Code.Cgt:
+                // lhs > rhs (ordered): CF=0 && ZF=0 -> SETA
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.SetccR8(X64Cond.A, rDst);
+                asm.MovzxR32R8(rDst, rDst);
+                break;
+
+            case Code.Clt:
+                // lhs < rhs (ordered) <=> rhs > lhs (ordered): UCOMIS*(rhs, lhs) + SETA
+                if (isDouble) asm.Ucomisd(xRhs, xLhs); else asm.Ucomiss(xRhs, xLhs);
+                asm.SetccR8(X64Cond.A, rDst);
+                asm.MovzxR32R8(rDst, rDst);
+                break;
+
+            case Code.Cgt_Un:
+                // lhs > rhs || unordered <=> rhs < lhs || unordered: UCOMIS*(rhs, lhs) + SETB
+                if (isDouble) asm.Ucomisd(xRhs, xLhs); else asm.Ucomiss(xRhs, xLhs);
+                asm.SetccR8(X64Cond.B, rDst);
+                asm.MovzxR32R8(rDst, rDst);
+                break;
+
+            case Code.Clt_Un:
+                // lhs < rhs || unordered: UCOMIS*(lhs, rhs) + SETB
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.SetccR8(X64Cond.B, rDst);
+                asm.MovzxR32R8(rDst, rDst);
+                break;
+        }
+
+        asm.MovRbpFromR64(lhsDisp, rDst);
+    }
+
+    private static void EmitFloatBranch(
+        X64Assembler asm,
+        Code code,
+        NativeStackKind lhsKind,
+        NativeStackKind rhsKind,
+        int lhsDisp,
+        int rhsDisp,
+        int targetLabel)
+    {
+        LoadFloatOperands(asm, lhsKind, rhsKind, lhsDisp, rhsDisp, out var xLhs, out var xRhs, out var isDouble);
+
+        switch (code)
+        {
+            case Code.Beq:
+            case Code.Beq_S:
+                {
+                    // Branch if ZF=1 && PF=0
+                    var skipLabel = asm.DefineLabel();
+                    if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                    asm.Jp(skipLabel);
+                    asm.Jcc(X64Cond.E, targetLabel);
+                    asm.MarkLabel(skipLabel);
+                    break;
+                }
+
+            case Code.Bne_Un:
+            case Code.Bne_Un_S:
+                // Branch if PF=1 || ZF=0
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.Jp(targetLabel);
+                asm.Jcc(X64Cond.NE, targetLabel);
+                break;
+
+            case Code.Bgt:
+            case Code.Bgt_S:
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.Jcc(X64Cond.A, targetLabel);
+                break;
+
+            case Code.Bge:
+            case Code.Bge_S:
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.Jae(targetLabel);
+                break;
+
+            case Code.Blt:
+            case Code.Blt_S:
+                if (isDouble) asm.Ucomisd(xRhs, xLhs); else asm.Ucomiss(xRhs, xLhs);
+                asm.Jcc(X64Cond.A, targetLabel);
+                break;
+
+            case Code.Ble:
+            case Code.Ble_S:
+                if (isDouble) asm.Ucomisd(xRhs, xLhs); else asm.Ucomiss(xRhs, xLhs);
+                asm.Jae(targetLabel);
+                break;
+
+            case Code.Bgt_Un:
+            case Code.Bgt_Un_S:
+                if (isDouble) asm.Ucomisd(xRhs, xLhs); else asm.Ucomiss(xRhs, xLhs);
+                asm.Jcc(X64Cond.B, targetLabel);
+                break;
+
+            case Code.Bge_Un:
+            case Code.Bge_Un_S:
+                if (isDouble) asm.Ucomisd(xRhs, xLhs); else asm.Ucomiss(xRhs, xLhs);
+                asm.Jbe(targetLabel);
+                break;
+
+            case Code.Blt_Un:
+            case Code.Blt_Un_S:
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.Jcc(X64Cond.B, targetLabel);
+                break;
+
+            case Code.Ble_Un:
+            case Code.Ble_Un_S:
+                if (isDouble) asm.Ucomisd(xLhs, xRhs); else asm.Ucomiss(xLhs, xRhs);
+                asm.Jbe(targetLabel);
+                break;
+        }
+    }
+
+    private static void EmitConversion(X64Assembler asm, Code code, NativeStackKind srcKind, int slotDisp)
+    {
+        switch (code)
+        {
+            case Code.Conv_R4:
+                {
+                    if (srcKind == NativeStackKind.R4)
+                        return;
+                    var x = PickScratchXmm();
+                    if (srcKind == NativeStackKind.R8)
+                    {
+                        asm.MovsdLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvtsd2ss(x, x);
+                    }
+                    else
+                    {
+                        var r = PickScratchReg();
+                        if (srcKind == NativeStackKind.I8)
+                        {
+                            asm.MovR64FromRbp(r, slotDisp);
+                            asm.Cvtsi2ss64(x, r);
+                        }
+                        else
+                        {
+                            asm.MovR32FromRbp(r, slotDisp);
+                            asm.Cvtsi2ss32(x, r);
+                        }
+                    }
+                    asm.MovssStore(X64Reg.Rbp, slotDisp, x);
+                    return;
+                }
+
+            case Code.Conv_R8:
+                {
+                    if (srcKind == NativeStackKind.R8)
+                        return;
+                    var x = PickScratchXmm();
+                    if (srcKind == NativeStackKind.R4)
+                    {
+                        asm.MovssLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvtss2sd(x, x);
+                    }
+                    else
+                    {
+                        var r = PickScratchReg();
+                        if (srcKind == NativeStackKind.I8)
+                        {
+                            asm.MovR64FromRbp(r, slotDisp);
+                            asm.Cvtsi2sd64(x, r);
+                        }
+                        else
+                        {
+                            asm.MovR32FromRbp(r, slotDisp);
+                            asm.Cvtsi2sd32(x, r);
+                        }
+                    }
+                    asm.MovsdStore(X64Reg.Rbp, slotDisp, x);
+                    return;
+                }
+
+            case Code.Conv_R_Un:
+                {
+                    var x = PickScratchXmm();
+                    if (srcKind == NativeStackKind.I4)
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR32FromRbp(r, slotDisp); // Zero-extends uint32 -> int64
+                        asm.Cvtsi2sd64(x, r);
+                        asm.MovsdStore(X64Reg.Rbp, slotDisp, x);
+                    }
+                    else
+                    {
+                        // Unsigned uint64 -> IEEE-754 double with exact round-to-nearest-even.
+                        PickTwoScratchRegs(out var r, out var rTmp);
+                        var highBitLabel = asm.DefineLabel();
+                        var doneLabel = asm.DefineLabel();
+                        asm.MovR64FromRbp(r, slotDisp);
+                        asm.CmpR64Imm8(r, 0);
+                        asm.Jcc(X64Cond.L, highBitLabel);
+                        asm.Cvtsi2sd64(x, r);
+                        asm.Jmp(doneLabel);
+                        asm.MarkLabel(highBitLabel);
+                        asm.MovR64R64(rTmp, r);
+                        asm.Shr64Imm8(r, 1);
+                        asm.AndR64Imm8(rTmp, 1);
+                        asm.Or64(r, rTmp);
+                        asm.Cvtsi2sd64(x, r);
+                        asm.Addsd(x, x);
+                        asm.MarkLabel(doneLabel);
+                        asm.MovsdStore(X64Reg.Rbp, slotDisp, x);
+                    }
+                    return;
+                }
+
+            case Code.Conv_I1:
+            case Code.Conv_U1:
+            case Code.Conv_I2:
+            case Code.Conv_U2:
+            case Code.Conv_I4:
+                {
+                    var r = PickScratchReg();
+                    if (srcKind == NativeStackKind.R4)
+                    {
+                        var x = PickScratchXmm();
+                        asm.MovssLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvttss2si32(r, x);
+                    }
+                    else if (srcKind == NativeStackKind.R8)
+                    {
+                        var x = PickScratchXmm();
+                        asm.MovsdLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvttsd2si32(r, x);
+                    }
+                    else
+                    {
+                        asm.MovR64FromRbp(r, slotDisp);
+                    }
+
+                    switch (code)
+                    {
+                        case Code.Conv_I1: asm.MovsxR32R8(r, r); break;
+                        case Code.Conv_U1: asm.MovzxR32R8(r, r); break;
+                        case Code.Conv_I2: asm.MovsxR32R16(r, r); break;
+                        case Code.Conv_U2: asm.MovzxR32R16(r, r); break;
+                        case Code.Conv_I4: asm.MovR32R32(r, r); break;
+                    }
+                    asm.MovRbpFromR64(slotDisp, r);
+                    return;
+                }
+
+            case Code.Conv_U4:
+                {
+                    var r = PickScratchReg();
+                    if (srcKind == NativeStackKind.R4)
+                    {
+                        var x = PickScratchXmm();
+                        asm.MovssLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvttss2si64(r, x);
+                        asm.MovR32R32(r, r);
+                    }
+                    else if (srcKind == NativeStackKind.R8)
+                    {
+                        var x = PickScratchXmm();
+                        asm.MovsdLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvttsd2si64(r, x);
+                        asm.MovR32R32(r, r);
+                    }
+                    else
+                    {
+                        asm.MovR64FromRbp(r, slotDisp);
+                        asm.MovR32R32(r, r);
+                    }
+                    asm.MovRbpFromR64(slotDisp, r);
+                    return;
+                }
+
+            case Code.Conv_I8:
+            case Code.Conv_I:
+                {
+                    var r = PickScratchReg();
+                    if (srcKind == NativeStackKind.R4)
+                    {
+                        var x = PickScratchXmm();
+                        asm.MovssLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvttss2si64(r, x);
+                    }
+                    else if (srcKind == NativeStackKind.R8)
+                    {
+                        var x = PickScratchXmm();
+                        asm.MovsdLoad(x, X64Reg.Rbp, slotDisp);
+                        asm.Cvttsd2si64(r, x);
+                    }
+                    else
+                    {
+                        asm.MovR64FromRbp(r, slotDisp);
+                        if (srcKind == NativeStackKind.I4)
+                            asm.MovsxR64R32(r, r);
+                    }
+                    asm.MovRbpFromR64(slotDisp, r);
+                    return;
+                }
+
+            case Code.Conv_U8:
+            case Code.Conv_U:
+                {
+                    if (IsFloat(srcKind))
+                    {
+                        PickTwoScratchRegs(out var r, out var rTmp);
+                        PickTwoScratchXmms(out var xVal, out var xThresh);
+                        var geThreshLabel = asm.DefineLabel();
+                        var doneLabel = asm.DefineLabel();
+                        if (srcKind == NativeStackKind.R4)
+                        {
+                            asm.MovssLoad(xVal, X64Reg.Rbp, slotDisp);
+                            asm.MovR32Imm(rTmp, 0x5F000000); // 2^63 as IEEE-754 float
+                            asm.MovdToXmm(xThresh, rTmp);
+                            asm.Ucomiss(xVal, xThresh);
+                            asm.Jae(geThreshLabel);
+                            asm.Cvttss2si64(r, xVal);
+                            asm.Jmp(doneLabel);
+                            asm.MarkLabel(geThreshLabel);
+                            asm.Subss(xVal, xThresh);
+                            asm.Cvttss2si64(r, xVal);
+                            asm.MovR64Imm(rTmp, long.MinValue);
+                            asm.Xor64(r, rTmp);
+                            asm.MarkLabel(doneLabel);
+                        }
+                        else
+                        {
+                            asm.MovsdLoad(xVal, X64Reg.Rbp, slotDisp);
+                            asm.MovR64Imm(rTmp, 0x43E0000000000000L); // 2^63 as IEEE-754 double
+                            asm.MovqToXmm(xThresh, rTmp);
+                            asm.Ucomisd(xVal, xThresh);
+                            asm.Jae(geThreshLabel);
+                            asm.Cvttsd2si64(r, xVal);
+                            asm.Jmp(doneLabel);
+                            asm.MarkLabel(geThreshLabel);
+                            asm.Subsd(xVal, xThresh);
+                            asm.Cvttsd2si64(r, xVal);
+                            asm.MovR64Imm(rTmp, long.MinValue);
+                            asm.Xor64(r, rTmp);
+                            asm.MarkLabel(doneLabel);
+                        }
+                        asm.MovRbpFromR64(slotDisp, r);
+                    }
+                    else
+                    {
+                        var r = PickScratchReg();
+                        asm.MovR64FromRbp(r, slotDisp);
+                        if (srcKind == NativeStackKind.I4)
+                            asm.MovR32R32(r, r);
+                        asm.MovRbpFromR64(slotDisp, r);
+                    }
+                    return;
+                }
+        }
     }
 
     private static int NextNonZeroInt32()
@@ -1399,7 +2082,7 @@ internal static class IlToX64Compiler
         _ => throw new ArgumentOutOfRangeException(nameof(code), code, null)
     };
 
-    private static bool TryGetArgIndex(Instruction instr, Code code, int paramCount, out int index, out string? error)
+    internal static bool TryGetArgIndex(Instruction instr, Code code, int paramCount, out int index, out string? error)
     {
         index = code switch
         {
@@ -1427,7 +2110,7 @@ internal static class IlToX64Compiler
         return true;
     }
 
-    private static bool TryGetLocalIndex(Instruction instr, Code code, int localCount, out int index, out string? error)
+    internal static bool TryGetLocalIndex(Instruction instr, Code code, int localCount, out int index, out string? error)
     {
         index = code switch
         {
@@ -1455,7 +2138,7 @@ internal static class IlToX64Compiler
         return true;
     }
 
-    private static bool TryGetPrimitiveType(TypeSig? sig, bool allowVoid, out ElementType elementType)
+    internal static bool TryGetPrimitiveType(TypeSig? sig, bool allowVoid, out ElementType elementType)
     {
         elementType = ElementType.End;
         if (sig is not CorLibTypeSig corlib)
@@ -1484,6 +2167,8 @@ internal static class IlToX64Compiler
             case ElementType.U8:
             case ElementType.I:
             case ElementType.U:
+            case ElementType.R4:
+            case ElementType.R8:
                 elementType = et;
                 return true;
             default:
@@ -1491,10 +2176,15 @@ internal static class IlToX64Compiler
         }
     }
 
-    private static StackKind ToStackKind(ElementType elementType) => elementType switch
+    internal static bool IsFloat(NativeStackKind kind) =>
+        kind is NativeStackKind.R4 or NativeStackKind.R8;
+
+    internal static NativeStackKind ToStackKind(ElementType elementType) => elementType switch
     {
-        ElementType.I8 or ElementType.U8 or ElementType.I or ElementType.U => StackKind.I8,
-        _ => StackKind.I4
+        ElementType.R4 => NativeStackKind.R4,
+        ElementType.R8 => NativeStackKind.R8,
+        ElementType.I8 or ElementType.U8 or ElementType.I or ElementType.U => NativeStackKind.I8,
+        _ => NativeStackKind.I4
     };
 
     private static bool HasGenericDeclaringType(TypeDef? declaringType)
@@ -1518,14 +2208,15 @@ internal static class IlToX64Compiler
         Code.Ldc_I4 or Code.Ldc_I4_S or Code.Ldc_I4_M1 or
             Code.Ldc_I4_0 or Code.Ldc_I4_1 or Code.Ldc_I4_2 or Code.Ldc_I4_3 or Code.Ldc_I4_4 or
             Code.Ldc_I4_5 or Code.Ldc_I4_6 or Code.Ldc_I4_7 or Code.Ldc_I4_8 => true,
-        Code.Ldc_I8 => true,
+        Code.Ldc_I8 or Code.Ldc_R4 or Code.Ldc_R8 => true,
         Code.Dup or Code.Pop => true,
         Code.Add or Code.Sub or Code.Mul or Code.Div or Code.Div_Un or Code.Rem or Code.Rem_Un => true,
         Code.And or Code.Or or Code.Xor or Code.Not or Code.Neg => true,
         Code.Shl or Code.Shr or Code.Shr_Un => true,
         Code.Conv_I1 or Code.Conv_U1 or Code.Conv_I2 or Code.Conv_U2 or
             Code.Conv_I4 or Code.Conv_U4 or Code.Conv_I8 or Code.Conv_U8 or
-            Code.Conv_I or Code.Conv_U => true,
+            Code.Conv_I or Code.Conv_U or
+            Code.Conv_R4 or Code.Conv_R8 or Code.Conv_R_Un => true,
         Code.Ceq or Code.Cgt or Code.Cgt_Un or Code.Clt or Code.Clt_Un => true,
         Code.Br or Code.Br_S or Code.Brfalse or Code.Brfalse_S or Code.Brtrue or Code.Brtrue_S => true,
         Code.Beq or Code.Beq_S or Code.Bne_Un or Code.Bne_Un_S or

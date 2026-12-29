@@ -19,11 +19,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #if defined(__linux__)
+#include <link.h>
 #include <sys/prctl.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
@@ -42,6 +44,12 @@ struct hostfxr_dotnet_environment_info;
 #ifndef O_CLOEXEC
 #define O_CLOEXEC 0
 #endif
+#ifndef O_NOFOLLOW
+#define O_NOFOLLOW 0
+#endif
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
 
 #define OBFY_PATH_CAP 4096u
 
@@ -57,6 +65,38 @@ typedef int (CORECLR_DELEGATE_CALLTYPE *obfy_run_fn)(
     int payload_len,
     void *host_digest,
     int host_digest_len);
+
+typedef struct ObfyCorInfoMethodInfoPrefix
+{
+    void *ftn;           /* +0x00 */
+    void *scope;         /* +0x08 */
+    uint8_t *ILCode;     /* +0x10 */
+    uint32_t ILCodeSize; /* +0x18 */
+} ObfyCorInfoMethodInfoPrefix;
+
+typedef int32_t (CORECLR_DELEGATE_CALLTYPE *obfy_warmup_fn)(void);
+typedef void *(*obfy_get_jit_fn)(void);
+typedef int32_t (*obfy_compile_method_fn)(
+    void *this_ptr,
+    void *comp,
+    ObfyCorInfoMethodInfoPrefix *info,
+    uint32_t flags,
+    uint8_t **native_entry,
+    uint32_t *native_size_of_code);
+
+static ObfyJitMethodEntry *g_jit_entries = NULL;
+static size_t g_jit_alloc_bytes = 0u;
+static uint32_t g_jit_entry_count = 0u;
+static uint32_t g_min_il_size = 0u;
+static uint32_t g_max_il_size = 0u;
+static uint8_t g_masked_key[OBFY_KEY_SIZE];
+static uint8_t g_key_pad[OBFY_KEY_SIZE];
+static obfy_compile_method_fn g_orig_compile_method = NULL;
+static void **g_jit_vtable = NULL;
+static void *g_hook_addr = NULL;
+static uint32_t g_host_flags = 0u;
+static uint32_t g_jit_compile_hits = 0u;
+static int g_hook_installed = 0;
 
 static void emit_error(const char *message)
 {
@@ -491,6 +531,35 @@ static void sanitize_environment(uint32_t flags)
         set_encoded_env_zero(enc_env_complus_enable_diag, sizeof(enc_env_complus_enable_diag), 0xD3u, 0x1Fu);
     }
 
+    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u)
+    {
+        static const uint8_t enc_dotnet_jitname[14] = {
+            0x5Du, 0x01u, 0xD7u, 0xF6u, 0xA8u, 0x76u, 0x08u, 0xC6u, 0xA8u, 0x82u, 0x65u, 0x01u, 0xF8u, 0xAFu
+        };
+        static const uint8_t enc_complus_jitname[15] = {
+            0x60u, 0x2Bu, 0xE8u, 0xB6u, 0x4Bu, 0x1Du, 0xDAu, 0xB5u, 0x61u, 0x05u, 0xD9u, 0xA0u, 0x4Eu, 0x1Du, 0xD4u
+        };
+        static const uint8_t enc_dotnet_altjit[13] = {
+            0x75u, 0x11u, 0xDFu, 0xF6u, 0xA0u, 0x46u, 0x60u, 0x2Du, 0xF5u, 0xB2u, 0xB9u, 0x49u, 0x39u
+        };
+        static const uint8_t enc_complus_altjit[14] = {
+            0x0Cu, 0x29u, 0x30u, 0xC4u, 0xC7u, 0xB7u, 0xAAu, 0xAFu, 0x46u, 0x72u, 0x41u, 0x06u, 0x0Au, 0x0Eu
+        };
+        static const uint8_t enc_dotnet_altjitname[17] = {
+            0x1Fu, 0xCBu, 0xF9u, 0x98u, 0xBAu, 0x7Cu, 0x0Eu, 0x3Bu, 0xCFu, 0xB8u, 0xBFu, 0x77u, 0x33u, 0x3Eu, 0xF8u, 0xAFu, 0x8Eu
+        };
+        static const uint8_t enc_complus_altjitname[18] = {
+            0x2Eu, 0xC3u, 0xE6u, 0x9Au, 0x85u, 0x7Du, 0x54u, 0x19u, 0x24u, 0xE8u, 0xD7u, 0x88u, 0x88u, 0x74u, 0x51u, 0x5Fu, 0x30u, 0x19u
+        };
+
+        unset_encoded_env(enc_dotnet_jitname, sizeof(enc_dotnet_jitname), 0x19u, 0x35u);
+        unset_encoded_env(enc_complus_jitname, sizeof(enc_complus_jitname), 0x23u, 0x41u);
+        unset_encoded_env(enc_dotnet_altjit, sizeof(enc_dotnet_altjit), 0x31u, 0x2Du);
+        unset_encoded_env(enc_complus_altjit, sizeof(enc_complus_altjit), 0x4Fu, 0x17u);
+        unset_encoded_env(enc_dotnet_altjitname, sizeof(enc_dotnet_altjitname), 0x5Bu, 0x29u);
+        unset_encoded_env(enc_complus_altjitname, sizeof(enc_complus_altjitname), 0x6Du, 0x1Fu);
+    }
+
     if ((flags & OBFY_FLAG_SELF_CONTAINED) != 0u)
     {
         static const uint8_t enc_env_dotnet_root[11] = {
@@ -841,6 +910,1015 @@ static int load_symbol(void *lib, const char *name, void *out_fn_ptr)
     return 1;
 }
 
+static int read_urandom(uint8_t *buf, size_t len)
+{
+    int fd;
+    size_t done = 0u;
+
+    if (buf == NULL || len == 0u)
+        return 0;
+
+    fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return 0;
+
+    while (done < len)
+    {
+        ssize_t n;
+        do
+        {
+            n = read(fd, buf + done, len - done);
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0)
+        {
+            close(fd);
+            obfy_secure_zero(buf, len);
+            return 0;
+        }
+        done += (size_t)n;
+    }
+
+    close(fd);
+    return 1;
+}
+
+static int ends_with_str(const char *str, const char *suffix)
+{
+    size_t slen;
+    size_t suflen;
+    if (str == NULL || suffix == NULL)
+        return 0;
+    slen = strlen(str);
+    suflen = strlen(suffix);
+    if (slen < suflen)
+        return 0;
+    return memcmp(str + (slen - suflen), suffix, suflen) == 0 ? 1 : 0;
+}
+
+static void cleanup_jit_hook(void)
+{
+    if (g_hook_installed != 0)
+        return;
+
+    if (g_jit_entries != NULL)
+    {
+        if (mprotect(g_jit_entries, g_jit_alloc_bytes, PROT_READ | PROT_WRITE) == 0)
+            obfy_secure_zero(g_jit_entries, g_jit_alloc_bytes);
+        (void)munmap(g_jit_entries, g_jit_alloc_bytes);
+        g_jit_entries = NULL;
+    }
+    g_jit_alloc_bytes = 0u;
+    g_jit_entry_count = 0u;
+    g_min_il_size = 0u;
+    g_max_il_size = 0u;
+    g_jit_vtable = NULL;
+    g_hook_addr = NULL;
+    g_host_flags = 0u;
+    obfy_secure_zero(g_masked_key, sizeof(g_masked_key));
+    obfy_secure_zero(g_key_pad, sizeof(g_key_pad));
+}
+
+static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe, int32_t *out_pe_len)
+{
+    ObfyJitTableHeader hdr;
+    uint64_t table_bytes;
+    uint32_t pe_len;
+    uint32_t i;
+    int sorted = 1;
+
+    *out_pe = NULL;
+    *out_pe_len = 0;
+
+    if (plain_len < sizeof(ObfyJitTableHeader))
+        return 0;
+
+    memcpy(&hdr, plain, sizeof(hdr));
+    if (!obfy_jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
+    {
+        obfy_secure_zero(&hdr, sizeof(hdr));
+        return 0;
+    }
+
+    if (hdr.entry_count > 0x00FFFFFFu ||
+        (uint64_t)hdr.entry_count > ((uint64_t)plain_len - sizeof(ObfyJitTableHeader)) / sizeof(ObfyJitMethodEntry))
+    {
+        obfy_secure_zero(&hdr, sizeof(hdr));
+        return 0;
+    }
+
+    table_bytes = (uint64_t)sizeof(ObfyJitTableHeader) + (uint64_t)hdr.entry_count * (uint64_t)sizeof(ObfyJitMethodEntry);
+    pe_len = hdr.pe_length;
+    if (pe_len == 0u || (uint64_t)pe_len != (uint64_t)plain_len - table_bytes || pe_len > (uint32_t)INT32_MAX)
+    {
+        obfy_secure_zero(&hdr, sizeof(hdr));
+        return 0;
+    }
+
+    if (hdr.entry_count > 0u)
+    {
+        size_t alloc_bytes = (size_t)hdr.entry_count * sizeof(ObfyJitMethodEntry);
+        void *mapped = mmap(NULL, alloc_bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        ObfyJitMethodEntry *entries;
+        if (mapped == MAP_FAILED)
+        {
+            obfy_secure_zero(&hdr, sizeof(hdr));
+            return 0;
+        }
+        entries = (ObfyJitMethodEntry *)mapped;
+
+        memcpy(entries, plain + sizeof(ObfyJitTableHeader), alloc_bytes);
+        for (i = 0u; i < hdr.entry_count; i++)
+        {
+            if (entries[i].il_size == 0u || entries[i].flags != 0u)
+            {
+                obfy_secure_zero(entries, alloc_bytes);
+                (void)munmap(entries, alloc_bytes);
+                obfy_secure_zero(&hdr, sizeof(hdr));
+                return 0;
+            }
+            if (i > 0u && entries[i].il_size < entries[i - 1u].il_size)
+                sorted = 0;
+        }
+        if (!sorted)
+            qsort(entries, (size_t)hdr.entry_count, sizeof(ObfyJitMethodEntry), obfy_jit_compare_entries);
+
+        if (mprotect(entries, alloc_bytes, PROT_READ) != 0)
+        {
+            obfy_secure_zero(entries, alloc_bytes);
+            (void)munmap(entries, alloc_bytes);
+            obfy_secure_zero(&hdr, sizeof(hdr));
+            return 0;
+        }
+
+        if (!read_urandom(g_key_pad, OBFY_KEY_SIZE))
+        {
+            if (mprotect(entries, alloc_bytes, PROT_READ | PROT_WRITE) == 0)
+                obfy_secure_zero(entries, alloc_bytes);
+            (void)munmap(entries, alloc_bytes);
+            obfy_secure_zero(&hdr, sizeof(hdr));
+            return 0;
+        }
+
+        for (i = 0u; i < OBFY_KEY_SIZE; i++)
+            g_masked_key[i] = (uint8_t)(hdr.master_key[i] ^ g_key_pad[i]);
+
+        g_jit_entries = entries;
+        g_jit_alloc_bytes = alloc_bytes;
+        g_jit_entry_count = hdr.entry_count;
+        g_min_il_size = entries[0].il_size;
+        g_max_il_size = entries[hdr.entry_count - 1u].il_size;
+    }
+
+    obfy_secure_zero(&hdr, sizeof(hdr));
+    obfy_secure_zero(plain, (size_t)table_bytes);
+    *out_pe = plain + table_bytes;
+    *out_pe_len = (int32_t)pe_len;
+    return 1;
+}
+
+static int32_t obfy_hook_compile_method(
+    void *this_ptr,
+    void *comp,
+    ObfyCorInfoMethodInfoPrefix *info,
+    uint32_t flags,
+    uint8_t **native_entry,
+    uint32_t *native_size_of_code)
+{
+    int32_t rc = OBFY_CORJIT_OUTOFMEM;
+    uint8_t stack_buf[512];
+    uint8_t key[OBFY_KEY_SIZE];
+    uint8_t *heap_buf = NULL;
+    uint8_t *plain_buf = NULL;
+    uint8_t *orig_il = NULL;
+    uint32_t il_size = 0u;
+    const ObfyJitMethodEntry *matched;
+
+    if (info == NULL || info->ILCode == NULL || info->ILCodeSize == 0u || g_jit_entry_count == 0u ||
+        info->ILCodeSize < g_min_il_size || info->ILCodeSize > g_max_il_size)
+    {
+        return g_orig_compile_method(this_ptr, comp, info, flags, native_entry, native_size_of_code);
+    }
+
+    il_size = info->ILCodeSize;
+    matched = obfy_jit_find_entry(g_jit_entries, g_jit_entry_count, info->ILCode, il_size);
+    if (matched == NULL)
+        return g_orig_compile_method(this_ptr, comp, info, flags, native_entry, native_size_of_code);
+
+    if ((g_host_flags & OBFY_FLAG_ANTI_DEBUG) != 0u)
+    {
+        uint32_t hit = __atomic_add_fetch(&g_jit_compile_hits, 1u, __ATOMIC_RELAXED);
+        if (hit == 1u || (hit & 15u) == 0u)
+        {
+            if (g_jit_vtable == NULL || g_jit_vtable[0] != g_hook_addr)
+                _exit(1);
+        }
+    }
+
+    if (il_size <= sizeof(stack_buf))
+    {
+        plain_buf = stack_buf;
+    }
+    else
+    {
+        heap_buf = (uint8_t *)malloc((size_t)il_size);
+        plain_buf = heap_buf;
+    }
+
+    if (plain_buf != NULL)
+    {
+        uint32_t j;
+        for (j = 0u; j < OBFY_KEY_SIZE; j++)
+            key[j] = (uint8_t)(g_masked_key[j] ^ g_key_pad[j]);
+
+        for (j = 0u; j < il_size; j++)
+            plain_buf[j] = (uint8_t)(info->ILCode[j] ^ obfy_key_stream_byte(key, j, matched->nonce_lo, matched->nonce_hi));
+
+        obfy_secure_zero(key, sizeof(key));
+        orig_il = info->ILCode;
+        info->ILCode = plain_buf;
+        rc = g_orig_compile_method(this_ptr, comp, info, flags, native_entry, native_size_of_code);
+        info->ILCode = orig_il;
+        obfy_secure_zero(plain_buf, (size_t)il_size);
+    }
+
+    if (heap_buf != NULL)
+        free(heap_buf);
+    return rc;
+}
+
+static int is_suspicious_prologue_posix(const uint8_t *p)
+{
+    if (p == NULL)
+        return 1;
+#if defined(__aarch64__)
+    {
+        uint32_t insn = (uint32_t)p[0] |
+                        ((uint32_t)p[1] << 8) |
+                        ((uint32_t)p[2] << 16) |
+                        ((uint32_t)p[3] << 24);
+        if ((insn & 0xFFE0001Fu) == 0xD4200000u)
+            return 1;
+        if ((insn & 0xFC000000u) == 0x14000000u)
+            return 1;
+        {
+            uint32_t insn2 = (uint32_t)p[4] |
+                             ((uint32_t)p[5] << 8) |
+                             ((uint32_t)p[6] << 16) |
+                             ((uint32_t)p[7] << 24);
+            if ((insn & 0xFF000000u) == 0x58000000u && (insn2 & 0xFFFFFC1Fu) == 0xD61F0000u)
+                return 1;
+        }
+    }
+    return 0;
+#else
+    if (p[0] == 0xCCu || p[0] == 0xE9u || p[0] == 0xEBu)
+        return 1;
+    if (p[0] == 0xFFu && p[1] == 0x25u)
+        return 1;
+    if (p[0] == 0x48u && p[1] == 0xB8u && p[10] == 0xFFu && p[11] == 0xE0u)
+        return 1;
+    return 0;
+#endif
+}
+
+#if defined(__linux__)
+typedef struct ObfyClrJitSearch
+{
+    const char *suffix;
+    char *out_path;
+    size_t out_cap;
+    int found;
+} ObfyClrJitSearch;
+
+static int find_clrjit_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
+{
+    ObfyClrJitSearch *search = (ObfyClrJitSearch *)data;
+    (void)size;
+    if (info == NULL || info->dlpi_name == NULL || info->dlpi_name[0] == '\0')
+        return 0;
+    if (ends_with_str(info->dlpi_name, search->suffix))
+    {
+        size_t len = strlen(info->dlpi_name);
+        if (len + 1u <= search->out_cap)
+        {
+            memcpy(search->out_path, info->dlpi_name, len + 1u);
+            search->found = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
+static int find_clrjit_path(const char *suffix, char *out_path, size_t out_cap)
+{
+#if defined(__linux__)
+    ObfyClrJitSearch search;
+    search.suffix = suffix;
+    search.out_path = out_path;
+    search.out_cap = out_cap;
+    search.found = 0;
+    (void)dl_iterate_phdr(find_clrjit_phdr_cb, &search);
+    return search.found;
+#elif defined(__APPLE__)
+    uint32_t count = _dyld_image_count();
+    uint32_t i;
+    for (i = 0u; i < count; i++)
+    {
+        const char *name = _dyld_get_image_name(i);
+        if (name != NULL && ends_with_str(name, suffix))
+        {
+            size_t len = strlen(name);
+            if (len + 1u <= out_cap)
+            {
+                memcpy(out_path, name, len + 1u);
+                return 1;
+            }
+        }
+    }
+    return 0;
+#else
+    (void)suffix;
+    (void)out_path;
+    (void)out_cap;
+    return 0;
+#endif
+}
+
+static int install_jit_hook(get_function_pointer_fn get_fn, const char *type_name, uint32_t host_flags)
+{
+    static const uint8_t enc_warmup_name[16] = {
+        0x68u, 0xD8u, 0x2Bu, 0x99u, 0x23u, 0x67u, 0xFAu, 0x47u,
+        0xDAu, 0x36u, 0xB2u, 0x19u, 0x79u, 0xF3u, 0x44u, 0xB4u
+    };
+    static const uint8_t enc_get_jit[6] = {
+        0xC0u, 0xB5u, 0x8Du, 0x68u, 0x22u, 0x00u
+    };
+#if defined(__APPLE__)
+    static const uint8_t enc_clrjit_suffix[16] = {
+        0x4Cu, 0xE4u, 0xC4u, 0xB0u, 0x94u, 0x70u, 0x33u, 0x0Cu,
+        0xE2u, 0xC4u, 0xFBu, 0x9Eu, 0x66u, 0x28u, 0x00u, 0xECu
+    };
+    char clrjit_suffix[17];
+#else
+    static const uint8_t enc_clrjit_suffix[13] = {
+        0x62u, 0x04u, 0xEAu, 0xFCu, 0xDAu, 0xB8u, 0x9Du, 0x60u,
+        0x4Cu, 0x34u, 0x75u, 0x05u, 0xFEu
+    };
+    char clrjit_suffix[14];
+#endif
+    char warmup_name[17];
+    char get_jit_name[7];
+    char *clrjit_path = NULL;
+    obfy_warmup_fn warmup = NULL;
+    void *clrjit = NULL;
+    obfy_get_jit_fn get_jit = NULL;
+    void *jit = NULL;
+    void **vtable = NULL;
+    void *orig_ptr = NULL;
+    obfy_compile_method_fn orig = NULL;
+    obfy_compile_method_fn hook_fn = obfy_hook_compile_method;
+    void *hook_ptr = NULL;
+    Dl_info dli;
+    long page_size_l;
+    uintptr_t page_size;
+    uintptr_t slot_addr;
+    uintptr_t page_start;
+    size_t prot_len;
+    int32_t rc;
+    int ok = 0;
+
+    g_host_flags = host_flags;
+
+    obfy_decode_astr(warmup_name, enc_warmup_name, sizeof(enc_warmup_name), 0x27u, 0x93u);
+    rc = get_fn(type_name, warmup_name, UNMANAGEDCALLERSONLY_METHOD, NULL, NULL, (void **)&warmup);
+    obfy_secure_zero(warmup_name, sizeof(warmup_name));
+    if (rc != 0 || warmup == NULL)
+        return 0;
+
+    (void)warmup();
+
+#if defined(__APPLE__)
+    obfy_decode_astr(clrjit_suffix, enc_clrjit_suffix, sizeof(enc_clrjit_suffix), 0x63u, 0x25u);
+#else
+    obfy_decode_astr(clrjit_suffix, enc_clrjit_suffix, sizeof(enc_clrjit_suffix), 0x4Du, 0x1Bu);
+#endif
+
+    clrjit_path = (char *)calloc(OBFY_PATH_CAP, 1u);
+    if (clrjit_path == NULL)
+        goto done;
+
+    if (!find_clrjit_path(clrjit_suffix, clrjit_path, OBFY_PATH_CAP))
+        goto done;
+
+    clrjit = dlopen(clrjit_path, RTLD_NOW | RTLD_NOLOAD);
+    if (clrjit == NULL)
+        goto done;
+
+    obfy_decode_astr(get_jit_name, enc_get_jit, sizeof(enc_get_jit), 0xA7u, 0x29u);
+    if (!load_symbol(clrjit, get_jit_name, &get_jit))
+    {
+        obfy_secure_zero(get_jit_name, sizeof(get_jit_name));
+        goto done;
+    }
+    obfy_secure_zero(get_jit_name, sizeof(get_jit_name));
+
+    jit = get_jit();
+    if (jit == NULL)
+        goto done;
+
+    vtable = *(void ***)jit;
+    if (vtable == NULL)
+        goto done;
+
+    orig_ptr = vtable[0];
+    memcpy(&hook_ptr, &hook_fn, sizeof(hook_ptr));
+    if (orig_ptr == NULL || orig_ptr == hook_ptr)
+        goto done;
+
+    memset(&dli, 0, sizeof(dli));
+    if (dladdr(orig_ptr, &dli) == 0 || dli.dli_fname == NULL || !ends_with_str(dli.dli_fname, clrjit_suffix))
+        goto done;
+
+    if ((g_host_flags & OBFY_FLAG_ANTI_DEBUG) != 0u &&
+        is_suspicious_prologue_posix((const uint8_t *)orig_ptr))
+    {
+        goto done;
+    }
+
+    page_size_l = sysconf(_SC_PAGESIZE);
+    if (page_size_l <= 0L)
+        goto done;
+    page_size = (uintptr_t)page_size_l;
+    slot_addr = (uintptr_t)&vtable[0];
+    page_start = slot_addr & ~(page_size - 1u);
+    prot_len = (size_t)(((slot_addr + sizeof(void *) - page_start) + page_size - 1u) & ~(page_size - 1u));
+
+    if (mprotect((void *)page_start, prot_len, PROT_READ | PROT_WRITE) != 0)
+        goto done;
+
+    memcpy(&orig, &vtable[0], sizeof(orig));
+    if (orig == NULL || vtable[0] == hook_ptr)
+    {
+        (void)mprotect((void *)page_start, prot_len, PROT_READ);
+        goto done;
+    }
+
+    g_jit_vtable = vtable;
+    g_orig_compile_method = orig;
+    g_hook_addr = hook_ptr;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    g_hook_installed = 1;
+    (void)__atomic_exchange_n(&vtable[0], hook_ptr, __ATOMIC_SEQ_CST);
+
+    if (mprotect((void *)page_start, prot_len, PROT_READ) != 0)
+        goto done;
+
+    ok = 1;
+
+done:
+    if (clrjit != NULL)
+        (void)dlclose(clrjit);
+    free(clrjit_path);
+    obfy_secure_zero(clrjit_suffix, sizeof(clrjit_suffix));
+    return ok;
+}
+
+static int resolve_hostfxr_in_root_a(
+    const char *root_dir,
+    char *hostfxr_path,
+    size_t hostfxr_cap,
+    char *dotnet_root,
+    size_t root_cap)
+{
+#if defined(__APPLE__)
+    static const uint8_t enc_lib_name[16] = {
+        0xFFu, 0xD3u, 0x83u, 0x60u, 0x40u, 0x25u, 0x09u, 0xC2u,
+        0xB3u, 0x80u, 0x37u, 0x24u, 0x1Eu, 0xE2u, 0xDCu, 0xBEu
+    };
+    char lib_name[17];
+#else
+    static const uint8_t enc_lib_name[13] = {
+        0xE3u, 0xC5u, 0xABu, 0x8Eu, 0x6Cu, 0x53u, 0x49u, 0x3Cu,
+        0x0Fu, 0xE6u, 0x9Fu, 0xBDu, 0x84u
+    };
+    char lib_name[14];
+#endif
+    static const uint8_t enc_host_seg[4] = {
+        0xDFu, 0x8Fu, 0x7Au, 0x46u
+    };
+    static const uint8_t enc_fxr_seg[3] = {
+        0xAFu, 0x86u, 0x41u
+    };
+    char host_seg[5];
+    char fxr_seg[4];
+    int ok = 0;
+
+    if (root_dir == NULL || root_dir[0] == '\0')
+        return 0;
+
+#if defined(__APPLE__)
+    obfy_decode_astr(lib_name, enc_lib_name, sizeof(enc_lib_name), 0x93u, 0x27u);
+#else
+    obfy_decode_astr(lib_name, enc_lib_name, sizeof(enc_lib_name), 0x8Fu, 0x1Du);
+#endif
+    obfy_decode_astr(host_seg, enc_host_seg, sizeof(enc_host_seg), 0xB7u, 0x29u);
+    obfy_decode_astr(fxr_seg, enc_fxr_seg, sizeof(enc_fxr_seg), 0xC9u, 0x35u);
+
+    if (find_highest_fxr_a(root_dir, host_seg, fxr_seg, lib_name, hostfxr_path, hostfxr_cap) &&
+        copy_trimmed_dir_a(dotnet_root, root_cap, root_dir))
+    {
+        ok = 1;
+        goto done;
+    }
+
+    if (copy_trimmed_dir_a(dotnet_root, root_cap, root_dir) &&
+        copy_trimmed_dir_a(hostfxr_path, hostfxr_cap, dotnet_root) &&
+        path_append_a(hostfxr_path, hostfxr_cap, lib_name) &&
+        is_regular_file_a(hostfxr_path))
+    {
+        ok = 1;
+        goto done;
+    }
+
+done:
+    obfy_secure_zero(lib_name, sizeof(lib_name));
+    obfy_secure_zero(host_seg, sizeof(host_seg));
+    obfy_secure_zero(fxr_seg, sizeof(fxr_seg));
+    if (!ok)
+    {
+        hostfxr_path[0] = '\0';
+        dotnet_root[0] = '\0';
+    }
+    return ok;
+}
+
+static int ensure_dir_exists_a(const char *path, mode_t mode)
+{
+    struct stat st;
+    if (mkdir(path, mode) == 0)
+        return 1;
+    if (errno == EEXIST && stat(path, &st) == 0 && S_ISDIR(st.st_mode))
+        return 1;
+    return 0;
+}
+
+static int ensure_parent_dirs_a(const char *root_dir, const char *full_file_path)
+{
+    size_t root_len = strlen(root_dir);
+    size_t full_len = strlen(full_file_path);
+    char *buf;
+    size_t i;
+    int ok = 1;
+
+    if (full_len <= root_len)
+        return 0;
+
+    buf = (char *)malloc(full_len + 1u);
+    if (buf == NULL)
+        return 0;
+    memcpy(buf, full_file_path, full_len + 1u);
+
+    for (i = root_len + 1u; i < full_len; i++)
+    {
+        if (buf[i] == '/')
+        {
+            buf[i] = '\0';
+            if (!ensure_dir_exists_a(buf, 0755))
+            {
+                ok = 0;
+                break;
+            }
+            buf[i] = '/';
+        }
+    }
+
+    free(buf);
+    return ok;
+}
+
+static void delete_dir_recursive_a(const char *dir)
+{
+    DIR *d;
+    struct dirent *ent;
+    char *child;
+
+    if (dir == NULL || dir[0] == '\0')
+        return;
+
+    child = (char *)calloc(OBFY_PATH_CAP, 1u);
+    if (child == NULL)
+        return;
+
+    d = opendir(dir);
+    if (d != NULL)
+    {
+        while ((ent = readdir(d)) != NULL)
+        {
+            struct stat st;
+            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+                continue;
+            if (copy_trimmed_dir_a(child, OBFY_PATH_CAP, dir) &&
+                path_append_a(child, OBFY_PATH_CAP, ent->d_name))
+            {
+                if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode))
+                    delete_dir_recursive_a(child);
+                else
+                    (void)unlink(child);
+            }
+        }
+        closedir(d);
+    }
+
+    free(child);
+    (void)rmdir(dir);
+}
+
+static int write_exact_file_a(const char *path, const uint8_t *data, size_t len, mode_t mode)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+    size_t done = 0u;
+    int ok = 1;
+
+    if (fd < 0)
+        return 0;
+
+    while (done < len)
+    {
+        ssize_t n;
+        do
+        {
+            n = write(fd, data + done, len - done);
+        } while (n < 0 && errno == EINTR);
+        if (n <= 0)
+        {
+            ok = 0;
+            break;
+        }
+        done += (size_t)n;
+    }
+
+    if (close(fd) != 0)
+        ok = 0;
+    return ok;
+}
+
+static int check_bundle_ready_a(const char *cache_dir, const char expected_hex[65])
+{
+    char *ready_path = NULL;
+    char *probe_fxr = NULL;
+    char *probe_root = NULL;
+    int fd = -1;
+    struct stat st;
+    uint8_t buf[64];
+    int ok = 0;
+
+    ready_path = (char *)calloc(OBFY_PATH_CAP, 1u);
+    probe_fxr = (char *)calloc(OBFY_PATH_CAP, 1u);
+    probe_root = (char *)calloc(OBFY_PATH_CAP, 1u);
+    if (!ready_path || !probe_fxr || !probe_root)
+        goto done;
+
+    if (!copy_trimmed_dir_a(ready_path, OBFY_PATH_CAP, cache_dir) ||
+        !path_append_a(ready_path, OBFY_PATH_CAP, ".ready"))
+    {
+        goto done;
+    }
+
+    fd = open(ready_path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        goto done;
+
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size != 64 ||
+        !posix_read_range(&fd, 0ULL, buf, 64u))
+    {
+        goto done;
+    }
+
+    if (!obfy_ct_equal(buf, (const uint8_t *)expected_hex, 64u))
+        goto done;
+
+    if (!resolve_hostfxr_in_root_a(cache_dir, probe_fxr, OBFY_PATH_CAP, probe_root, OBFY_PATH_CAP))
+        goto done;
+
+    ok = 1;
+
+done:
+    if (fd >= 0)
+        close(fd);
+    free(ready_path);
+    free(probe_fxr);
+    free(probe_root);
+    return ok;
+}
+
+static int resolve_bundle_cache_dir_a(const char hex16[17], char *out_dir, size_t out_cap)
+{
+    const char *xdg = getenv("XDG_CACHE_HOME");
+    const char *home = getenv("HOME");
+
+    if (xdg != NULL && xdg[0] != '\0')
+    {
+        if (!copy_trimmed_dir_a(out_dir, out_cap, xdg) ||
+            !ensure_dir_exists_a(out_dir, 0700) ||
+            !path_append_a(out_dir, out_cap, "obfy") ||
+            !ensure_dir_exists_a(out_dir, 0700) ||
+            !path_append_a(out_dir, out_cap, "rt") ||
+            !ensure_dir_exists_a(out_dir, 0700) ||
+            !path_append_a(out_dir, out_cap, hex16))
+        {
+            out_dir[0] = '\0';
+            return 0;
+        }
+        return 1;
+    }
+
+    if (home != NULL && home[0] != '\0')
+    {
+        if (!copy_trimmed_dir_a(out_dir, out_cap, home) ||
+            !path_append_a(out_dir, out_cap, ".cache") ||
+            !ensure_dir_exists_a(out_dir, 0700) ||
+            !path_append_a(out_dir, out_cap, "obfy") ||
+            !ensure_dir_exists_a(out_dir, 0700) ||
+            !path_append_a(out_dir, out_cap, "rt") ||
+            !ensure_dir_exists_a(out_dir, 0700) ||
+            !path_append_a(out_dir, out_cap, hex16))
+        {
+            out_dir[0] = '\0';
+            return 0;
+        }
+        return 1;
+    }
+
+    {
+        struct stat st;
+        int n = snprintf(out_dir, out_cap, "/tmp/obfy-rt-%lu", (unsigned long)getuid());
+        if (n <= 0 || (size_t)n >= out_cap)
+        {
+            out_dir[0] = '\0';
+            return 0;
+        }
+        if (!ensure_dir_exists_a(out_dir, 0700) ||
+            lstat(out_dir, &st) != 0 ||
+            !S_ISDIR(st.st_mode) ||
+            st.st_uid != getuid())
+        {
+            out_dir[0] = '\0';
+            return 0;
+        }
+        if (!path_append_a(out_dir, out_cap, hex16))
+        {
+            out_dir[0] = '\0';
+            return 0;
+        }
+        return 1;
+    }
+}
+
+static int extract_single_file_bundle_a(
+    int self_fd,
+    uint64_t bundle_offset,
+    const ObfyBundleRefHeader *ref,
+    char *out_cache_dir,
+    size_t out_cap)
+{
+    char hex_full[OBFY_HASH_SIZE * 2u + 1u];
+    char hex16[17];
+    char *cache_dir = NULL;
+    char *tmp_dir = NULL;
+    char *file_path = NULL;
+    char *ready_path = NULL;
+    uint8_t *scratch = NULL;
+    uint8_t *comp_buf = NULL;
+    uint8_t *uncomp_buf = NULL;
+    ObfySha256Ctx sha;
+    uint8_t actual_sha256[OBFY_HASH_SIZE];
+    ObfyBundleArchiveHeader ahdr;
+    uint8_t rnd_bytes[4];
+    uint32_t rnd_val = 0u;
+    uint64_t pos;
+    uint64_t remaining;
+    uint32_t i;
+    int written;
+    int tmp_created = 0;
+    int ok = 0;
+
+    obfy_hex_encode_lower(ref->bundle_sha256, OBFY_HASH_SIZE, hex_full);
+    memcpy(hex16, hex_full, 16u);
+    hex16[16] = '\0';
+
+    cache_dir = (char *)calloc(OBFY_PATH_CAP, 1u);
+    tmp_dir = (char *)calloc(OBFY_PATH_CAP, 1u);
+    file_path = (char *)calloc(OBFY_PATH_CAP, 1u);
+    ready_path = (char *)calloc(OBFY_PATH_CAP, 1u);
+    if (!cache_dir || !tmp_dir || !file_path || !ready_path)
+        goto cleanup;
+
+    if (!resolve_bundle_cache_dir_a(hex16, cache_dir, OBFY_PATH_CAP))
+        goto cleanup;
+
+    /* Fast path: cache directory already extracted and verified. */
+    if (check_bundle_ready_a(cache_dir, hex_full))
+    {
+        if (copy_trimmed_dir_a(out_cache_dir, out_cap, cache_dir))
+            ok = 1;
+        goto cleanup;
+    }
+
+    /* Stream-verify SHA-256 of the entire trailing bundle before touching the filesystem. */
+    scratch = (uint8_t *)malloc(OBFY_HASH_CHUNK_SIZE);
+    if (scratch == NULL)
+        goto cleanup;
+
+    obfy_sha256_init(&sha);
+    pos = bundle_offset;
+    remaining = ref->bundle_length;
+    while (remaining > 0ULL)
+    {
+        size_t chunk = remaining > (uint64_t)OBFY_HASH_CHUNK_SIZE ? OBFY_HASH_CHUNK_SIZE : (size_t)remaining;
+        if (!posix_read_range(&self_fd, pos, scratch, chunk))
+        {
+            obfy_secure_zero(&sha, sizeof(sha));
+            goto cleanup;
+        }
+        obfy_sha256_update(&sha, scratch, chunk);
+        pos += (uint64_t)chunk;
+        remaining -= (uint64_t)chunk;
+    }
+    obfy_sha256_final(&sha, actual_sha256);
+    if (!obfy_ct_equal(actual_sha256, ref->bundle_sha256, OBFY_HASH_SIZE))
+    {
+        obfy_secure_zero(actual_sha256, sizeof(actual_sha256));
+        goto cleanup;
+    }
+    obfy_secure_zero(actual_sha256, sizeof(actual_sha256));
+
+    pos = bundle_offset;
+    if (!posix_read_range(&self_fd, pos, &ahdr, sizeof(ahdr)))
+        goto cleanup;
+    pos += (uint64_t)sizeof(ahdr);
+
+    if (!obfy_bundle_archive_magic_valid(ahdr.magic) ||
+        ahdr.version != OBFY_BUNDLE_ARCHIVE_VERSION ||
+        ahdr.flags != 0u ||
+        ahdr.file_count == 0u ||
+        ahdr.file_count > 65536u)
+    {
+        goto cleanup;
+    }
+
+    if (!read_urandom(rnd_bytes, sizeof(rnd_bytes)))
+        goto cleanup;
+    rnd_val = (uint32_t)rnd_bytes[0] |
+              ((uint32_t)rnd_bytes[1] << 8) |
+              ((uint32_t)rnd_bytes[2] << 16) |
+              ((uint32_t)rnd_bytes[3] << 24);
+
+    written = snprintf(
+        tmp_dir,
+        OBFY_PATH_CAP,
+        "%s.tmp.%lu.%08x",
+        cache_dir,
+        (unsigned long)getpid(),
+        (unsigned int)rnd_val);
+    if (written <= 0 || (size_t)written >= OBFY_PATH_CAP)
+        goto cleanup;
+
+    if (mkdir(tmp_dir, 0700) != 0)
+        goto cleanup;
+    tmp_created = 1;
+
+    remaining = ref->bundle_length - (uint64_t)sizeof(ahdr);
+    for (i = 0u; i < ahdr.file_count; i++)
+    {
+        ObfyBundleEntryHeader ehdr;
+        char rel_utf8[OBFY_BUNDLE_MAX_PATH + 1u];
+        mode_t file_mode;
+
+        if (remaining < (uint64_t)sizeof(ehdr) ||
+            !posix_read_range(&self_fd, pos, &ehdr, sizeof(ehdr)))
+        {
+            goto cleanup;
+        }
+        pos += (uint64_t)sizeof(ehdr);
+        remaining -= (uint64_t)sizeof(ehdr);
+
+        if (ehdr.path_len == 0u ||
+            ehdr.path_len > OBFY_BUNDLE_MAX_PATH ||
+            (ehdr.method != OBFY_BUNDLE_METHOD_STORED && ehdr.method != OBFY_BUNDLE_METHOD_DEFLATE) ||
+            ehdr.uncompressed_size > 256u * 1024u * 1024u ||
+            (uint64_t)ehdr.path_len > remaining ||
+            (uint64_t)ehdr.compressed_size > remaining - (uint64_t)ehdr.path_len)
+        {
+            goto cleanup;
+        }
+
+        if (ehdr.method == OBFY_BUNDLE_METHOD_STORED && ehdr.compressed_size != ehdr.uncompressed_size)
+            goto cleanup;
+
+        if (!posix_read_range(&self_fd, pos, rel_utf8, (size_t)ehdr.path_len))
+            goto cleanup;
+        pos += (uint64_t)ehdr.path_len;
+        remaining -= (uint64_t)ehdr.path_len;
+        rel_utf8[ehdr.path_len] = '\0';
+
+        if (!obfy_bundle_path_is_safe(rel_utf8, (size_t)ehdr.path_len))
+            goto cleanup;
+
+        if (!copy_trimmed_dir_a(file_path, OBFY_PATH_CAP, tmp_dir) ||
+            !path_append_a(file_path, OBFY_PATH_CAP, rel_utf8) ||
+            !ensure_parent_dirs_a(tmp_dir, file_path))
+        {
+            goto cleanup;
+        }
+
+        if (ehdr.compressed_size > 0u)
+        {
+            comp_buf = (uint8_t *)malloc((size_t)ehdr.compressed_size);
+            if (comp_buf == NULL || !posix_read_range(&self_fd, pos, comp_buf, (size_t)ehdr.compressed_size))
+                goto cleanup;
+            pos += (uint64_t)ehdr.compressed_size;
+            remaining -= (uint64_t)ehdr.compressed_size;
+        }
+
+        file_mode = (ehdr.mode & 1u) != 0u ? (mode_t)0755 : (mode_t)0644;
+        if (ehdr.method == OBFY_BUNDLE_METHOD_DEFLATE)
+        {
+            if (ehdr.uncompressed_size > 0u)
+            {
+                uncomp_buf = (uint8_t *)malloc((size_t)ehdr.uncompressed_size);
+                if (uncomp_buf == NULL)
+                    goto cleanup;
+            }
+            if (!obfy_deflate_inflate(
+                    comp_buf,
+                    (size_t)ehdr.compressed_size,
+                    uncomp_buf,
+                    (size_t)ehdr.uncompressed_size))
+            {
+                goto cleanup;
+            }
+            if (!write_exact_file_a(file_path, uncomp_buf, (size_t)ehdr.uncompressed_size, file_mode))
+                goto cleanup;
+            free(uncomp_buf);
+            uncomp_buf = NULL;
+        }
+        else
+        {
+            if (!write_exact_file_a(file_path, comp_buf, (size_t)ehdr.uncompressed_size, file_mode))
+                goto cleanup;
+        }
+
+        free(comp_buf);
+        comp_buf = NULL;
+    }
+
+    if (remaining != 0ULL)
+        goto cleanup;
+
+    if (!copy_trimmed_dir_a(ready_path, OBFY_PATH_CAP, tmp_dir) ||
+        !path_append_a(ready_path, OBFY_PATH_CAP, ".ready") ||
+        !write_exact_file_a(ready_path, (const uint8_t *)hex_full, 64u, 0644))
+    {
+        goto cleanup;
+    }
+
+    if (rename(tmp_dir, cache_dir) == 0)
+    {
+        tmp_created = 0;
+    }
+    else
+    {
+        /* Concurrent launch race: if another process finished populating cache_dir, reuse it. */
+        if (!check_bundle_ready_a(cache_dir, hex_full))
+            goto cleanup;
+        delete_dir_recursive_a(tmp_dir);
+        tmp_created = 0;
+    }
+
+    if (!check_bundle_ready_a(cache_dir, hex_full))
+        goto cleanup;
+
+    if (copy_trimmed_dir_a(out_cache_dir, out_cap, cache_dir))
+        ok = 1;
+
+cleanup:
+    free(comp_buf);
+    free(uncomp_buf);
+    if (scratch != NULL)
+    {
+        obfy_secure_zero(scratch, OBFY_HASH_CHUNK_SIZE);
+        free(scratch);
+    }
+    if (tmp_created)
+        delete_dir_recursive_a(tmp_dir);
+    free(cache_dir);
+    free(tmp_dir);
+    free(file_path);
+    free(ready_path);
+    return ok;
+}
+
 static int load_and_run(
     int argc,
     char **argv,
@@ -848,7 +1926,8 @@ static int load_and_run(
     int32_t plain_len,
     const uint8_t expected_cfg_sha256[OBFY_HASH_SIZE],
     uint32_t flags,
-    uint8_t host_digest[OBFY_HASH_SIZE])
+    uint8_t host_digest[OBFY_HASH_SIZE],
+    const char *bundle_root)
 {
     char *hostfxr_path = NULL;
     char *host_path = NULL;
@@ -875,6 +1954,8 @@ static int load_and_run(
     int load_rc;
     obfy_set_args_fn set_args = NULL;
     obfy_run_fn run = NULL;
+    uint8_t *pe_ptr = plain;
+    int32_t pe_len = plain_len;
     int32_t rc;
     int32_t result;
     int exit_code = 1;
@@ -900,7 +1981,8 @@ static int load_and_run(
 
     sanitize_environment(flags);
 
-    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u)
+    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u &&
+        !parse_jit_table(plain, (uint32_t)plain_len, &pe_ptr, &pe_len))
     {
         invalid_payload();
         goto cleanup;
@@ -947,7 +2029,24 @@ static int load_and_run(
         obfy_secure_zero(actual_cfg_sha256, sizeof(actual_cfg_sha256));
     }
 
-    if ((flags & OBFY_FLAG_SELF_CONTAINED) != 0u)
+    if ((flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) != 0u)
+    {
+        static const uint8_t enc_dotnet_root_env[11] = {
+            0x03u, 0x2Du, 0x29u, 0xD6u, 0xF6u, 0x9Au, 0xB6u, 0x56u, 0x50u, 0x75u, 0x01u
+        };
+        char dotnet_root_env[12];
+        if (bundle_root == NULL ||
+            bundle_root[0] == '\0' ||
+            !resolve_hostfxr_in_root_a(bundle_root, hostfxr_path, OBFY_PATH_CAP, dotnet_root, OBFY_PATH_CAP))
+        {
+            host_failed("Packed host failed: bundled runtime not found.");
+            goto cleanup;
+        }
+        obfy_decode_astr(dotnet_root_env, enc_dotnet_root_env, sizeof(enc_dotnet_root_env), 0x47u, 0x1Bu);
+        (void)setenv(dotnet_root_env, dotnet_root, 1);
+        obfy_secure_zero(dotnet_root_env, sizeof(dotnet_root_env));
+    }
+    else if ((flags & OBFY_FLAG_SELF_CONTAINED) != 0u)
     {
         if (!resolve_self_contained_hostfxr(app_base, hostfxr_path, OBFY_PATH_CAP, dotnet_root, OBFY_PATH_CAP))
         {
@@ -1079,19 +2178,30 @@ static int load_and_run(
         NULL,
         (void **)&run);
     obfy_secure_zero(method_name, sizeof(method_name));
-    obfy_secure_zero(type_name, sizeof(type_name));
     if (rc != 0 || run == NULL)
     {
+        obfy_secure_zero(type_name, sizeof(type_name));
         host_failed("Packed host failed: bootstrap missing.");
         goto cleanup;
     }
 
+    if ((flags & OBFY_FLAG_JIT_HOOK) != 0u &&
+        g_jit_entry_count > 0u &&
+        !install_jit_hook(get_fn, type_name, flags))
+    {
+        obfy_secure_zero(type_name, sizeof(type_name));
+        host_failed("Packed host failed: could not initialize runtime.");
+        goto cleanup;
+    }
+    obfy_secure_zero(type_name, sizeof(type_name));
+
     set_args(argc, argv);
-    result = (int32_t)run(plain, (int)plain_len, host_digest, (int)OBFY_HASH_SIZE);
+    result = (int32_t)run(pe_ptr, (int)pe_len, host_digest, (int)OBFY_HASH_SIZE);
     obfy_secure_zero(plain, (size_t)plain_len);
     exit_code = (int)result;
 
 cleanup:
+    cleanup_jit_hook();
     if (bs_plain != NULL)
     {
         obfy_secure_zero(bs_plain, (size_t)OBFY_BS_CIPHER_LEN);
@@ -1170,8 +2280,7 @@ int main(int argc, char **argv)
         return invalid_payload();
     }
 
-    if (!obfy_validate_overlay_header(&hdr, size, overlay_offset) ||
-        (hdr.flags & OBFY_FLAG_JIT_HOOK) != 0u)
+    if (!obfy_validate_overlay_header(&hdr, size, overlay_offset))
     {
         obfy_secure_zero(&hdr, sizeof(hdr));
         close(fd);
@@ -1209,11 +2318,16 @@ int main(int argc, char **argv)
 #elif defined(__APPLE__)
     binding_ok = obfy_compute_macho64_binding_hash(posix_read_range, &fd, overlay_offset, binding_hash);
 #endif
-    close(fd);
-    fd = -1;
+    if ((saved_flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) == 0u)
+    {
+        close(fd);
+        fd = -1;
+    }
 
     if (!binding_ok)
     {
+        if (fd >= 0)
+            close(fd);
         obfy_secure_zero(binding_hash, sizeof(binding_hash));
         obfy_secure_zero(cipher, (size_t)payload_len);
         free(cipher);
@@ -1237,6 +2351,8 @@ int main(int argc, char **argv)
     plain = (uint8_t *)malloc((size_t)payload_len);
     if (plain == NULL)
     {
+        if (fd >= 0)
+            close(fd);
         obfy_secure_zero(key, sizeof(key));
         obfy_secure_zero(nonce, sizeof(nonce));
         obfy_secure_zero(tag, sizeof(tag));
@@ -1267,6 +2383,8 @@ int main(int argc, char **argv)
 
     if (!decrypted)
     {
+        if (fd >= 0)
+            close(fd);
         obfy_secure_zero(plain, (size_t)payload_len);
         free(plain);
         obfy_secure_zero(binding_hash, sizeof(binding_hash));
@@ -1274,7 +2392,59 @@ int main(int argc, char **argv)
         return invalid_payload();
     }
 
-    rc = load_and_run(argc, argv, plain, (int32_t)payload_len, expected_cfg_sha256, saved_flags, binding_hash);
+    {
+        uint8_t *payload_ptr = plain;
+        uint32_t payload_rem = payload_len;
+        char *bundle_root = NULL;
+
+        if ((saved_flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) != 0u)
+        {
+            ObfyBundleRefHeader bundle_ref;
+            uint64_t bundle_offset = overlay_offset + OBFY_HEADER_SIZE + (uint64_t)payload_len;
+            int bundle_ok = 0;
+
+            if (obfy_parse_bundle_ref(plain, payload_len, &bundle_ref, &payload_ptr, &payload_rem) &&
+                bundle_offset <= size &&
+                bundle_ref.bundle_length <= size - bundle_offset)
+            {
+                bundle_root = (char *)calloc(OBFY_PATH_CAP, 1u);
+                if (bundle_root != NULL &&
+                    extract_single_file_bundle_a(fd, bundle_offset, &bundle_ref, bundle_root, OBFY_PATH_CAP))
+                {
+                    bundle_ok = 1;
+                }
+            }
+
+            obfy_secure_zero(&bundle_ref, sizeof(bundle_ref));
+            if (fd >= 0)
+            {
+                close(fd);
+                fd = -1;
+            }
+
+            if (!bundle_ok)
+            {
+                free(bundle_root);
+                obfy_secure_zero(binding_hash, sizeof(binding_hash));
+                obfy_secure_zero(expected_cfg_sha256, sizeof(expected_cfg_sha256));
+                obfy_secure_zero(plain, (size_t)payload_len);
+                free(plain);
+                return invalid_payload();
+            }
+        }
+
+        rc = load_and_run(
+            argc,
+            argv,
+            payload_ptr,
+            (int32_t)payload_rem,
+            expected_cfg_sha256,
+            saved_flags,
+            binding_hash,
+            bundle_root);
+        free(bundle_root);
+    }
+
     obfy_secure_zero(binding_hash, sizeof(binding_hash));
     obfy_secure_zero(expected_cfg_sha256, sizeof(expected_cfg_sha256));
     obfy_secure_zero(plain, (size_t)payload_len);

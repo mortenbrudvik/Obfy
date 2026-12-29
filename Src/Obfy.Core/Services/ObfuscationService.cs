@@ -366,6 +366,7 @@ public class ObfuscationService : IObfuscationService
             string packedPath;
             int packingWarnings;
             NativePacker.SelfContainedRuntimeInfo? deferredRuntime;
+            var runtimeExcludeStems = CollectRuntimeExcludeStems(context, effectiveFull, extraExcludeStems);
             try
             {
                 packedPath = PackingApplicator.Pack(
@@ -379,7 +380,8 @@ public class ObfuscationService : IObfuscationService
                     deferRuntimeStaging: true,
                     out deferredRuntime,
                     methodEncryptionParams: context.MethodEncryptionParams,
-                    hostDigestMarker: context.AntiTamperHostDigestMarker);
+                    hostDigestMarker: context.AntiTamperHostDigestMarker,
+                    runtimeExcludeStems: runtimeExcludeStems);
                 _logger.LogInformation("Packed output written");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -396,7 +398,7 @@ public class ObfuscationService : IObfuscationService
                     rt,
                     destDir,
                     Path.GetFileNameWithoutExtension(runtimeConfigSourcePath),
-                    CollectRuntimeExcludeStems(context, effectiveFull, extraExcludeStems))
+                    runtimeExcludeStems)
                 : null;
 
             var commitFiles = BuildPackedCommitList(stagedOutput, effectiveFull, settings.Packing);

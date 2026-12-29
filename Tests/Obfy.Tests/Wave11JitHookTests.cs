@@ -109,11 +109,11 @@ public class Wave11JitHookTests : IDisposable
         settings.Protection.MethodEncryption.ShouldBeFalse();
         settings.Protection.JitHookMethodEncryption.ShouldBeFalse();
         warnings.ShouldContain(w => w.Contains("JIT-hook method encryption disabled", StringComparison.OrdinalIgnoreCase));
-        warnings.ShouldNotContain(w => w.Contains("requires native win-x64 packing", StringComparison.OrdinalIgnoreCase));
+        warnings.ShouldNotContain(w => w.Contains("requires native packing", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
-    public void RuntimeProfileGating_WarnsWhenJitHookWithoutMethodEncryption_OrWithoutNativeWin64Packing()
+    public void RuntimeProfileGating_WarnsWhenJitHookWithoutMethodEncryption_OrWithoutNativePacking()
     {
         var noMethodEnc = new ObfySettings
         {
@@ -132,7 +132,7 @@ public class Wave11JitHookTests : IDisposable
         var warnings2 = new List<string>();
         RuntimeProfileGating.Apply(noPacking, warnings2);
         noPacking.Protection.JitHookMethodEncryption.ShouldBeFalse();
-        warnings2.Count(w => w.Contains("requires native win-x64 packing", StringComparison.OrdinalIgnoreCase)).ShouldBe(1);
+        warnings2.Count(w => w.Contains("requires native packing", StringComparison.OrdinalIgnoreCase)).ShouldBe(1);
 
         var portable = new ObfySettings
         {
@@ -142,11 +142,11 @@ public class Wave11JitHookTests : IDisposable
         var warnings3 = new List<string>();
         RuntimeProfileGating.Apply(portable, warnings3);
         portable.Protection.JitHookMethodEncryption.ShouldBeFalse();
-        warnings3.Count(w => w.Contains("requires native win-x64 packing", StringComparison.OrdinalIgnoreCase)).ShouldBe(1);
+        warnings3.Count(w => w.Contains("requires native packing", StringComparison.OrdinalIgnoreCase)).ShouldBe(1);
     }
 
     [Fact]
-    public async Task ObfuscateAsync_JitHookWithoutNativeWin64Packing_EmitsSingleFallbackWarning()
+    public async Task ObfuscateAsync_JitHookWithoutNativePacking_EmitsSingleFallbackWarning()
     {
         const string source = """
             public static class Program
@@ -167,7 +167,7 @@ public class Wave11JitHookTests : IDisposable
         var service = container.Resolve<IObfuscationService>();
         var result = await service.ObfuscateAsync(input, output, settings);
         result.Success.ShouldBeTrue(result.ErrorMessage);
-        result.Warnings.Count(w => w.Contains("requires native win-x64 packing", StringComparison.OrdinalIgnoreCase)).ShouldBe(1);
+        result.Warnings.Count(w => w.Contains("requires native packing", StringComparison.OrdinalIgnoreCase)).ShouldBe(1);
     }
 
     [Fact]
@@ -264,7 +264,7 @@ public class Wave11JitHookTests : IDisposable
         var portCtx = await processor.LoadAsync(appPath, portableSettings);
         var portRes = await pipeline.ExecuteAsync(portCtx);
         portRes.Success.ShouldBeTrue(portRes.ErrorMessage);
-        portCtx.Warnings.ShouldContain(w => w.Contains("requires native win-x64 packing", StringComparison.OrdinalIgnoreCase));
+        portCtx.Warnings.ShouldContain(w => w.Contains("requires native packing", StringComparison.OrdinalIgnoreCase));
         portCtx.MethodEncryptionMetadata.ShouldNotBeNull();
         portCtx.MethodEncryptionMetadata!.IsJitHook.ShouldBeFalse();
         portCtx.MethodEncryptionMetadata.Entries.ShouldNotContain(e => e.Method.DeclaringType.Name == "NestedInsideGeneric");

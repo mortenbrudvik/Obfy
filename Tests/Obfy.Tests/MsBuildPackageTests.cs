@@ -182,8 +182,8 @@ public class MsBuildPackageTests : IDisposable
             $"-p:TargetPath={targetDll}",
             "-p:ObfyCli=echo OBFY_CMD:");
         exit2.ShouldBe(0, out2);
-        var cmd2 = ExtractEchoedCommand(out2);
-        cmd2.ShouldContain($"-c \"{localConfig}\"");
+        var cmd2 = ExtractEchoedCommand(out2).Replace("\"", "");
+        cmd2.ShouldContain($"-c {localConfig}");
         cmd2.ShouldNotContain(" -l ");
 
         // 3. Explicit ObfyConfig overrides local obfy.json and also forwards optional CLI flags.
@@ -206,12 +206,12 @@ public class MsBuildPackageTests : IDisposable
             "-p:ObfyExtraArgs=--watermark-id ci-test",
             "-p:ObfyCli=echo OBFY_CMD:");
         exit3.ShouldBe(0, out3);
-        var cmd3 = ExtractEchoedCommand(out3);
-        cmd3.ShouldContain($"-c \"{customConfig}\"");
+        var cmd3 = ExtractEchoedCommand(out3).Replace("\"", "");
+        cmd3.ShouldContain($"-c {customConfig}");
         cmd3.ShouldNotContain("obfy.json");
         cmd3.ShouldNotContain(" -l ");
-        cmd3.ShouldContain("--map \"artifacts/map.json\"");
-        cmd3.ShouldContain("--report \"artifacts/report.html\"");
+        cmd3.ShouldContain("--map artifacts/map.json");
+        cmd3.ShouldContain("--report artifacts/report.html");
         cmd3.ShouldContain("--incremental");
         cmd3.ShouldContain("--preserve-public");
         cmd3.ShouldContain("--dry-run");

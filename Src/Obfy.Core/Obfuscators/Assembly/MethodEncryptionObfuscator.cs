@@ -97,12 +97,12 @@ public class MethodEncryptionObfuscator : IObfuscator
             var useJitHook = context.Settings.Protection.JitHookMethodEncryption;
             if (useJitHook &&
                 (!context.Settings.Packing.Enabled ||
-                 !context.Settings.Packing.IsNativeWin64 ||
+                 !context.Settings.Packing.IsNative ||
                  module.EntryPoint is null))
             {
                 var fallbackWarning = module.EntryPoint is null
                     ? "JIT-hook method encryption requires an executable entry point; falling back to managed method encryption for library assemblies."
-                    : "JIT-hook method encryption requires native win-x64 packing (packing.enabled=true, packing.rid=win-x64); falling back to managed method encryption.";
+                    : "JIT-hook method encryption requires native packing (packing.enabled=true with a native RID: win-x64, win-arm64, linux-x64, or osx-arm64); falling back to managed method encryption.";
                 context.Warnings.Add(fallbackWarning);
                 _logger.LogWarning("{Warning}", fallbackWarning);
                 useJitHook = false;
@@ -110,10 +110,10 @@ public class MethodEncryptionObfuscator : IObfuscator
 
             if (useJitHook)
             {
-                const string jitHookWindowsWarning =
-                    "JIT-hook method encryption is Windows x64-only (ICorJitCompiler::compileMethod hook in Obfy.NativeHost). Not NativeAOT / IL2CPP.";
-                context.Warnings.Add(jitHookWindowsWarning);
-                _logger.LogWarning("{Warning}", jitHookWindowsWarning);
+                const string jitHookWarning =
+                    "JIT-hook method encryption requires a native packed host (ICorJitCompiler::compileMethod hook in Obfy.NativeHost for win-x64, win-arm64, linux-x64, or osx-arm64). Not NativeAOT / IL2CPP.";
+                context.Warnings.Add(jitHookWarning);
+                _logger.LogWarning("{Warning}", jitHookWarning);
             }
             else
             {

@@ -320,6 +320,17 @@ public sealed class BuiltFixtures : IDisposable
             var copy = ScenarioHarness.CopyToTemp(fixture);
             _copies.Add(copy);
 
+            // ScenarioHarness.CopyToTemp propagates the repo's global.json (pinned to the current SDK).
+            // When building a newer target (e.g. net11.0 on an installed .NET 11 SDK), remove that pin
+            // so dotnet build resolves the installed newer SDK instead of failing with NETSDK1045.
+            if (InstalledRuntimes.TryGetModernNetMajor(targetFramework, out var targetMajor) &&
+                targetMajor > Environment.Version.Major)
+            {
+                var pinnedGlobalJson = Path.Combine(copy, "global.json");
+                if (File.Exists(pinnedGlobalJson))
+                    File.Delete(pinnedGlobalJson);
+            }
+
             ScenarioHarness.DotnetBuild(
                 Path.Combine(copy, fixtureName + ".csproj"),
                 extraArgs: $"-p:FixtureTfm={targetFramework}");

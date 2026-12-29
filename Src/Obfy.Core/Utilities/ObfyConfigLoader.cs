@@ -180,6 +180,7 @@ public static class ObfyConfigLoader
             || normalized.Packing.Enabled != preset.Packing.Enabled
             || !string.Equals(normalized.Packing.HostPath, preset.Packing.HostPath, StringComparison.Ordinal)
             || normalized.Packing.SelfContained != preset.Packing.SelfContained
+            || normalized.Packing.SingleFileBundle != preset.Packing.SingleFileBundle
             || !string.Equals(normalized.Packing.RuntimeRoot, preset.Packing.RuntimeRoot, StringComparison.Ordinal)
             || normalized.Incremental.Enabled != preset.Incremental.Enabled;
     }

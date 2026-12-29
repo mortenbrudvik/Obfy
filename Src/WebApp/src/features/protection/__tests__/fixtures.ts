@@ -48,7 +48,7 @@ const options: Record<string, Record<string, unknown>> = {
   },
   assemblyMerge: { internalize: true },
   signing: { keyFile: "", passwordEnvironmentVariable: "" },
-  packing: { rid: "win-x64", hostPath: "", selfContained: false, runtimeRoot: "" },
+  packing: { rid: "win-x64", hostPath: "", selfContained: false, singleFileBundle: false, runtimeRoot: "" },
 };
 
 export interface SnapshotOptions {
@@ -106,7 +106,7 @@ export function protectionSnapshot(opts: SnapshotOptions = {}): SettingsSnapshot
       namingModes: ["Unreadable", "Sequential", "Hash", "Random"],
       runtimeProfiles: ["Default", "NativeAot", "UnityIl2Cpp", "BlazorWasm"],
       packingRids: ["win-x64", "win-arm64", "linux-x64", "osx-arm64", "portable"],
-      nativeOffloadAbis: ["All", "Win64", "SysVAmd64"],
+      nativeOffloadAbis: ["All", "Win64", "SysVAmd64", "Arm64"],
     },
     pendingConfigDrop: opts.pendingConfigDrop ?? false,
   };

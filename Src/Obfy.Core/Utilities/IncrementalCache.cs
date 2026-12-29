@@ -317,6 +317,7 @@ public static class IncrementalCache
             return;
 
         hasher.AppendData(settings.Packing.SelfContained ? "|sc|1|"u8 : "|sc|0|"u8);
+        hasher.AppendData(settings.Packing.SingleFileBundle ? "sfb|1|"u8 : "sfb|0|"u8);
         if (!settings.Packing.SelfContained)
             return;
 
@@ -519,6 +520,7 @@ public static class IncrementalCache
                 else if (!File.Exists(NativePacker.RuntimeConfigPathFor(packedOutput)) ||
                          !NativePacker.LooksLikePackedHost(packedOutput) ||
                          (settings.Packing.SelfContained &&
+                          !settings.Packing.SingleFileBundle &&
                           !NativePacker.HasLocalSelfContainedRuntime(packedOutput, settings.Packing.Rid)))
                     return null;
             }

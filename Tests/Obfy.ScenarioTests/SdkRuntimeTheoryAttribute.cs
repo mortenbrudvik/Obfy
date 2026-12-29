@@ -29,6 +29,7 @@ internal static class InstalledRuntimes
     private const int ListRuntimesMaxAttempts = 2;
 
     private static readonly Lazy<string?> RuntimeList = new(ReadRuntimeList);
+    private static readonly Lazy<string?> SdkList = new(ReadSdkList);
     private static readonly Regex DotNetMoniker = new(@"^net(?:coreapp)?(\d+)\.(\d+)$", RegexOptions.CultureInvariant);
     private static readonly Regex SharedRuntimeVersionDirectory =
         new(@"^\d+\.\d+\.\d+(?:\.\d+)?(?:[-+].+)?$", RegexOptions.CultureInvariant);
@@ -40,6 +41,15 @@ internal static class InstalledRuntimes
 
         if (!Has(targetFramework))
             return $"The runtime for {targetFramework} is not installed, so the fixture cannot run.";
+
+        // Targeting a modern .NET release newer than the active test host requires a matching or newer SDK
+        // (having only the runtime installed fails MSBuild with NETSDK1045).
+        if (TryGetModernNetMajor(targetFramework, out var targetMajor) &&
+            targetMajor > Environment.Version.Major &&
+            !HasSdkAtLeast(targetMajor))
+        {
+            return $"No .NET {targetMajor}.0+ SDK is installed to build the {targetFramework} fixture.";
+        }
 
         // An SDK build of an older .NET Framework target compiles against reference assemblies that come from a
         // targeting pack or from a NuGet package. Without either on this machine (an offline box that never
@@ -112,6 +122,53 @@ internal static class InstalledRuntimes
         return list
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Any(line => line.StartsWith(prefix, StringComparison.Ordinal));
+    }
+
+    internal static bool TryGetModernNetMajor(string targetFramework, out int major)
+    {
+        major = 0;
+        var match = DotNetMoniker.Match(targetFramework);
+        if (!match.Success || targetFramework.StartsWith("netcoreapp", StringComparison.Ordinal))
+            return false;
+        return int.TryParse(match.Groups[1].Value, out major);
+    }
+
+    internal static bool HasSdkAtLeast(int requiredMajor) =>
+        HasSdkAtLeast(requiredMajor, static () => SdkList.Value);
+
+    internal static bool HasSdkAtLeast(int requiredMajor, Func<string?> readSdkList)
+    {
+        var list = readSdkList();
+        if (string.IsNullOrWhiteSpace(list))
+            return false;
+
+        foreach (var line in list.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var dot = line.IndexOf('.');
+            if (dot > 0 && int.TryParse(line[..dot], out var major) && major >= requiredMajor)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static string? ReadSdkList()
+    {
+        try
+        {
+            var result = ScenarioHarness.RunProcess(
+                "dotnet",
+                "--list-sdks",
+                Directory.GetCurrentDirectory(),
+                ListRuntimesTimeoutMs);
+            return result.ExitCode == 0 && !string.IsNullOrWhiteSpace(result.StdOut)
+                ? result.StdOut
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>net48, net461 and the like: an executable that the .NET Framework runs, not a dll for <c>dotnet</c>.</summary>

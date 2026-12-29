@@ -46,9 +46,10 @@
     "nativeOffloadAbi": {
       "source": "nativeOffloadAbis",
       "values": {
-        "All": { "label": "All (Win64 + SysV AMD64)", "help": "Embeds encrypted Win64 and SysV AMD64 native code blobs so the assembly runs on Windows, Linux, and macOS x64." },
-        "Win64": { "label": "Win64 only", "help": "Embeds only Windows x64 native code and omits SysV blobs and libc P/Invokes." },
-        "SysVAmd64": { "label": "SysV AMD64 only", "help": "Embeds only Linux/macOS x64 native code and omits Win64 blobs and kernel32 P/Invokes." }
+        "All": { "label": "All (Win64 + SysV + ARM64)", "help": "Embeds encrypted Win64, SysV AMD64, and ARM64 native code blobs so the assembly runs across Windows, Linux, and macOS x64/ARM64." },
+        "Win64": { "label": "Win64 only", "help": "Embeds only Windows x64 native code and omits SysV/ARM64 blobs and libc P/Invokes." },
+        "SysVAmd64": { "label": "SysV AMD64 only", "help": "Embeds only Linux/macOS x64 native code and omits Win64/ARM64 blobs and kernel32 P/Invokes." },
+        "Arm64": { "label": "ARM64 only", "help": "Embeds only AAPCS64 ARM64 native code for Windows, Linux, and macOS ARM64 and omits x64 blobs." }
       }
     }
   },
@@ -276,7 +277,7 @@
         },
         {
           "key": "jitHookMethodEncryption", "type": "check", "label": "On-demand JIT hook decryption",
-          "help": "Keeps method bodies encrypted in memory and decrypts each method on demand inside the native win-x64 launcher's JIT hook, wiping the plaintext buffer right after compilation. Requires native win-x64 packing."
+          "help": "Keeps method bodies encrypted in memory and decrypts each method on demand inside the native launcher's ICorJitCompiler::compileMethod hook (win-x64, win-arm64, linux-x64, osx-arm64), wiping the plaintext buffer right after compilation. Requires native packing."
         }
       ]
     },
@@ -296,7 +297,7 @@
       "options": [
         {
           "key": "nativeOffload", "type": "check", "label": "Pre-JIT native offloading (experimental)",
-          "help": "Compiles eligible pure static primitive leaf methods to position-independent Win64 and/or SysV AMD64 machine code loaded into strict W^X memory at runtime. Runs independently on the Default x64 runtime profile."
+          "help": "Compiles eligible pure static primitive integer and floating-point leaf methods to position-independent Win64, SysV AMD64, and/or ARM64 machine code loaded into strict W^X memory at runtime. Runs independently on the Default runtime profile."
         },
         {
           "key": "nativeOffloadAbi", "type": "select", "label": "Native offloading target ABI", "choiceSet": "nativeOffloadAbi"
@@ -465,6 +466,10 @@
         {
           "key": "selfContained", "type": "check", "label": "Self-contained runtime",
           "help": "Loads a bundled .NET runtime strictly from the application folder or its runtime subfolder and fails closed if missing. Requires a native target."
+        },
+        {
+          "key": "singleFileBundle", "type": "check", "label": "Single-file runtime bundle",
+          "help": "Embeds the compressed self-contained .NET runtime directly inside the native executable (authenticated via SHA-256) and extracts it once to a local cache on first launch instead of staging an adjacent runtime/ folder."
         },
         {
           "key": "runtimeRoot", "type": "text", "label": "Self-contained runtime root", "placeholder": "Optional path to self-contained publish or dotnet_root directory",

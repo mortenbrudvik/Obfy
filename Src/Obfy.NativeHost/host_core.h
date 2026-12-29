@@ -17,10 +17,21 @@ extern "C" {
 #define OBFY_FLAG_ANTI_DEBUG (1u << 2)
 #define OBFY_FLAG_JIT_HOOK (1u << 3)
 #define OBFY_FLAG_SELF_CONTAINED (1u << 4)
+#define OBFY_FLAG_SINGLE_FILE_BUNDLE (1u << 5)
 #define OBFY_FLAG_REQUIRED (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG)
-#define OBFY_FLAG_ALL_VALID (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG | OBFY_FLAG_ANTI_DEBUG | OBFY_FLAG_JIT_HOOK | OBFY_FLAG_SELF_CONTAINED)
+#define OBFY_FLAG_ALL_VALID (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG | OBFY_FLAG_ANTI_DEBUG | OBFY_FLAG_JIT_HOOK | OBFY_FLAG_SELF_CONTAINED | OBFY_FLAG_SINGLE_FILE_BUNDLE)
 #define OBFY_JIT_TABLE_MAGIC 0x31544A4Fu /* "OJT1" LE */
 #define OBFY_JIT_TABLE_VERSION 1u
+#define OBFY_BUNDLE_REF_MAGIC 0x3152424Fu /* "OBR1" LE */
+#define OBFY_BUNDLE_REF_VERSION 1u
+#define OBFY_BUNDLE_REF_SIZE 48u
+#define OBFY_BUNDLE_ARCHIVE_MAGIC 0x3142424Fu /* "OBB1" LE */
+#define OBFY_BUNDLE_ARCHIVE_VERSION 1u
+#define OBFY_BUNDLE_ARCHIVE_HEADER_SIZE 16u
+#define OBFY_BUNDLE_ENTRY_HEADER_SIZE 16u
+#define OBFY_BUNDLE_METHOD_STORED 0u
+#define OBFY_BUNDLE_METHOD_DEFLATE 1u
+#define OBFY_BUNDLE_MAX_PATH 260u
 #define OBFY_CORJIT_OUTOFMEM ((int32_t)0x8007000Eu)
 #define OBFY_NONCE_SIZE 12u
 #define OBFY_KEY_SIZE 32u
@@ -66,12 +77,40 @@ typedef struct ObfyJitMethodEntry
     uint32_t nonce_lo;
     uint32_t nonce_hi;
 } ObfyJitMethodEntry;
+
+typedef struct ObfyBundleRefHeader
+{
+    uint32_t magic;
+    uint32_t version;
+    uint64_t bundle_length;
+    uint8_t bundle_sha256[OBFY_HASH_SIZE];
+} ObfyBundleRefHeader;
+
+typedef struct ObfyBundleArchiveHeader
+{
+    uint32_t magic;
+    uint32_t version;
+    uint32_t file_count;
+    uint32_t flags;
+} ObfyBundleArchiveHeader;
+
+typedef struct ObfyBundleEntryHeader
+{
+    uint16_t path_len;
+    uint16_t mode;
+    uint32_t uncompressed_size;
+    uint32_t compressed_size;
+    uint32_t method;
+} ObfyBundleEntryHeader;
 #pragma pack(pop)
 
 static_assert(sizeof(ObfyOverlayHeader) == OBFY_HEADER_SIZE, "overlay header must be 148 bytes");
 static_assert(offsetof(ObfyOverlayHeader, tag) == OBFY_AAD_SIZE, "AAD must cover header prefix before tag");
 static_assert(sizeof(ObfyJitTableHeader) == 48u, "OJT1 header must be 48 bytes");
 static_assert(sizeof(ObfyJitMethodEntry) == 48u, "OJT1 entry must be 48 bytes");
+static_assert(sizeof(ObfyBundleRefHeader) == OBFY_BUNDLE_REF_SIZE, "OBR1 header must be 48 bytes");
+static_assert(sizeof(ObfyBundleArchiveHeader) == OBFY_BUNDLE_ARCHIVE_HEADER_SIZE, "OBB1 header must be 16 bytes");
+static_assert(sizeof(ObfyBundleEntryHeader) == OBFY_BUNDLE_ENTRY_HEADER_SIZE, "OBB1 entry header must be 16 bytes");
 
 typedef struct ObfySha256Ctx
 {
@@ -98,6 +137,30 @@ int obfy_validate_overlay_header(
     const ObfyOverlayHeader *hdr,
     uint64_t file_size,
     uint64_t overlay_offset);
+
+int obfy_jit_table_magic_valid(uint32_t magic);
+int obfy_jit_compare_entries(const void *lhs, const void *rhs);
+const ObfyJitMethodEntry *obfy_jit_find_entry(
+    const ObfyJitMethodEntry *entries,
+    uint32_t count,
+    const uint8_t *il_code,
+    uint32_t il_size);
+
+int obfy_bundle_ref_magic_valid(uint32_t magic);
+int obfy_bundle_archive_magic_valid(uint32_t magic);
+int obfy_parse_bundle_ref(
+    uint8_t *plain,
+    uint32_t plain_len,
+    ObfyBundleRefHeader *out_ref,
+    uint8_t **out_rest,
+    uint32_t *out_rest_len);
+int obfy_bundle_path_is_safe(const char *path, size_t len);
+void obfy_hex_encode_lower(const uint8_t *src, size_t len, char *dst_out);
+int obfy_deflate_inflate(
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t *dst,
+    size_t expected_dst_len);
 
 void obfy_sha256_init(ObfySha256Ctx *ctx);
 void obfy_sha256_update(ObfySha256Ctx *ctx, const uint8_t *data, size_t len);

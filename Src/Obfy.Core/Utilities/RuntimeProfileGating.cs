@@ -69,11 +69,11 @@ public static class RuntimeProfileGating
         }
         else if (settings.Protection.JitHookMethodEncryption &&
                  AllowsPeMutation(settings.RuntimeProfile) &&
-                 (!settings.Packing.Enabled || !settings.Packing.IsNativeWin64))
+                 (!settings.Packing.Enabled || !settings.Packing.IsNative))
         {
             settings.Protection.JitHookMethodEncryption = false;
             warnings.Add(
-                "protection.jitHookMethodEncryption requires native win-x64 packing (packing.enabled=true, packing.rid=win-x64); falling back to managed method encryption.");
+                "protection.jitHookMethodEncryption requires native packing (packing.enabled=true with a native RID: win-x64, win-arm64, linux-x64, or osx-arm64); falling back to managed method encryption.");
         }
 
         if (settings.Protection.AntiDebugStealth && !settings.Protection.AntiDebug)
@@ -104,7 +104,7 @@ public static class RuntimeProfileGating
             {
                 settings.Protection.JitHookMethodEncryption = false;
                 warnings.Add(
-                    $"JIT-hook method encryption disabled for {label}: it hooks CoreCLR clrjit.dll in the native win-x64 host and is not supported on this runtime.");
+                    $"JIT-hook method encryption disabled for {label}: it hooks CoreCLR clrjit in the native host and is not supported on this runtime.");
             }
 
             if (settings.Protection.AntiDump)
@@ -143,12 +143,20 @@ public static class RuntimeProfileGating
                 $"Dependency embedding disabled for {label}: AssemblyResolve is not available on this runtime.");
         }
 
-        if (!AllowsPeMutation(settings.RuntimeProfile) && settings.Packing.Enabled)
+        if (!AllowsPeMutation(settings.RuntimeProfile))
         {
-            settings.Packing.Enabled = false;
-            settings.Packing.SelfContained = false;
-            warnings.Add(
-                $"Native packing disabled for {label}: it emits a framework-dependent host that is not used on this runtime.");
+            if (settings.Packing.Enabled)
+            {
+                settings.Packing.Enabled = false;
+                settings.Packing.SelfContained = false;
+                settings.Packing.SingleFileBundle = false;
+                warnings.Add(
+                    $"Native packing disabled for {label}: it emits a framework-dependent host that is not used on this runtime.");
+            }
+            else if (settings.Packing.SingleFileBundle)
+            {
+                settings.Packing.SingleFileBundle = false;
+            }
         }
 
         if (settings.Packing.Enabled && settings.Packing.SelfContained && !settings.Packing.IsNative)
@@ -156,6 +164,14 @@ public static class RuntimeProfileGating
             settings.Packing.SelfContained = false;
             warnings.Add(
                 "Self-contained native packing requires a native RID (win-x64, win-arm64, linux-x64, osx-arm64), not 'portable'; disabling packing.selfContained.");
+        }
+
+        if (settings.Packing.SingleFileBundle &&
+            (!settings.Packing.Enabled || !settings.Packing.IsNative || !settings.Packing.SelfContained))
+        {
+            settings.Packing.SingleFileBundle = false;
+            warnings.Add(
+                "Single-file native bundle (packing.singleFileBundle) requires self-contained native packing (packing.enabled=true, packing.selfContained=true, native RID); disabling packing.singleFileBundle.");
         }
 
         if (settings.RuntimeProfile == RuntimeProfile.BlazorWasm)

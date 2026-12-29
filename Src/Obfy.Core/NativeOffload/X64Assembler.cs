@@ -22,6 +22,18 @@ internal enum X64Reg : byte
     R15 = 15
 }
 
+internal enum X64XmmReg : byte
+{
+    Xmm0 = 0,
+    Xmm1 = 1,
+    Xmm2 = 2,
+    Xmm3 = 3,
+    Xmm4 = 4,
+    Xmm5 = 5,
+    Xmm6 = 6,
+    Xmm7 = 7
+}
+
 internal enum X64Cond : byte
 {
     B = 0x2,
@@ -30,6 +42,8 @@ internal enum X64Cond : byte
     NE = 0x5,
     BE = 0x6,
     A = 0x7,
+    P = 0xA,
+    NP = 0xB,
     L = 0xC,
     GE = 0xD,
     LE = 0xE,
@@ -329,6 +343,22 @@ internal sealed class X64Assembler
         EmitInt32(imm);
     }
 
+    public void AndR64Imm8(X64Reg dst, sbyte imm)
+    {
+        EmitRexW(X64Reg.Rax, X64Reg.Rax, dst);
+        EmitByte(0x83);
+        EmitModRm(0b11, 4, Low3(dst));
+        EmitByte(unchecked((byte)imm));
+    }
+
+    public void Shr64Imm8(X64Reg dst, byte shift)
+    {
+        EmitRexW(X64Reg.Rax, X64Reg.Rax, dst);
+        EmitByte(0xC1);
+        EmitModRm(0b11, 5, Low3(dst));
+        EmitByte(shift);
+    }
+
     public void XorR32Imm32(X64Reg dst, int imm)
     {
         EmitRexOpt(X64Reg.Rax, X64Reg.Rax, dst);
@@ -475,6 +505,11 @@ internal sealed class X64Assembler
 
     public void SetccAl(X64Cond cond) => SetccR8(cond, X64Reg.Rax);
 
+    public void Setp(X64Reg dst) => SetccR8(X64Cond.P, dst);
+    public void Setnp(X64Reg dst) => SetccR8(X64Cond.NP, dst);
+    public void Setbe(X64Reg dst) => SetccR8(X64Cond.BE, dst);
+    public void Setae(X64Reg dst) => SetccR8(X64Cond.AE, dst);
+
     public void SetccR8(X64Cond cond, X64Reg dst)
     {
         EmitRexByteRegOpt(X64Reg.Rax, dst);
@@ -492,6 +527,11 @@ internal sealed class X64Assembler
         EmitInt32(0);
     }
 
+    public void Jp(int label) => Jcc(X64Cond.P, label);
+    public void Jnp(int label) => Jcc(X64Cond.NP, label);
+    public void Jbe(int label) => Jcc(X64Cond.BE, label);
+    public void Jae(int label) => Jcc(X64Cond.AE, label);
+
     public void Jcc(X64Cond cond, int label)
     {
         EmitByte(0x0F);
@@ -499,6 +539,181 @@ internal sealed class X64Assembler
         _rel32Fixups.Add(new Rel32Fixup(_code.Count, label));
         EmitInt32(0);
     }
+
+    public void MovssLoad(X64XmmReg dst, X64Reg baseReg, int disp)
+    {
+        EmitByte(0xF3);
+        EmitRexOptXmm((byte)dst, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x10);
+        EmitMemDisp32((byte)dst, baseReg, disp);
+    }
+
+    public void MovssStore(X64Reg baseReg, int disp, X64XmmReg src)
+    {
+        EmitByte(0xF3);
+        EmitRexOptXmm((byte)src, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x11);
+        EmitMemDisp32((byte)src, baseReg, disp);
+    }
+
+    public void MovsdLoad(X64XmmReg dst, X64Reg baseReg, int disp)
+    {
+        EmitByte(0xF2);
+        EmitRexOptXmm((byte)dst, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x10);
+        EmitMemDisp32((byte)dst, baseReg, disp);
+    }
+
+    public void MovsdStore(X64Reg baseReg, int disp, X64XmmReg src)
+    {
+        EmitByte(0xF2);
+        EmitRexOptXmm((byte)src, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x11);
+        EmitMemDisp32((byte)src, baseReg, disp);
+    }
+
+    public void MovdToXmm(X64XmmReg dst, X64Reg src)
+    {
+        EmitByte(0x66);
+        EmitRexOptXmm((byte)dst, src);
+        EmitByte(0x0F);
+        EmitByte(0x6E);
+        EmitModRm(0b11, (byte)((byte)dst & 7), Low3(src));
+    }
+
+    public void MovqToXmm(X64XmmReg dst, X64Reg src)
+    {
+        EmitByte(0x66);
+        EmitRexWXmm((byte)dst, src);
+        EmitByte(0x0F);
+        EmitByte(0x6E);
+        EmitModRm(0b11, (byte)((byte)dst & 7), Low3(src));
+    }
+
+    public void MovdFromXmm(X64Reg dst, X64XmmReg src)
+    {
+        EmitByte(0x66);
+        EmitRexOptXmm((byte)src, dst);
+        EmitByte(0x0F);
+        EmitByte(0x7E);
+        EmitModRm(0b11, (byte)((byte)src & 7), Low3(dst));
+    }
+
+    public void MovqFromXmm(X64Reg dst, X64XmmReg src)
+    {
+        EmitByte(0x66);
+        EmitRexWXmm((byte)src, dst);
+        EmitByte(0x0F);
+        EmitByte(0x7E);
+        EmitModRm(0b11, (byte)((byte)src & 7), Low3(dst));
+    }
+
+    public void Addss(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF3, 0x58, dst, src);
+    public void Subss(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF3, 0x5C, dst, src);
+    public void Mulss(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF3, 0x59, dst, src);
+    public void Divss(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF3, 0x5E, dst, src);
+
+    public void Addsd(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF2, 0x58, dst, src);
+    public void Subsd(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF2, 0x5C, dst, src);
+    public void Mulsd(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF2, 0x59, dst, src);
+    public void Divsd(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF2, 0x5E, dst, src);
+
+    public void Ucomiss(X64XmmReg lhs, X64XmmReg rhs)
+    {
+        EmitRexOptXmmPair((byte)lhs, (byte)rhs);
+        EmitByte(0x0F);
+        EmitByte(0x2E);
+        EmitModRm(0b11, (byte)((byte)lhs & 7), (byte)((byte)rhs & 7));
+    }
+
+    public void Ucomisd(X64XmmReg lhs, X64XmmReg rhs)
+    {
+        EmitByte(0x66);
+        EmitRexOptXmmPair((byte)lhs, (byte)rhs);
+        EmitByte(0x0F);
+        EmitByte(0x2E);
+        EmitModRm(0b11, (byte)((byte)lhs & 7), (byte)((byte)rhs & 7));
+    }
+
+    public void Cvtsi2ss32(X64XmmReg dst, X64Reg src)
+    {
+        EmitByte(0xF3);
+        EmitRexOptXmm((byte)dst, src);
+        EmitByte(0x0F);
+        EmitByte(0x2A);
+        EmitModRm(0b11, (byte)((byte)dst & 7), Low3(src));
+    }
+
+    public void Cvtsi2ss64(X64XmmReg dst, X64Reg src)
+    {
+        EmitByte(0xF3);
+        EmitRexWXmm((byte)dst, src);
+        EmitByte(0x0F);
+        EmitByte(0x2A);
+        EmitModRm(0b11, (byte)((byte)dst & 7), Low3(src));
+    }
+
+    public void Cvtsi2sd32(X64XmmReg dst, X64Reg src)
+    {
+        EmitByte(0xF2);
+        EmitRexOptXmm((byte)dst, src);
+        EmitByte(0x0F);
+        EmitByte(0x2A);
+        EmitModRm(0b11, (byte)((byte)dst & 7), Low3(src));
+    }
+
+    public void Cvtsi2sd64(X64XmmReg dst, X64Reg src)
+    {
+        EmitByte(0xF2);
+        EmitRexWXmm((byte)dst, src);
+        EmitByte(0x0F);
+        EmitByte(0x2A);
+        EmitModRm(0b11, (byte)((byte)dst & 7), Low3(src));
+    }
+
+    public void Cvttss2si32(X64Reg dst, X64XmmReg src)
+    {
+        EmitByte(0xF3);
+        EmitRexOptGprXmm(dst, (byte)src);
+        EmitByte(0x0F);
+        EmitByte(0x2C);
+        EmitModRm(0b11, Low3(dst), (byte)((byte)src & 7));
+    }
+
+    public void Cvttss2si64(X64Reg dst, X64XmmReg src)
+    {
+        EmitByte(0xF3);
+        EmitRexWGprXmm(dst, (byte)src);
+        EmitByte(0x0F);
+        EmitByte(0x2C);
+        EmitModRm(0b11, Low3(dst), (byte)((byte)src & 7));
+    }
+
+    public void Cvttsd2si32(X64Reg dst, X64XmmReg src)
+    {
+        EmitByte(0xF2);
+        EmitRexOptGprXmm(dst, (byte)src);
+        EmitByte(0x0F);
+        EmitByte(0x2C);
+        EmitModRm(0b11, Low3(dst), (byte)((byte)src & 7));
+    }
+
+    public void Cvttsd2si64(X64Reg dst, X64XmmReg src)
+    {
+        EmitByte(0xF2);
+        EmitRexWGprXmm(dst, (byte)src);
+        EmitByte(0x0F);
+        EmitByte(0x2C);
+        EmitModRm(0b11, Low3(dst), (byte)((byte)src & 7));
+    }
+
+    public void Cvtss2sd(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF3, 0x5A, dst, src);
+
+    public void Cvtsd2ss(X64XmmReg dst, X64XmmReg src) => EmitSseScalarOp(0xF2, 0x5A, dst, src);
 
     /// <summary>
     /// Emits a position-independent RIP-relative switch dispatch for index in <c>EAX</c>,
@@ -637,6 +852,66 @@ internal sealed class X64Assembler
         if ((uint)label >= (uint)_labels.Count || _labels[label] < 0)
             throw new InvalidOperationException($"Label {label} was not marked before assembly.");
         return _labels[label];
+    }
+
+    private void EmitSseScalarOp(byte prefix, byte opcode, X64XmmReg dst, X64XmmReg src)
+    {
+        EmitByte(prefix);
+        EmitRexOptXmmPair((byte)dst, (byte)src);
+        EmitByte(0x0F);
+        EmitByte(opcode);
+        EmitModRm(0b11, (byte)((byte)dst & 7), (byte)((byte)src & 7));
+    }
+
+    private void EmitMemDisp32(byte regBits, X64Reg baseReg, int disp32)
+    {
+        EmitModRm(0b10, (byte)(regBits & 7), Low3(baseReg));
+        if (Low3(baseReg) == 4)
+            EmitByte(0x24);
+        EmitInt32(disp32);
+    }
+
+    private void EmitRexOptXmm(byte xmmReg, X64Reg rmGpr)
+    {
+        byte rex = 0x40;
+        if ((xmmReg & 8) != 0) rex |= 0x04;
+        if (IsExt(rmGpr)) rex |= 0x01;
+        if (rex != 0x40)
+            EmitByte(rex);
+    }
+
+    private void EmitRexWXmm(byte xmmReg, X64Reg rmGpr)
+    {
+        byte rex = 0x48;
+        if ((xmmReg & 8) != 0) rex |= 0x04;
+        if (IsExt(rmGpr)) rex |= 0x01;
+        EmitByte(rex);
+    }
+
+    private void EmitRexOptGprXmm(X64Reg gprReg, byte rmXmm)
+    {
+        byte rex = 0x40;
+        if (IsExt(gprReg)) rex |= 0x04;
+        if ((rmXmm & 8) != 0) rex |= 0x01;
+        if (rex != 0x40)
+            EmitByte(rex);
+    }
+
+    private void EmitRexWGprXmm(X64Reg gprReg, byte rmXmm)
+    {
+        byte rex = 0x48;
+        if (IsExt(gprReg)) rex |= 0x04;
+        if ((rmXmm & 8) != 0) rex |= 0x01;
+        EmitByte(rex);
+    }
+
+    private void EmitRexOptXmmPair(byte xmmReg, byte xmmRm)
+    {
+        byte rex = 0x40;
+        if ((xmmReg & 8) != 0) rex |= 0x04;
+        if ((xmmRm & 8) != 0) rex |= 0x01;
+        if (rex != 0x40)
+            EmitByte(rex);
     }
 
     private void EmitAlu32(byte opcode, X64Reg dst, X64Reg src)

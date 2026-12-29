@@ -14,7 +14,7 @@ public sealed class MethodEncryptionPePostProcessor : IPePostProcessor
 
         var retainForPacker = context.MethodEncryptionMetadata.IsJitHook &&
                               context.Settings.Packing.Enabled &&
-                              context.Settings.Packing.IsNativeWin64;
+                              context.Settings.Packing.IsNative;
         try
         {
             MethodBodyPeEncryptor.Encrypt(pePath, context.MethodEncryptionMetadata);

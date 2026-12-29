@@ -345,11 +345,11 @@ public sealed class Wave12AMultiRidNativeHostTests : IDisposable
     }
 
     [Theory]
+    [InlineData("win-x64")]
     [InlineData("win-arm64")]
     [InlineData("linux-x64")]
     [InlineData("osx-arm64")]
-    [InlineData("portable")]
-    public void RuntimeProfileGating_JitHookMethodEncryption_FallsBackOutsideWinX64(string rid)
+    public void RuntimeProfileGating_JitHookMethodEncryption_AllowedOnAllNativeRids(string rid)
     {
         var settings = new ObfySettings
         {
@@ -362,8 +362,26 @@ public sealed class Wave12AMultiRidNativeHostTests : IDisposable
         RuntimeProfileGating.Apply(settings, warnings);
 
         settings.Protection.MethodEncryption.ShouldBeTrue();
+        settings.Protection.JitHookMethodEncryption.ShouldBeTrue();
+        warnings.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public void RuntimeProfileGating_JitHookMethodEncryption_FallsBackOnPortable()
+    {
+        var settings = new ObfySettings
+        {
+            Level = ObfuscationLevel.Custom,
+            Protection = { MethodEncryption = true, JitHookMethodEncryption = true },
+            Packing = { Enabled = true, Rid = "portable" }
+        };
+        var warnings = new List<string>();
+
+        RuntimeProfileGating.Apply(settings, warnings);
+
+        settings.Protection.MethodEncryption.ShouldBeTrue();
         settings.Protection.JitHookMethodEncryption.ShouldBeFalse();
-        warnings.ShouldContain(w => w.Contains("requires native win-x64 packing", StringComparison.OrdinalIgnoreCase));
+        warnings.ShouldContain(w => w.Contains("requires native packing", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]

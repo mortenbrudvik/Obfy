@@ -6,10 +6,11 @@ using dnlib.DotNet;
 namespace Obfy.Core.Utilities;
 
 /// <summary>
-/// Extracts CLR full type names referenced by compiled WPF assemblies without loading runtime WPF assemblies:
+/// Extracts CLR full type names referenced by compiled WPF and WinUI/UWP assemblies without loading runtime XAML assemblies:
 /// <list type="bullet">
-/// <item><description>Types implementing <c>IComponentConnector</c> or <c>IStyleConnector</c>.</description></item>
+/// <item><description>Types implementing <c>IComponentConnector</c> (WPF, WinUI 3, or UWP) or <c>IStyleConnector</c>.</description></item>
 /// <item><description>Types listed in BAML <c>TypeInfo</c> (<c>0x1D</c>) / <c>TypeSerializerInfo</c> (<c>0x1E</c>) records inside <c>*.g.resources</c>.</description></item>
+/// <item><description>Types listed in WinUI / UWP XBF v2 <c>TypeTable</c> metadata inside embedded <c>.xbf</c> resources or <c>*.g.resources</c>.</description></item>
 /// </list>
 /// </summary>
 public static class XamlAssemblyInspector
@@ -94,6 +95,7 @@ public static class XamlAssemblyInspector
         var results = new HashSet<string>(StringComparer.Ordinal);
         CollectConnectorTypes(module, results);
         CollectBamlFromResources(module, results);
+        CollectXbfFromResources(module, results);
         return results;
     }
 
@@ -129,7 +131,19 @@ public static class XamlAssemblyInspector
 
         var results = new HashSet<string>(StringComparer.Ordinal);
         CollectBamlFromResources(module, results);
+        CollectXbfFromResources(module, results);
         return results;
+    }
+
+    internal static void CollectFromXbf(ReadOnlySpan<byte> xbf, ISet<string> results)
+    {
+        var referenced = XbfDocument.ExtractReferencedTypes(xbf);
+        for (var i = 0; i < referenced.Count; i++)
+        {
+            var trimmed = referenced[i].FullTypeName?.Trim();
+            if (!string.IsNullOrEmpty(trimmed))
+                results.Add(trimmed.Replace('/', '.').Replace('+', '.'));
+        }
     }
 
     internal static void CollectFromBaml(ReadOnlySpan<byte> baml, ISet<string> results)
@@ -247,13 +261,88 @@ public static class XamlAssemblyInspector
         {
             var fullName = iface.Interface?.FullName;
             if (string.Equals(fullName, "System.Windows.Markup.IComponentConnector", StringComparison.Ordinal) ||
-                string.Equals(fullName, "System.Windows.Markup.IStyleConnector", StringComparison.Ordinal))
+                string.Equals(fullName, "System.Windows.Markup.IStyleConnector", StringComparison.Ordinal) ||
+                string.Equals(fullName, "Microsoft.UI.Xaml.Markup.IComponentConnector", StringComparison.Ordinal) ||
+                string.Equals(fullName, "Windows.UI.Xaml.Markup.IComponentConnector", StringComparison.Ordinal))
             {
                 return true;
             }
         }
 
         return false;
+    }
+
+    private static void CollectXbfFromResources(ModuleDef module, ISet<string> results)
+    {
+        foreach (var resource in module.Resources)
+        {
+            if (resource is not EmbeddedResource embedded)
+                continue;
+
+            var resourceName = embedded.Name?.String ?? string.Empty;
+
+            if (resourceName.EndsWith(".g.resources", StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var raw = embedded.CreateReader().ToArray();
+                    using var stream = new MemoryStream(raw, writable: false);
+                    using var reader = new ResourceReader(stream);
+                    var enumerator = reader.GetEnumerator();
+
+                    while (enumerator.MoveNext())
+                    {
+                        if (enumerator.Key is not string entryName ||
+                            entryName.EndsWith(".baml", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+
+                        reader.GetResourceData(entryName, out var resourceType, out var resourceData);
+                        if (!string.Equals(resourceType, StreamResourceType, StringComparison.Ordinal) ||
+                            resourceData is null ||
+                            resourceData.Length < 4)
+                        {
+                            continue;
+                        }
+
+                        var streamLength = BinaryPrimitives.ReadInt32LittleEndian(resourceData);
+                        if (streamLength <= 0 || streamLength > resourceData.Length - 4)
+                            continue;
+
+                        var payload = resourceData.AsSpan(4, streamLength);
+                        if (entryName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase) ||
+                            XbfDocument.IsXbfV2(payload))
+                        {
+                            CollectFromXbf(payload, results);
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is BadImageFormatException or FormatException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+                {
+                    // Ignore malformed .g.resources entries gracefully.
+                }
+
+                continue;
+            }
+
+            if (resourceName.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            try
+            {
+                var raw = embedded.CreateReader().ToArray();
+                if (resourceName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase) ||
+                    XbfDocument.IsXbfV2(raw))
+                {
+                    CollectFromXbf(raw, results);
+                }
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or FormatException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+            {
+                // Ignore malformed embedded XBF resources gracefully.
+            }
+        }
     }
 
     private static void CollectBamlFromResources(ModuleDef module, ISet<string> results)

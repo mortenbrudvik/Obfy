@@ -169,12 +169,25 @@ public sealed class ProtectionSession
             else if (working.Protection.AntiDebugStealth)
                 working.Protection.AntiDebug = true;
 
-            // The self-contained packing rule: self-contained mode needs packing on, and turning packing off clears it.
-            // A patch that touches packing.enabled decides; otherwise selfContained pulls packing on.
+            // The self-contained packing rule: singleFileBundle requires selfContained, which requires packing.
             if (patch.ContainsKey("packing.enabled") && !working.Packing.Enabled)
+            {
                 working.Packing.SelfContained = false;
-            else if (working.Packing.SelfContained)
+                working.Packing.SingleFileBundle = false;
+            }
+            else if (patch.ContainsKey("packing.selfContained") && !working.Packing.SelfContained)
+            {
+                working.Packing.SingleFileBundle = false;
+            }
+            else if (working.Packing.SingleFileBundle)
+            {
+                working.Packing.SelfContained = true;
                 working.Packing.Enabled = true;
+            }
+            else if (working.Packing.SelfContained)
+            {
+                working.Packing.Enabled = true;
+            }
 
             // antiDecompiler.antiMetadataAnalysis maps to Protection.AntiMetadataAnalysis, which runs
             // independently of Protection.AntiDecompiler.Enabled as a Default-profile PE post-processor,

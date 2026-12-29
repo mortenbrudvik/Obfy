@@ -678,6 +678,8 @@ public class Wave12CNativeOffloadTests : IDisposable
                 public static int TakesStruct(Pair p) => p.A + p.B;
                 public static float FloatMath(float a, float b) => a + b * 2f;
                 public static double DoubleMath(double a, double b) => a + b * 2d;
+                public static float FloatRem(float a, float b) => a % b;
+                public static decimal DecimalMath(decimal a, decimal b) => a + b;
                 public static int ByRefParam(ref int x) { x += 5; return x; }
                 public static int WithEh(int x) { try { return 100 / x; } catch { return -1; } }
                 public static T GenericMethod<T>(T value) => value;
@@ -696,14 +698,14 @@ public class Wave12CNativeOffloadTests : IDisposable
 
         var result = await RunObfuscateAsync(input, output, settings);
         result.Success.ShouldBeTrue(result.ErrorMessage);
-        result.Statistics.ProtectionsApplied.ShouldBe(1);
+        result.Statistics.ProtectionsApplied.ShouldBe(3);
 
         var reasons = result.SkippedItems.Select(static s => $"{s.ItemName}: {s.Details}").ToList();
         reasons.ShouldContain(r => r.Contains("ReturnsString", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("ReturnsObject", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("TakesStruct", StringComparison.Ordinal));
-        reasons.ShouldContain(r => r.Contains("FloatMath", StringComparison.Ordinal));
-        reasons.ShouldContain(r => r.Contains("DoubleMath", StringComparison.Ordinal));
+        reasons.ShouldContain(r => r.Contains("FloatRem", StringComparison.Ordinal));
+        reasons.ShouldContain(r => r.Contains("DecimalMath", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("ByRefParam", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("WithEh", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("GenericMethod", StringComparison.Ordinal));
@@ -1233,7 +1235,7 @@ public class Wave12CNativeOffloadTests : IDisposable
         {
             var helper = mod.Types.Single(t => t.FullName == "Obfy.Runtime.<NativeOffload>");
             var hashField = helper.FindField("_h").ShouldNotBeNull();
-            hashField.InitialValue.Length.ShouldBe(64);
+            hashField.InitialValue.Length.ShouldBe(96);
             var fileOff = (int)mod.Metadata.PEImage.ToFileOffset(hashField.RVA);
             var activeOff = OperatingSystem.IsWindows() ? 0 : 32;
             bytes[fileOff + activeOff] ^= 0x01;

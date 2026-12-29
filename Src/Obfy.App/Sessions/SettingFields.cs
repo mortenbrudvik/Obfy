@@ -245,6 +245,7 @@ internal static class SettingFields
         Text("packing", "hostPath", false, s => s.Packing.HostPath ?? "",
             (s, v) => s.Packing.HostPath = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
         Bool("packing", "selfContained", false, s => s.Packing.SelfContained, (s, v) => s.Packing.SelfContained = v),
+        Bool("packing", "singleFileBundle", false, s => s.Packing.SingleFileBundle, (s, v) => s.Packing.SingleFileBundle = v),
         Text("packing", "runtimeRoot", false, s => s.Packing.RuntimeRoot ?? "",
             (s, v) => s.Packing.RuntimeRoot = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
 

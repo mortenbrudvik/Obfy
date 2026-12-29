@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Reflection.PortableExecutable;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
@@ -53,8 +54,9 @@ public static class NativePacker
         public const uint FlagAntiDebug = 1u << 2;
         public const uint FlagJitHook = 1u << 3;
         public const uint FlagSelfContained = 1u << 4;
+        public const uint FlagSingleFileBundle = 1u << 5;
         public const uint FlagRequired = FlagAesGcm | FlagVerifyRuntimeConfig;
-        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug | FlagJitHook | FlagSelfContained;
+        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug | FlagJitHook | FlagSelfContained | FlagSingleFileBundle;
         public const int NonceSize = 12;
         public const int KeySize = 32;
         public const int HashSize = 32;
@@ -84,6 +86,28 @@ public static class NativePacker
         public const int CipherHashOffset = 8;
         public const int NonceLoOffset = 40;
         public const int NonceHiOffset = 44;
+    }
+
+    /// <summary>Authenticated single-file runtime bundle prefix matching <c>ObfyBundleRefHeader</c> in host_core.h.</summary>
+    internal static class BundleRefHeader
+    {
+        public const uint Magic = 0x3152424Fu; // "OBR1" LE
+        public const uint Version = 1u;
+        public const int Size = 48;
+        public const int BundleLengthOffset = 8;
+        public const int BundleSha256Offset = 16;
+    }
+
+    /// <summary>Trailing single-file runtime archive format matching <c>ObfyBundleArchiveHeader</c> / <c>ObfyBundleEntryHeader</c> in host_core.h.</summary>
+    internal static class BundleArchive
+    {
+        public const uint Magic = 0x3142424Fu; // "OBB1" LE
+        public const uint Version = 1u;
+        public const int HeaderSize = 16;
+        public const int EntryHeaderSize = 16;
+        public const uint MethodStored = 0u;
+        public const uint MethodDeflate = 1u;
+        public const int MaxPathBytes = 260;
     }
 
     public static string RuntimeConfigPathFor(string assemblyPath) =>
@@ -227,6 +251,8 @@ public static class NativePacker
             headerSize != OverlayHeader.Size ||
             (flags & OverlayHeader.FlagRequired) != OverlayHeader.FlagRequired ||
             (flags & ~OverlayHeader.FlagAllValid) != 0 ||
+            ((flags & OverlayHeader.FlagSingleFileBundle) != 0 &&
+             (flags & OverlayHeader.FlagSelfContained) == 0) ||
             tfmMajor < MinPayloadMajor ||
             payloadLength == 0 ||
             payloadLength > int.MaxValue)
@@ -386,12 +412,14 @@ public static class NativePacker
         bool deferRuntimeStaging,
         out SelfContainedRuntimeInfo? deferredRuntime,
         MethodEncryptionBuildParams? methodEncryptionParams = null,
-        byte[]? hostDigestMarker = null)
+        byte[]? hostDigestMarker = null,
+        IReadOnlyCollection<string>? runtimeExcludeStems = null)
     {
         deferredRuntime = null;
         var rid = NormalizeRid(settings?.Packing?.Rid);
         var hostPath = settings?.Packing?.HostPath;
         var selfContained = settings?.Packing?.SelfContained == true;
+        var singleFileBundle = selfContained && settings?.Packing?.SingleFileBundle == true;
         var runtimeRoot = settings?.Packing?.RuntimeRoot;
         var isJitHook = methodEncryption is { IsJitHook: true };
         var effectiveMethodCryptParams = methodEncryptionParams ?? methodEncryption?.BuildParams;
@@ -402,12 +430,6 @@ public static class NativePacker
 
             // Validates RID up front before touching files.
             _ = EmbeddedNameForRid(rid);
-
-            if (isJitHook && !string.Equals(rid, "win-x64", StringComparison.Ordinal))
-            {
-                throw new InvalidOperationException(
-                    $"JIT-hook method encryption is only supported for win-x64 native packing (requested '{rid}').");
-            }
 
             var managed = File.ReadAllBytes(assemblyPath);
             using (var module = ModuleDefMD.Load(managed))
@@ -427,9 +449,13 @@ public static class NativePacker
 
             var targetPath = OutputPathFor(assemblyPath, rid);
             var tempPath = targetPath + ".obfypack";
+            var bundleTempPath = targetPath + ".obfybundle";
             var runtimeConfigPath = RuntimeConfigPathFor(targetPath);
             var runtimeConfigTemp = runtimeConfigPath + ".obfytmp";
             byte[]? combinedPlaintext = null;
+            byte[]? bundleWrappedPlaintext = null;
+            ulong bundleLength = 0UL;
+            byte[]? bundleSha256 = null;
             try
             {
                 ushort subsystem;
@@ -443,6 +469,32 @@ public static class NativePacker
                 var stub = StripMachOCodeSignature(LoadStub(rid, hostPath));
                 StampStub(stub, subsystem);
 
+                if (singleFileBundle && resolvedRuntime is { } rtBundle)
+                {
+                    var excludeStems = new HashSet<string>(
+                        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+                    if (runtimeExcludeStems is not null)
+                    {
+                        foreach (var stem in runtimeExcludeStems)
+                        {
+                            if (!string.IsNullOrWhiteSpace(stem))
+                                excludeStems.Add(stem.Trim());
+                        }
+                    }
+
+                    var targetStem = Path.GetFileNameWithoutExtension(targetPath);
+                    if (!string.IsNullOrWhiteSpace(targetStem))
+                        excludeStems.Add(targetStem);
+
+                    BuildSingleFileRuntimeBundle(
+                        rtBundle,
+                        Path.GetFileNameWithoutExtension(runtimeConfigSourcePath),
+                        excludeStems,
+                        bundleTempPath,
+                        out bundleLength,
+                        out bundleSha256);
+                }
+
                 var runtimeConfigBytes = Encoding.UTF8.GetBytes(
                     BuildRuntimeConfig(
                         tfmMajor,
@@ -455,7 +507,8 @@ public static class NativePacker
                 var flags = OverlayHeader.FlagRequired |
                             (settings?.Protection?.AntiDebug == true ? OverlayHeader.FlagAntiDebug : 0u) |
                             (isJitHook ? OverlayHeader.FlagJitHook : 0u) |
-                            (selfContained ? OverlayHeader.FlagSelfContained : 0u);
+                            (selfContained ? OverlayHeader.FlagSelfContained : 0u) |
+                            (singleFileBundle ? OverlayHeader.FlagSingleFileBundle : 0u);
 
                 byte[] header;
                 byte[] ciphertext;
@@ -478,6 +531,12 @@ public static class NativePacker
                         overlayPlaintext = combinedPlaintext;
                     }
 
+                    if (singleFileBundle)
+                    {
+                        bundleWrappedPlaintext = PrependBundleRefHeader(overlayPlaintext, bundleLength, bundleSha256!);
+                        overlayPlaintext = bundleWrappedPlaintext;
+                    }
+
                     EncryptOverlay(overlayPlaintext, tfmMajor, bindingHash, runtimeConfigSha256, flags, out header, out ciphertext);
                 }
                 finally
@@ -487,13 +546,18 @@ public static class NativePacker
 
                 ExtendMachOLinkEdit(
                     stub,
-                    checked((ulong)stub.Length + (ulong)header.Length + (ulong)ciphertext.Length));
+                    checked((ulong)stub.Length + (ulong)header.Length + (ulong)ciphertext.Length + bundleLength));
 
                 using (var output = File.Create(tempPath))
                 {
                     output.Write(stub);
                     output.Write(header);
                     output.Write(ciphertext);
+                    if (singleFileBundle)
+                    {
+                        using var bundleStream = File.OpenRead(bundleTempPath);
+                        bundleStream.CopyTo(output);
+                    }
                 }
 
                 File.WriteAllBytes(runtimeConfigTemp, runtimeConfigBytes);
@@ -501,7 +565,7 @@ public static class NativePacker
                 SelfContainedRuntimeTransaction? runtimeTx = null;
                 try
                 {
-                    if (!deferRuntimeStaging && resolvedRuntime is { } rtPre)
+                    if (!singleFileBundle && !deferRuntimeStaging && resolvedRuntime is { } rtPre)
                     {
                         var stageTargetDir = !string.IsNullOrWhiteSpace(selfContainedOutputDirectory)
                             ? selfContainedOutputDirectory
@@ -510,13 +574,13 @@ public static class NativePacker
                             rtPre,
                             stageTargetDir,
                             Path.GetFileNameWithoutExtension(runtimeConfigSourcePath),
-                            [Path.GetFileNameWithoutExtension(targetPath)]);
+                            runtimeExcludeStems ?? [Path.GetFileNameWithoutExtension(targetPath)]);
                     }
 
                     Publish(tempPath, assemblyPath, targetPath, runtimeConfigTemp, runtimeConfigPath);
                     runtimeTx?.Complete();
 
-                    if (deferRuntimeStaging && resolvedRuntime is { } rtDeferred)
+                    if (!singleFileBundle && deferRuntimeStaging && resolvedRuntime is { } rtDeferred)
                         deferredRuntime = rtDeferred;
                 }
                 finally
@@ -542,6 +606,9 @@ public static class NativePacker
             }
             finally
             {
+                TryDelete(bundleTempPath);
+                if (bundleWrappedPlaintext is not null)
+                    CryptographicOperations.ZeroMemory(bundleWrappedPlaintext);
                 if (combinedPlaintext is not null)
                     CryptographicOperations.ZeroMemory(combinedPlaintext);
                 CryptographicOperations.ZeroMemory(managed);
@@ -551,6 +618,37 @@ public static class NativePacker
         {
             if (isJitHook)
                 methodEncryption!.ClearMasterKey();
+        }
+    }
+
+    internal static byte[] PrependBundleRefHeader(
+        ReadOnlySpan<byte> innerPayload,
+        ulong bundleLength,
+        ReadOnlySpan<byte> bundleSha256)
+    {
+        if (bundleSha256.Length != OverlayHeader.HashSize)
+            throw new ArgumentException($"Bundle SHA-256 must be {OverlayHeader.HashSize} bytes.", nameof(bundleSha256));
+        if (bundleLength < BundleArchive.HeaderSize)
+            throw new ArgumentOutOfRangeException(nameof(bundleLength), "Bundle archive is smaller than the OBB1 header.");
+
+        var totalSize = (long)BundleRefHeader.Size + innerPayload.Length;
+        if (totalSize > int.MaxValue)
+            throw new InvalidOperationException("Single-file bundle overlay payload exceeds supported size.");
+
+        var payload = new byte[(int)totalSize];
+        try
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(0, 4), BundleRefHeader.Magic);
+            BinaryPrimitives.WriteUInt32LittleEndian(payload.AsSpan(4, 4), BundleRefHeader.Version);
+            BinaryPrimitives.WriteUInt64LittleEndian(payload.AsSpan(BundleRefHeader.BundleLengthOffset, 8), bundleLength);
+            bundleSha256.CopyTo(payload.AsSpan(BundleRefHeader.BundleSha256Offset, OverlayHeader.HashSize));
+            innerPayload.CopyTo(payload.AsSpan(BundleRefHeader.Size));
+            return payload;
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(payload);
+            throw;
         }
     }
 
@@ -1954,71 +2052,15 @@ public static class NativePacker
         var committedStage = false;
         try
         {
-            Directory.CreateDirectory(tempStageDir);
-            if (runtime.IsFlat)
-            {
-                var packs = ReadFlatRuntimePacks(fullSource, inputStem, runtime.Rid);
-                if (packs.Count > 0)
-                {
-                    StageFlatRuntimePacks(fullSource, tempStageDir, runtime, packs, excludedFiles, comparison);
-                }
-                else
-                {
-                    var version = !string.IsNullOrWhiteSpace(runtime.BundledVersion)
-                        ? runtime.BundledVersion
-                        : $"{MinPayloadMajor}.0.0";
-                    var major = TryParseSemVer(version, out var parsed) ? parsed.Major : MinPayloadMajor;
-
-                    var fxrDestDir = Path.Combine(tempStageDir, "host", "fxr", version);
-                    var sharedDestDir = Path.Combine(tempStageDir, "shared", "Microsoft.NETCore.App", version);
-                    Directory.CreateDirectory(fxrDestDir);
-                    Directory.CreateDirectory(sharedDestDir);
-
-                    File.Copy(
-                        Path.Combine(fullSource, runtime.HostfxrFileName),
-                        Path.Combine(fxrDestDir, runtime.HostfxrFileName),
-                        overwrite: true);
-
-                    CopyDirectoryFiltered(
-                        fullSource,
-                        sharedDestDir,
-                        fullTargetRuntime,
-                        tempStageDir,
-                        rootExcludedFiles: excludedFiles,
-                        excludeTempAndDebugExtensions: true,
-                        isRoot: true,
-                        comparison);
-
-                    WriteSharedFrameworkMetadata(
-                        "Microsoft.NETCore.App",
-                        major,
-                        coreVersion: null,
-                        runtimeTargetName: $".NETCoreApp,Version=v{major}.0/{runtime.Rid}",
-                        frameworkKey: $"Microsoft.NETCore.App.Runtime.{runtime.Rid}/{version}",
-                        sharedDestDir,
-                        runtimeAssets: null,
-                        nativeAssets: null);
-                }
-            }
-            else
-            {
-                foreach (var subdir in new[] { "host", "shared" })
-                {
-                    var srcSub = Path.Combine(fullSource, subdir);
-                    if (Directory.Exists(srcSub))
-                    {
-                        CopyDirectoryFiltered(
-                            srcSub,
-                            Path.Combine(tempStageDir, subdir),
-                            fullTarget,
-                            tempStageDir,
-                            rootExcludedFiles: null,
-                            excludeTempAndDebugExtensions: false,
-                            isRoot: false,
-                            comparison);
-                    }
-                }
-            }
+            PopulateStagedRuntimeDirectory(
+                runtime,
+                fullSource,
+                tempStageDir,
+                fullTarget,
+                fullTargetRuntime,
+                inputStem,
+                excludedFiles,
+                comparison);
 
             if (hadOld)
                 Directory.Move(fullTargetRuntime, backupDir);
@@ -2042,6 +2084,348 @@ public static class NativePacker
             if (!committedStage)
                 TryDeleteDirectory(tempStageDir);
         }
+    }
+
+    private static void PopulateStagedRuntimeDirectory(
+        SelfContainedRuntimeInfo runtime,
+        string fullSource,
+        string tempStageDir,
+        string skipStandardTargetDir,
+        string skipFlatTargetDir,
+        string? inputStem,
+        HashSet<string> excludedFiles,
+        StringComparison comparison)
+    {
+        Directory.CreateDirectory(tempStageDir);
+        if (runtime.IsFlat)
+        {
+            var packs = ReadFlatRuntimePacks(fullSource, inputStem, runtime.Rid);
+            if (packs.Count > 0)
+            {
+                StageFlatRuntimePacks(fullSource, tempStageDir, runtime, packs, excludedFiles, comparison);
+            }
+            else
+            {
+                var version = !string.IsNullOrWhiteSpace(runtime.BundledVersion)
+                    ? runtime.BundledVersion
+                    : $"{MinPayloadMajor}.0.0";
+                var major = TryParseSemVer(version, out var parsed) ? parsed.Major : MinPayloadMajor;
+
+                var fxrDestDir = Path.Combine(tempStageDir, "host", "fxr", version);
+                var sharedDestDir = Path.Combine(tempStageDir, "shared", "Microsoft.NETCore.App", version);
+                Directory.CreateDirectory(fxrDestDir);
+                Directory.CreateDirectory(sharedDestDir);
+
+                File.Copy(
+                    Path.Combine(fullSource, runtime.HostfxrFileName),
+                    Path.Combine(fxrDestDir, runtime.HostfxrFileName),
+                    overwrite: true);
+
+                CopyDirectoryFiltered(
+                    fullSource,
+                    sharedDestDir,
+                    skipFlatTargetDir,
+                    tempStageDir,
+                    rootExcludedFiles: excludedFiles,
+                    excludeTempAndDebugExtensions: true,
+                    isRoot: true,
+                    comparison);
+
+                WriteSharedFrameworkMetadata(
+                    "Microsoft.NETCore.App",
+                    major,
+                    coreVersion: null,
+                    runtimeTargetName: $".NETCoreApp,Version=v{major}.0/{runtime.Rid}",
+                    frameworkKey: $"Microsoft.NETCore.App.Runtime.{runtime.Rid}/{version}",
+                    sharedDestDir,
+                    runtimeAssets: null,
+                    nativeAssets: null);
+            }
+        }
+        else
+        {
+            foreach (var subdir in new[] { "host", "shared" })
+            {
+                var srcSub = Path.Combine(fullSource, subdir);
+                if (Directory.Exists(srcSub))
+                {
+                    CopyDirectoryFiltered(
+                        srcSub,
+                        Path.Combine(tempStageDir, subdir),
+                        skipStandardTargetDir,
+                        tempStageDir,
+                        rootExcludedFiles: null,
+                        excludeTempAndDebugExtensions: false,
+                        isRoot: false,
+                        comparison);
+                }
+            }
+        }
+    }
+
+    private static void BuildSingleFileRuntimeBundle(
+        SelfContainedRuntimeInfo runtime,
+        string? inputStem,
+        IReadOnlyCollection<string>? additionalExcludeStems,
+        string bundleOutputPath,
+        out ulong bundleLength,
+        out byte[] bundleSha256)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var fullSource = Path.TrimEndingDirectorySeparator(Path.GetFullPath(runtime.SourceRoot));
+
+        string? tempStageDir = null;
+        try
+        {
+            string packRoot;
+            string[]? rootSubdirs;
+            if (!runtime.IsFlat)
+            {
+                packRoot = fullSource;
+                rootSubdirs = ["host", "shared"];
+            }
+            else
+            {
+                var excludedFiles = new HashSet<string>(comparer) { runtime.HostfxrFileName };
+                void AddStem(string? stem)
+                {
+                    if (string.IsNullOrWhiteSpace(stem))
+                        return;
+                    var s = stem.Trim();
+                    excludedFiles.Add(s + ".dll");
+                    excludedFiles.Add(s + ".exe");
+                    excludedFiles.Add(s);
+                    excludedFiles.Add(s + ".pdb");
+                    excludedFiles.Add(s + ".runtimeconfig.json");
+                    excludedFiles.Add(s + ".deps.json");
+                }
+
+                AddStem(inputStem);
+                if (additionalExcludeStems is not null)
+                {
+                    foreach (var stem in additionalExcludeStems)
+                        AddStem(stem);
+                }
+
+                tempStageDir = Path.Combine(Path.GetTempPath(), $".obfy-bundle-stage-{Guid.NewGuid():N}");
+                PopulateStagedRuntimeDirectory(
+                    runtime,
+                    fullSource,
+                    tempStageDir,
+                    skipStandardTargetDir: tempStageDir,
+                    skipFlatTargetDir: tempStageDir,
+                    inputStem,
+                    excludedFiles,
+                    comparison);
+                packRoot = tempStageDir;
+                rootSubdirs = null;
+            }
+
+            using var output = File.Create(bundleOutputPath);
+            WriteBundleArchiveFromDirectory(packRoot, runtime.Rid, output, out bundleLength, out bundleSha256, rootSubdirs);
+        }
+        finally
+        {
+            if (tempStageDir is not null)
+                TryDeleteDirectory(tempStageDir);
+        }
+    }
+
+    internal static void WriteBundleArchiveFromDirectory(
+        string rootDir,
+        string rid,
+        Stream output,
+        out ulong bundleLength,
+        out byte[] bundleSha256,
+        string[]? onlyTopLevelSubdirs = null)
+    {
+        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(rootDir));
+        var files = new List<(string RelativePosixPath, string FullPath)>();
+
+        void Collect(string directory)
+        {
+            foreach (var file in Directory.EnumerateFiles(directory))
+            {
+                var rel = Path.GetRelativePath(fullRoot, file).Replace('\\', '/');
+                if (!IsBundlePathSafe(rel))
+                    throw new InvalidOperationException($"Unsafe relative path in runtime bundle: '{rel}'.");
+                files.Add((rel, file));
+            }
+
+            foreach (var sub in Directory.EnumerateDirectories(directory))
+            {
+                var name = Path.GetFileName(sub);
+                if (name.StartsWith(".obfy-pack-", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith(".obfy-rt-", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                Collect(sub);
+            }
+        }
+
+        if (onlyTopLevelSubdirs is { Length: > 0 })
+        {
+            foreach (var sub in onlyTopLevelSubdirs)
+            {
+                var subPath = Path.Combine(fullRoot, sub);
+                if (Directory.Exists(subPath))
+                    Collect(subPath);
+            }
+        }
+        else
+        {
+            Collect(fullRoot);
+        }
+
+        if (files.Count == 0)
+            throw new InvalidOperationException("Single-file runtime bundle cannot be empty.");
+
+        files.Sort(static (a, b) => StringComparer.Ordinal.Compare(a.RelativePosixPath, b.RelativePosixPath));
+
+        using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        ulong totalBytes = 0UL;
+
+        void WriteHashed(ReadOnlySpan<byte> span)
+        {
+            if (span.IsEmpty)
+                return;
+            output.Write(span);
+            sha.AppendData(span);
+            totalBytes = checked(totalBytes + (ulong)span.Length);
+        }
+
+        Span<byte> archiveHeader = stackalloc byte[BundleArchive.HeaderSize];
+        BinaryPrimitives.WriteUInt32LittleEndian(archiveHeader[0..], BundleArchive.Magic);
+        BinaryPrimitives.WriteUInt32LittleEndian(archiveHeader[4..], BundleArchive.Version);
+        BinaryPrimitives.WriteUInt32LittleEndian(archiveHeader[8..], checked((uint)files.Count));
+        BinaryPrimitives.WriteUInt32LittleEndian(archiveHeader[12..], 0u);
+        WriteHashed(archiveHeader);
+
+        Span<byte> entryHeader = stackalloc byte[BundleArchive.EntryHeaderSize];
+        using var deflateBuf = new MemoryStream();
+        var isPosix = IsPosixRid(rid);
+
+        foreach (var (relPath, fullPath) in files)
+        {
+            var pathBytes = Encoding.UTF8.GetBytes(relPath);
+            if (pathBytes.Length == 0 || pathBytes.Length > BundleArchive.MaxPathBytes)
+                throw new InvalidOperationException($"Runtime bundle entry path exceeds {BundleArchive.MaxPathBytes} UTF-8 bytes: '{relPath}'.");
+
+            var raw = File.ReadAllBytes(fullPath);
+            var mode = DetermineBundleEntryMode(fullPath, relPath, raw, isPosix);
+            uint method = BundleArchive.MethodStored;
+            ReadOnlySpan<byte> payload = raw;
+
+            if (raw.Length > 0)
+            {
+                deflateBuf.SetLength(0);
+                using (var ds = new DeflateStream(deflateBuf, CompressionLevel.Optimal, leaveOpen: true))
+                    ds.Write(raw, 0, raw.Length);
+
+                if (deflateBuf.Length < raw.Length && deflateBuf.TryGetBuffer(out var seg))
+                {
+                    method = BundleArchive.MethodDeflate;
+                    payload = seg.AsSpan();
+                }
+            }
+
+            BinaryPrimitives.WriteUInt16LittleEndian(entryHeader[0..], checked((ushort)pathBytes.Length));
+            BinaryPrimitives.WriteUInt16LittleEndian(entryHeader[2..], mode);
+            BinaryPrimitives.WriteUInt32LittleEndian(entryHeader[4..], checked((uint)raw.Length));
+            BinaryPrimitives.WriteUInt32LittleEndian(entryHeader[8..], checked((uint)payload.Length));
+            BinaryPrimitives.WriteUInt32LittleEndian(entryHeader[12..], method);
+
+            WriteHashed(entryHeader);
+            WriteHashed(pathBytes);
+            WriteHashed(payload);
+        }
+
+        bundleLength = totalBytes;
+        bundleSha256 = sha.GetHashAndReset();
+    }
+
+    internal static bool IsBundlePathSafe(string relativePath)
+    {
+        if (string.IsNullOrEmpty(relativePath))
+            return false;
+
+        var utf8 = Encoding.UTF8.GetBytes(relativePath);
+        if (utf8.Length == 0 || utf8.Length > BundleArchive.MaxPathBytes)
+            return false;
+
+        if (relativePath[0] is '/' or '\\' || relativePath[^1] == '/')
+            return false;
+
+        var segStart = 0;
+        for (var i = 0; i < relativePath.Length; i++)
+        {
+            var c = relativePath[i];
+            if (c < 0x20 || c == 0x7F || c is '\\' or ':')
+                return false;
+
+            if (c == '/')
+            {
+                var segLen = i - segStart;
+                if (segLen == 0)
+                    return false;
+                if (segLen == 1 && relativePath[segStart] == '.')
+                    return false;
+                if (segLen == 2 && relativePath[segStart] == '.' && relativePath[segStart + 1] == '.')
+                    return false;
+                segStart = i + 1;
+            }
+        }
+
+        var tailLen = relativePath.Length - segStart;
+        if (tailLen == 0)
+            return false;
+        if (tailLen == 1 && relativePath[segStart] == '.')
+            return false;
+        if (tailLen == 2 && relativePath[segStart] == '.' && relativePath[segStart + 1] == '.')
+            return false;
+
+        return true;
+    }
+
+    private static ushort DetermineBundleEntryMode(string fullPath, string relPath, ReadOnlySpan<byte> content, bool isPosixRid)
+    {
+        if (!isPosixRid)
+            return 0;
+
+        if (!OperatingSystem.IsWindows())
+        {
+            try
+            {
+                var mode = File.GetUnixFileMode(fullPath);
+                if ((mode & (UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute)) != 0)
+                    return 1;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        var fileName = Path.GetFileName(relPath);
+        if (fileName.EndsWith(".so", StringComparison.Ordinal) ||
+            fileName.Contains(".so.", StringComparison.Ordinal) ||
+            fileName.EndsWith(".dylib", StringComparison.Ordinal) ||
+            string.Equals(fileName, "createdump", StringComparison.Ordinal))
+        {
+            return 1;
+        }
+
+        if (content.Length >= 4)
+        {
+            var isElf = content[0] == 0x7Fu && content[1] == (byte)'E' && content[2] == (byte)'L' && content[3] == (byte)'F';
+            var magic = BinaryPrimitives.ReadUInt32LittleEndian(content);
+            var isMachO = magic is MachOMagic64Le or 0xCFFAEDFEu or 0xBEBAFECA;
+            if (isElf || isMachO)
+                return 1;
+        }
+
+        return 0;
     }
 
     private static void StageFlatRuntimePacks(

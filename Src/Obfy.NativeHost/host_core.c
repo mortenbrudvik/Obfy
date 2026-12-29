@@ -101,6 +101,8 @@ int obfy_validate_overlay_header(
         hdr->header_size != OBFY_HEADER_SIZE ||
         (hdr->flags & OBFY_FLAG_REQUIRED) != OBFY_FLAG_REQUIRED ||
         (hdr->flags & ~OBFY_FLAG_ALL_VALID) != 0u ||
+        ((hdr->flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) != 0u &&
+         (hdr->flags & OBFY_FLAG_SELF_CONTAINED) == 0u) ||
         hdr->payload_length == 0u ||
         hdr->payload_length > (uint32_t)INT32_MAX ||
         file_size - overlay_offset - OBFY_HEADER_SIZE < (uint64_t)hdr->payload_length)
@@ -109,6 +111,180 @@ int obfy_validate_overlay_header(
     }
 
     return 1;
+}
+
+int obfy_jit_table_magic_valid(uint32_t magic)
+{
+    /* Avoid emitting contiguous "OJT1" bytes in .text under /O2 or -O2. */
+    volatile uint32_t mask = 0xA55A3C71u;
+    volatile uint32_t masked_expected = 0x940E763Eu; /* 0x31544A4Fu ^ 0xA55A3C71u */
+    return (magic ^ mask) == masked_expected ? 1 : 0;
+}
+
+int obfy_jit_compare_entries(const void *lhs, const void *rhs)
+{
+    const ObfyJitMethodEntry *a = (const ObfyJitMethodEntry *)lhs;
+    const ObfyJitMethodEntry *b = (const ObfyJitMethodEntry *)rhs;
+    if (a->il_size < b->il_size) return -1;
+    if (a->il_size > b->il_size) return 1;
+    if (a->nonce_lo < b->nonce_lo) return -1;
+    if (a->nonce_lo > b->nonce_lo) return 1;
+    if (a->nonce_hi < b->nonce_hi) return -1;
+    if (a->nonce_hi > b->nonce_hi) return 1;
+    return 0;
+}
+
+const ObfyJitMethodEntry *obfy_jit_find_entry(
+    const ObfyJitMethodEntry *entries,
+    uint32_t count,
+    const uint8_t *il_code,
+    uint32_t il_size)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = count;
+    const ObfyJitMethodEntry *matched = NULL;
+
+    if (entries == NULL || count == 0u || il_code == NULL || il_size == 0u)
+        return NULL;
+
+    while (lo < hi)
+    {
+        uint32_t mid = lo + ((hi - lo) >> 1);
+        if (entries[mid].il_size < il_size)
+            lo = mid + 1u;
+        else
+            hi = mid;
+    }
+
+    if (lo < count && entries[lo].il_size == il_size)
+    {
+        uint8_t digest[OBFY_HASH_SIZE];
+        uint32_t idx;
+        obfy_sha256(il_code, (size_t)il_size, digest);
+        for (idx = lo; idx < count && entries[idx].il_size == il_size; idx++)
+        {
+            if (obfy_ct_equal(entries[idx].cipher_hash, digest, OBFY_HASH_SIZE))
+            {
+                matched = &entries[idx];
+                break;
+            }
+        }
+        obfy_secure_zero(digest, sizeof(digest));
+    }
+
+    return matched;
+}
+
+int obfy_bundle_ref_magic_valid(uint32_t magic)
+{
+    volatile uint32_t mask = 0x5A3C91E7u;
+    volatile uint32_t masked_expected = 0x6B6ED3A8u; /* 0x3152424Fu ^ 0x5A3C91E7u */
+    return (magic ^ mask) == masked_expected ? 1 : 0;
+}
+
+int obfy_bundle_archive_magic_valid(uint32_t magic)
+{
+    volatile uint32_t mask = 0x73C52A19u;
+    volatile uint32_t masked_expected = 0x42876856u; /* 0x3142424Fu ^ 0x73C52A19u */
+    return (magic ^ mask) == masked_expected ? 1 : 0;
+}
+
+int obfy_parse_bundle_ref(
+    uint8_t *plain,
+    uint32_t plain_len,
+    ObfyBundleRefHeader *out_ref,
+    uint8_t **out_rest,
+    uint32_t *out_rest_len)
+{
+    ObfyBundleRefHeader ref;
+
+    if (plain == NULL || out_ref == NULL || out_rest == NULL || out_rest_len == NULL)
+        return 0;
+
+    *out_rest = NULL;
+    *out_rest_len = 0u;
+
+    if (plain_len <= OBFY_BUNDLE_REF_SIZE)
+        return 0;
+
+    memcpy(&ref, plain, sizeof(ref));
+    if (!obfy_bundle_ref_magic_valid(ref.magic) ||
+        ref.version != OBFY_BUNDLE_REF_VERSION ||
+        ref.bundle_length < OBFY_BUNDLE_ARCHIVE_HEADER_SIZE ||
+        ref.bundle_length > 1024ULL * 1024ULL * 1024ULL)
+    {
+        obfy_secure_zero(&ref, sizeof(ref));
+        return 0;
+    }
+
+    *out_ref = ref;
+    obfy_secure_zero(&ref, sizeof(ref));
+    obfy_secure_zero(plain, OBFY_BUNDLE_REF_SIZE);
+    *out_rest = plain + OBFY_BUNDLE_REF_SIZE;
+    *out_rest_len = plain_len - OBFY_BUNDLE_REF_SIZE;
+    return 1;
+}
+
+int obfy_bundle_path_is_safe(const char *path, size_t len)
+{
+    size_t i;
+    size_t seg_start = 0u;
+
+    if (path == NULL || len == 0u || len > OBFY_BUNDLE_MAX_PATH)
+        return 0;
+
+    if (path[0] == '/' || path[0] == '\\' || path[len - 1u] == '/')
+        return 0;
+
+    for (i = 0u; i < len; i++)
+    {
+        unsigned char c = (unsigned char)path[i];
+        if (c < 0x20u || c == 0x7Fu || c == (unsigned char)'\\' || c == (unsigned char)':')
+            return 0;
+
+        if (c == (unsigned char)'/')
+        {
+            size_t seg_len = i - seg_start;
+            if (seg_len == 0u)
+                return 0;
+            if (seg_len == 1u && path[seg_start] == '.')
+                return 0;
+            if (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.')
+                return 0;
+            seg_start = i + 1u;
+        }
+    }
+
+    {
+        size_t seg_len = len - seg_start;
+        if (seg_len == 0u)
+            return 0;
+        if (seg_len == 1u && path[seg_start] == '.')
+            return 0;
+        if (seg_len == 2u && path[seg_start] == '.' && path[seg_start + 1u] == '.')
+            return 0;
+    }
+
+    return 1;
+}
+
+void obfy_hex_encode_lower(const uint8_t *src, size_t len, char *dst_out)
+{
+    static const char hex[16] = {
+        '0', '1', '2', '3', '4', '5', '6', '7',
+        '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'
+    };
+    size_t i;
+
+    if (dst_out == NULL)
+        return;
+
+    for (i = 0u; i < len; i++)
+    {
+        dst_out[i * 2u] = hex[(src[i] >> 4) & 0x0Fu];
+        dst_out[i * 2u + 1u] = hex[src[i] & 0x0Fu];
+    }
+    dst_out[len * 2u] = '\0';
 }
 
 static uint32_t obfy_rotr32(uint32_t x, uint32_t n)
@@ -941,5 +1117,472 @@ int obfy_compute_macho64_binding_hash(
 cleanup:
     obfy_secure_zero(scratch, OBFY_HASH_CHUNK_SIZE);
     free(scratch);
+    return ok;
+}
+
+/* ---- Pure-C RFC 1951 raw DEFLATE inflate ---- */
+
+#define OBFY_HUFF_MAX_BITS 15u
+#define OBFY_HUFF_FAST_BITS 9u
+#define OBFY_HUFF_FAST_SIZE (1u << OBFY_HUFF_FAST_BITS)
+
+typedef struct ObfyBitStream
+{
+    const uint8_t *src;
+    size_t src_len;
+    size_t pos;
+    uint64_t bitbuf;
+    unsigned int bitcnt;
+} ObfyBitStream;
+
+typedef struct ObfyHuff
+{
+    uint16_t counts[OBFY_HUFF_MAX_BITS + 1u];
+    uint16_t symbols[288];
+    uint16_t fast[OBFY_HUFF_FAST_SIZE];
+    int total_symbols;
+} ObfyHuff;
+
+static unsigned int obfy_bitrev(unsigned int code, unsigned int bits)
+{
+    unsigned int rev = 0u;
+    unsigned int i;
+    for (i = 0u; i < bits; i++)
+    {
+        rev = (rev << 1) | (code & 1u);
+        code >>= 1;
+    }
+    return rev;
+}
+
+static int obfy_bs_fill(ObfyBitStream *bs, unsigned int need)
+{
+    while (bs->bitcnt < need)
+    {
+        if (bs->pos >= bs->src_len)
+            return 0;
+        bs->bitbuf |= (uint64_t)bs->src[bs->pos++] << bs->bitcnt;
+        bs->bitcnt += 8u;
+    }
+    return 1;
+}
+
+static void obfy_bs_refill_best_effort(ObfyBitStream *bs, unsigned int target)
+{
+    while (bs->bitcnt < target && bs->pos < bs->src_len)
+    {
+        bs->bitbuf |= (uint64_t)bs->src[bs->pos++] << bs->bitcnt;
+        bs->bitcnt += 8u;
+    }
+}
+
+static int obfy_bs_bits(ObfyBitStream *bs, unsigned int n, uint32_t *out)
+{
+    if (n == 0u)
+    {
+        *out = 0u;
+        return 1;
+    }
+    if (!obfy_bs_fill(bs, n))
+        return 0;
+    *out = (uint32_t)(bs->bitbuf & ((1ULL << n) - 1ULL));
+    bs->bitbuf >>= n;
+    bs->bitcnt -= n;
+    return 1;
+}
+
+static void obfy_bs_align_byte(ObfyBitStream *bs)
+{
+    unsigned int drop = bs->bitcnt & 7u;
+    bs->bitbuf >>= drop;
+    bs->bitcnt -= drop;
+    /* Rewind any whole prefetched bytes back into the byte cursor. */
+    bs->pos -= (size_t)(bs->bitcnt >> 3);
+    bs->bitbuf = 0ULL;
+    bs->bitcnt = 0u;
+}
+
+static int obfy_huff_build(ObfyHuff *h, const uint8_t *lengths, int num_syms)
+{
+    uint16_t offs[OBFY_HUFF_MAX_BITS + 1u];
+    int left;
+    unsigned int len;
+    int sym;
+    unsigned int code;
+    unsigned int idx;
+
+    if (num_syms <= 0 || num_syms > 288)
+        return 0;
+
+    memset(h, 0, sizeof(*h));
+
+    for (sym = 0; sym < num_syms; sym++)
+    {
+        if (lengths[sym] > OBFY_HUFF_MAX_BITS)
+            return 0;
+        if (lengths[sym] > 0u)
+        {
+            h->counts[lengths[sym]]++;
+            h->total_symbols++;
+        }
+    }
+
+    if (h->total_symbols == 0)
+        return 1;
+
+    left = 1;
+    for (len = 1u; len <= OBFY_HUFF_MAX_BITS; len++)
+    {
+        left <<= 1;
+        left -= (int)h->counts[len];
+        if (left < 0)
+            return 0;
+    }
+
+    offs[1] = 0u;
+    for (len = 1u; len < OBFY_HUFF_MAX_BITS; len++)
+        offs[len + 1u] = (uint16_t)(offs[len] + h->counts[len]);
+
+    for (sym = 0; sym < num_syms; sym++)
+    {
+        uint8_t l = lengths[sym];
+        if (l > 0u)
+            h->symbols[offs[l]++] = (uint16_t)sym;
+    }
+
+    code = 0u;
+    idx = 0u;
+    for (len = 1u; len <= OBFY_HUFF_FAST_BITS; len++)
+    {
+        unsigned int count = h->counts[len];
+        unsigned int j;
+        unsigned int step = 1u << len;
+        for (j = 0u; j < count; j++)
+        {
+            uint16_t s = h->symbols[idx++];
+            unsigned int rev = obfy_bitrev(code, len);
+            uint16_t entry = (uint16_t)((len << 12) | (unsigned int)s);
+            unsigned int fill;
+            for (fill = rev; fill < OBFY_HUFF_FAST_SIZE; fill += step)
+                h->fast[fill] = entry;
+            code++;
+        }
+        code <<= 1;
+    }
+
+    return 1;
+}
+
+static int obfy_huff_decode(ObfyBitStream *bs, const ObfyHuff *h, int *out_sym)
+{
+    int code = 0;
+    int first = 0;
+    int index = 0;
+    unsigned int len;
+
+    if (h->total_symbols == 0)
+        return 0;
+
+    obfy_bs_refill_best_effort(bs, OBFY_HUFF_FAST_BITS);
+    if (bs->bitcnt > 0u)
+    {
+        uint16_t entry = h->fast[bs->bitbuf & (OBFY_HUFF_FAST_SIZE - 1u)];
+        unsigned int flen = (unsigned int)(entry >> 12);
+        if (flen != 0u && flen <= bs->bitcnt)
+        {
+            bs->bitbuf >>= flen;
+            bs->bitcnt -= flen;
+            *out_sym = (int)(entry & 0x0FFFu);
+            return 1;
+        }
+    }
+
+    for (len = 1u; len <= OBFY_HUFF_MAX_BITS; len++)
+    {
+        uint32_t bit = 0u;
+        int count;
+        if (!obfy_bs_bits(bs, 1u, &bit))
+            return 0;
+        code = (code << 1) | (int)bit;
+        count = (int)h->counts[len];
+        if (code - count < first)
+        {
+            *out_sym = (int)h->symbols[index + (code - first)];
+            return 1;
+        }
+        index += count;
+        first = (first + count) << 1;
+    }
+
+    return 0;
+}
+
+static int obfy_inflate_codes(
+    ObfyBitStream *bs,
+    const ObfyHuff *litlen,
+    const ObfyHuff *dist_huff,
+    uint8_t *dst,
+    size_t dst_cap,
+    size_t *out_pos)
+{
+    static const uint16_t len_base[29] = {
+        3u, 4u, 5u, 6u, 7u, 8u, 9u, 10u, 11u, 13u, 15u, 17u, 19u, 23u, 27u, 31u,
+        35u, 43u, 51u, 59u, 67u, 83u, 99u, 115u, 131u, 163u, 195u, 227u, 258u
+    };
+    static const uint8_t len_extra[29] = {
+        0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 1u, 1u, 1u, 1u, 2u, 2u, 2u, 2u,
+        3u, 3u, 3u, 3u, 4u, 4u, 4u, 4u, 5u, 5u, 5u, 5u, 0u
+    };
+    static const uint16_t dist_base[30] = {
+        1u, 2u, 3u, 4u, 5u, 7u, 9u, 13u, 17u, 25u, 33u, 49u, 65u, 97u, 129u, 193u,
+        257u, 385u, 513u, 769u, 1025u, 1537u, 2049u, 3073u, 4097u, 6145u, 8193u, 12289u, 16385u, 24577u
+    };
+    static const uint8_t dist_extra[30] = {
+        0u, 0u, 0u, 0u, 1u, 1u, 2u, 2u, 3u, 3u, 4u, 4u, 5u, 5u, 6u, 6u,
+        7u, 7u, 8u, 8u, 9u, 9u, 10u, 10u, 11u, 11u, 12u, 12u, 13u, 13u
+    };
+
+    for (;;)
+    {
+        int sym = 0;
+        if (!obfy_huff_decode(bs, litlen, &sym))
+            return 0;
+
+        if (sym < 256)
+        {
+            if (*out_pos >= dst_cap)
+                return 0;
+            dst[(*out_pos)++] = (uint8_t)sym;
+        }
+        else if (sym == 256)
+        {
+            return 1;
+        }
+        else
+        {
+            int lidx = sym - 257;
+            uint32_t extra = 0u;
+            size_t match_len;
+            int dsym = 0;
+            size_t dist;
+            size_t k;
+
+            if (lidx < 0 || lidx >= 29)
+                return 0;
+            if (!obfy_bs_bits(bs, len_extra[lidx], &extra))
+                return 0;
+            match_len = (size_t)len_base[lidx] + (size_t)extra;
+
+            if (!obfy_huff_decode(bs, dist_huff, &dsym))
+                return 0;
+            if (dsym < 0 || dsym >= 30)
+                return 0;
+            if (!obfy_bs_bits(bs, dist_extra[dsym], &extra))
+                return 0;
+            dist = (size_t)dist_base[dsym] + (size_t)extra;
+
+            if (dist == 0u || dist > *out_pos || match_len > dst_cap - *out_pos)
+                return 0;
+
+            for (k = 0u; k < match_len; k++)
+                dst[*out_pos + k] = dst[*out_pos - dist + k];
+            *out_pos += match_len;
+        }
+    }
+}
+
+int obfy_deflate_inflate(
+    const uint8_t *src,
+    size_t src_len,
+    uint8_t *dst,
+    size_t expected_dst_len)
+{
+    static const uint8_t cl_order[19] = {
+        16u, 17u, 18u, 0u, 8u, 7u, 9u, 6u, 10u, 5u, 11u, 4u, 12u, 3u, 13u, 2u, 14u, 1u, 15u
+    };
+    ObfyBitStream bs;
+    ObfyHuff *litlen = NULL;
+    ObfyHuff *dist_huff = NULL;
+    size_t out_pos = 0u;
+    int fixed_built = 0;
+    int ok = 0;
+
+    if (src == NULL && src_len > 0u)
+        return 0;
+    if (dst == NULL && expected_dst_len > 0u)
+        return 0;
+
+    litlen = (ObfyHuff *)malloc(sizeof(ObfyHuff));
+    dist_huff = (ObfyHuff *)malloc(sizeof(ObfyHuff));
+    if (litlen == NULL || dist_huff == NULL)
+        goto cleanup;
+
+    bs.src = src;
+    bs.src_len = src_len;
+    bs.pos = 0u;
+    bs.bitbuf = 0ULL;
+    bs.bitcnt = 0u;
+
+    for (;;)
+    {
+        uint32_t bfinal = 0u;
+        uint32_t btype = 0u;
+
+        if (!obfy_bs_bits(&bs, 1u, &bfinal) || !obfy_bs_bits(&bs, 2u, &btype))
+            goto cleanup;
+
+        if (btype == 0u)
+        {
+            uint16_t len;
+            uint16_t nlen;
+            obfy_bs_align_byte(&bs);
+            if (bs.src_len - bs.pos < 4u)
+                goto cleanup;
+            len = obfy_read_u16_le(bs.src + bs.pos);
+            nlen = obfy_read_u16_le(bs.src + bs.pos + 2u);
+            bs.pos += 4u;
+            if ((uint16_t)(len ^ 0xFFFFu) != nlen)
+                goto cleanup;
+            if (bs.src_len - bs.pos < (size_t)len || expected_dst_len - out_pos < (size_t)len)
+                goto cleanup;
+            if (len > 0u)
+            {
+                memcpy(dst + out_pos, bs.src + bs.pos, (size_t)len);
+                bs.pos += (size_t)len;
+                out_pos += (size_t)len;
+            }
+        }
+        else if (btype == 1u)
+        {
+            if (!fixed_built)
+            {
+                uint8_t lengths[288];
+                int i;
+                for (i = 0; i < 144; i++) lengths[i] = 8u;
+                for (; i < 256; i++) lengths[i] = 9u;
+                for (; i < 280; i++) lengths[i] = 7u;
+                for (; i < 288; i++) lengths[i] = 8u;
+                if (!obfy_huff_build(litlen, lengths, 288))
+                    goto cleanup;
+                for (i = 0; i < 32; i++) lengths[i] = 5u;
+                if (!obfy_huff_build(dist_huff, lengths, 32))
+                    goto cleanup;
+                fixed_built = 1;
+            }
+            if (!obfy_inflate_codes(&bs, litlen, dist_huff, dst, expected_dst_len, &out_pos))
+                goto cleanup;
+        }
+        else if (btype == 2u)
+        {
+            uint32_t hlit_r = 0u;
+            uint32_t hdist_r = 0u;
+            uint32_t hclen_r = 0u;
+            int hlit;
+            int hdist;
+            int hclen;
+            int total;
+            int i;
+            uint8_t cl_lengths[19];
+            uint8_t lengths[288 + 32];
+            ObfyHuff cl_huff;
+
+            fixed_built = 0;
+            if (!obfy_bs_bits(&bs, 5u, &hlit_r) ||
+                !obfy_bs_bits(&bs, 5u, &hdist_r) ||
+                !obfy_bs_bits(&bs, 4u, &hclen_r))
+            {
+                goto cleanup;
+            }
+
+            hlit = (int)hlit_r + 257;
+            hdist = (int)hdist_r + 1;
+            hclen = (int)hclen_r + 4;
+            if (hlit > 286 || hdist > 30)
+                goto cleanup;
+
+            memset(cl_lengths, 0, sizeof(cl_lengths));
+            for (i = 0; i < hclen; i++)
+            {
+                uint32_t v = 0u;
+                if (!obfy_bs_bits(&bs, 3u, &v))
+                    goto cleanup;
+                cl_lengths[cl_order[i]] = (uint8_t)v;
+            }
+
+            if (!obfy_huff_build(&cl_huff, cl_lengths, 19))
+                goto cleanup;
+
+            total = hlit + hdist;
+            i = 0;
+            while (i < total)
+            {
+                int sym = 0;
+                if (!obfy_huff_decode(&bs, &cl_huff, &sym))
+                    goto cleanup;
+                if (sym < 16)
+                {
+                    lengths[i++] = (uint8_t)sym;
+                }
+                else
+                {
+                    uint32_t extra = 0u;
+                    int repeat;
+                    uint8_t val = 0u;
+
+                    if (sym == 16)
+                    {
+                        if (i == 0 || !obfy_bs_bits(&bs, 2u, &extra))
+                            goto cleanup;
+                        val = lengths[i - 1];
+                        repeat = (int)extra + 3;
+                    }
+                    else if (sym == 17)
+                    {
+                        if (!obfy_bs_bits(&bs, 3u, &extra))
+                            goto cleanup;
+                        repeat = (int)extra + 3;
+                    }
+                    else if (sym == 18)
+                    {
+                        if (!obfy_bs_bits(&bs, 7u, &extra))
+                            goto cleanup;
+                        repeat = (int)extra + 11;
+                    }
+                    else
+                    {
+                        goto cleanup;
+                    }
+
+                    if (i + repeat > total)
+                        goto cleanup;
+                    while (repeat-- > 0)
+                        lengths[i++] = val;
+                }
+            }
+
+            if (lengths[256] == 0u)
+                goto cleanup;
+            if (!obfy_huff_build(litlen, lengths, hlit) ||
+                !obfy_huff_build(dist_huff, lengths + hlit, hdist))
+            {
+                goto cleanup;
+            }
+            if (!obfy_inflate_codes(&bs, litlen, dist_huff, dst, expected_dst_len, &out_pos))
+                goto cleanup;
+        }
+        else
+        {
+            goto cleanup;
+        }
+
+        if (bfinal != 0u)
+            break;
+    }
+
+    ok = (out_pos == expected_dst_len) ? 1 : 0;
+
+cleanup:
+    free(litlen);
+    free(dist_huff);
     return ok;
 }

@@ -322,6 +322,7 @@ public sealed class XamlRewritePlan
             var currentAsm = module.Assembly?.Name?.String ?? string.Empty;
             AnalyzeGResources(module, currentAsm, typeIndex, plan, warnings);
             AnalyzeEmbeddedXamlResources(module, currentAsm, typeIndex, plan, warnings);
+            AnalyzeEmbeddedXbfResources(module, currentAsm, typeIndex, plan, warnings);
         }
 
         return plan;
@@ -449,11 +450,8 @@ public sealed class XamlRewritePlan
                 var enumerator = reader.GetEnumerator();
                 while (enumerator.MoveNext())
                 {
-                    if (enumerator.Key is not string entryName ||
-                        !entryName.EndsWith(".baml", StringComparison.OrdinalIgnoreCase))
-                    {
+                    if (enumerator.Key is not string entryName)
                         continue;
-                    }
 
                     reader.GetResourceData(entryName, out var resType, out var resData);
                     if (!string.Equals(resType, XamlResourceRewriter.StreamResourceType, StringComparison.Ordinal) ||
@@ -467,19 +465,34 @@ public sealed class XamlRewritePlan
                     if (len <= 0 || len > resData.Length - 4)
                         continue;
 
-                    var bamlSpan = resData.AsSpan(4, len);
-                    if (!BamlDocument.TryRead(bamlSpan, out var doc, out var err) || doc is null)
+                    var entrySpan = resData.AsSpan(4, len);
+
+                    if (entryName.EndsWith(".baml", StringComparison.OrdinalIgnoreCase))
                     {
-                        var fallback = new HashSet<string>(StringComparer.Ordinal);
-                        XamlAssemblyInspector.CollectFromBamlFallback(bamlSpan, fallback);
-                        foreach (var t in fallback)
-                            plan.FallbackPreservedTypes.Add(XamlRenameMap.NormalizeRuntimeFullName(t));
+                        if (!BamlDocument.TryRead(entrySpan, out var doc, out var err) || doc is null)
+                        {
+                            var fallback = new HashSet<string>(StringComparer.Ordinal);
+                            XamlAssemblyInspector.CollectFromBamlFallback(entrySpan, fallback);
+                            foreach (var t in fallback)
+                                plan.FallbackPreservedTypes.Add(XamlRenameMap.NormalizeRuntimeFullName(t));
 
-                        AddWarning(plan, warnings, $"Skipped BAML rewriting for '{resName}/{entryName}': {err ?? "parse failure"}. Referenced types preserved.");
-                        continue;
+                            AddWarning(plan, warnings, $"Skipped BAML rewriting for '{resName}/{entryName}': {err ?? "parse failure"}. Referenced types preserved.");
+                            continue;
+                        }
+
+                        AnalyzeBamlDocument(doc, currentAsm, typeIndex, plan);
                     }
+                    else if (entryName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase) ||
+                             XbfDocument.IsXbfV2(entrySpan))
+                    {
+                        if (!XbfDocument.TryParse(entrySpan, out var xbfDoc) || xbfDoc is null)
+                        {
+                            AddWarning(plan, warnings, $"Skipped XBF rewriting for '{resName}/{entryName}': invalid or unsupported XBF v2 payload.");
+                            continue;
+                        }
 
-                    AnalyzeBamlDocument(doc, currentAsm, typeIndex, plan);
+                        AnalyzeXbfDocument(xbfDoc, currentAsm, typeIndex, plan);
+                    }
                 }
             }
             catch (Exception ex) when (ex is BadImageFormatException or FormatException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
@@ -975,6 +988,70 @@ public sealed class XamlRewritePlan
             }
 
             AnalyzeXmlElement(xdoc.Root, currentAsm, xClass, rootDc, namedElements, parentPrefixMap: null, typeIndex, plan);
+        }
+    }
+
+    private static void AnalyzeEmbeddedXbfResources(
+        ModuleDef module,
+        string currentAsm,
+        ModuleTypeIndex typeIndex,
+        XamlRewritePlan plan,
+        ICollection<string>? warnings)
+    {
+        foreach (var resource in module.Resources)
+        {
+            if (resource is not EmbeddedResource embedded)
+                continue;
+
+            var resName = embedded.Name?.String ?? string.Empty;
+            if (resName.EndsWith(".g.resources", StringComparison.OrdinalIgnoreCase) ||
+                resName.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            byte[] rawBytes;
+            try
+            {
+                rawBytes = embedded.CreateReader().ToArray();
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or FormatException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+            {
+                if (resName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase))
+                    AddWarning(plan, warnings, $"Skipped embedded XBF resource '{resName}': {ex.Message}");
+                continue;
+            }
+
+            var isXbfByName = resName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase);
+            if (!isXbfByName && !XbfDocument.IsXbfV2(rawBytes))
+                continue;
+
+            if (!XbfDocument.TryParse(rawBytes, out var xbfDoc) || xbfDoc is null)
+            {
+                AddWarning(plan, warnings, $"Skipped embedded XBF resource '{resName}': invalid or unsupported XBF v2 payload.");
+                continue;
+            }
+
+            AnalyzeXbfDocument(xbfDoc, currentAsm, typeIndex, plan);
+        }
+    }
+
+    private static void AnalyzeXbfDocument(
+        XbfDocument doc,
+        string currentAsm,
+        ModuleTypeIndex typeIndex,
+        XamlRewritePlan plan)
+    {
+        foreach (var (asmSimpleName, fullTypeName) in doc.ExtractReferencedTypes())
+        {
+            var normalized = XamlRenameMap.NormalizeRuntimeFullName(fullTypeName);
+            var effectiveAsm = string.IsNullOrEmpty(asmSimpleName) ? currentAsm : asmSimpleName;
+            if (typeIndex.Contains(effectiveAsm, normalized) ||
+                (string.Equals(effectiveAsm, currentAsm, StringComparison.OrdinalIgnoreCase) &&
+                 typeIndex.Contains(currentAsm, normalized)))
+            {
+                plan.RewritableTypes.Add(normalized);
+            }
         }
     }
 
@@ -1681,24 +1758,45 @@ public static class XamlResourceRewriter
                             continue;
 
                         reader.GetResourceData(entryName, out var resType, out var resData);
-                        if (entryName.EndsWith(".baml", StringComparison.OrdinalIgnoreCase) &&
-                            string.Equals(resType, StreamResourceType, StringComparison.Ordinal) &&
+                        if (string.Equals(resType, StreamResourceType, StringComparison.Ordinal) &&
                             resData is not null &&
                             resData.Length >= 4)
                         {
                             var streamLen = BinaryPrimitives.ReadInt32LittleEndian(resData);
                             if (streamLen > 0 && streamLen <= resData.Length - 4)
                             {
-                                var bamlBytes = resData.AsSpan(4, streamLen).ToArray();
-                                var rewrittenBaml = RewriteBaml(bamlBytes, currentAsm, map, plan, warnings, out var entryModified, stripDebugInfo);
-                                if (entryModified)
+                                var payloadSpan = resData.AsSpan(4, streamLen);
+                                if (entryName.EndsWith(".baml", StringComparison.OrdinalIgnoreCase))
                                 {
-                                    var wrapped = new byte[4 + rewrittenBaml.Length];
-                                    BinaryPrimitives.WriteInt32LittleEndian(wrapped, rewrittenBaml.Length);
-                                    Buffer.BlockCopy(rewrittenBaml, 0, wrapped, 4, rewrittenBaml.Length);
-                                    resData = wrapped;
-                                    containerModified = true;
-                                    rewrittenCount++;
+                                    var bamlBytes = payloadSpan.ToArray();
+                                    var rewrittenBaml = RewriteBaml(bamlBytes, currentAsm, map, plan, warnings, out var entryModified, stripDebugInfo);
+                                    if (entryModified)
+                                    {
+                                        var wrapped = new byte[4 + rewrittenBaml.Length];
+                                        BinaryPrimitives.WriteInt32LittleEndian(wrapped, rewrittenBaml.Length);
+                                        Buffer.BlockCopy(rewrittenBaml, 0, wrapped, 4, rewrittenBaml.Length);
+                                        resData = wrapped;
+                                        containerModified = true;
+                                        rewrittenCount++;
+                                    }
+                                }
+                                else if (entryName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase) ||
+                                         XbfDocument.IsXbfV2(payloadSpan))
+                                {
+                                    var xbfBytes = payloadSpan.ToArray();
+                                    if (!XbfDocument.TryRewrite(xbfBytes, currentAsm, map, out var rewrittenXbf, out var xbfChanges))
+                                    {
+                                        warnings.Add($"XBF stream '{resName}/{entryName}' left unchanged (invalid or unsupported XBF v2 payload).");
+                                    }
+                                    else if (xbfChanges > 0)
+                                    {
+                                        var wrapped = new byte[4 + rewrittenXbf.Length];
+                                        BinaryPrimitives.WriteInt32LittleEndian(wrapped, rewrittenXbf.Length);
+                                        Buffer.BlockCopy(rewrittenXbf, 0, wrapped, 4, rewrittenXbf.Length);
+                                        resData = wrapped;
+                                        containerModified = true;
+                                        rewrittenCount++;
+                                    }
                                 }
                             }
                         }
@@ -2539,7 +2637,115 @@ public static class XamlResourceRewriter
             rewrittenCount++;
         }
 
+        rewrittenCount += RewriteEmbeddedXbfResources(module, map, warnings);
         return rewrittenCount;
+    }
+
+    /// <summary>
+    /// Rewrites standalone embedded WinUI / UWP <c>.xbf</c> v2 resources in <paramref name="module"/>
+    /// (matched by <c>.xbf</c> extension or <see cref="XbfDocument.IsXbfV2"/> header magic).
+    /// Malformed or non-v2 payloads are left untouched and reported via <paramref name="warnings"/>.
+    /// </summary>
+    public static int RewriteEmbeddedXbfResources(
+        ModuleDef module,
+        XamlRenameMap map,
+        IList<string> warnings)
+    {
+        ArgumentNullException.ThrowIfNull(module);
+        ArgumentNullException.ThrowIfNull(map);
+        ArgumentNullException.ThrowIfNull(warnings);
+
+        var currentAsm = module.Assembly?.Name?.String ?? string.Empty;
+        var rewrittenCount = 0;
+
+        for (var i = 0; i < module.Resources.Count; i++)
+        {
+            if (module.Resources[i] is not EmbeddedResource embedded)
+                continue;
+
+            var resName = embedded.Name?.String ?? string.Empty;
+            if (resName.EndsWith(".g.resources", StringComparison.OrdinalIgnoreCase) ||
+                resName.EndsWith(".xaml", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            byte[] rawBytes;
+            try
+            {
+                rawBytes = embedded.CreateReader().ToArray();
+            }
+            catch (Exception ex) when (ex is BadImageFormatException or FormatException or IOException or InvalidOperationException or ArgumentException or NotSupportedException)
+            {
+                if (resName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase))
+                    warnings.Add($"Embedded XBF resource '{resName}' left unchanged (read failed): {ex.Message}");
+                continue;
+            }
+
+            var isXbfByName = resName.EndsWith(".xbf", StringComparison.OrdinalIgnoreCase);
+            if (!isXbfByName && !XbfDocument.IsXbfV2(rawBytes))
+                continue;
+
+            if (!XbfDocument.TryRewrite(rawBytes, currentAsm, map, out var rewrittenBytes, out var rewriteCount))
+            {
+                warnings.Add($"Embedded XBF resource '{resName}' left unchanged (invalid or unsupported XBF v2 payload).");
+                continue;
+            }
+
+            if (rewriteCount <= 0)
+                continue;
+
+            module.Resources[i] = new EmbeddedResource(embedded.Name, rewrittenBytes, embedded.Attributes);
+            rewrittenCount++;
+        }
+
+        return rewrittenCount;
+    }
+
+    /// <summary>
+    /// Rewrites loose <c>.xbf</c> v2 files inside <paramref name="directory"/> (recursively)
+    /// to stay synchronized with renamed types, namespaces, and properties.
+    /// Malformed or non-v2 files are left untouched and optionally reported via <paramref name="warnings"/>.
+    /// </summary>
+    public static int RewriteLooseXbfDirectory(
+        string directory,
+        string currentAssemblySimpleName,
+        XamlRenameMap renameMap,
+        IList<string>? warnings = null)
+    {
+        ArgumentNullException.ThrowIfNull(renameMap);
+
+        if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory))
+            return 0;
+
+        var rewrittenFiles = 0;
+        foreach (var filePath in Directory.EnumerateFiles(directory, "*.xbf", SearchOption.AllDirectories))
+        {
+            byte[] rawBytes;
+            try
+            {
+                rawBytes = File.ReadAllBytes(filePath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                warnings?.Add($"Loose XBF file '{filePath}' left unchanged (read failed): {ex.Message}");
+                continue;
+            }
+
+            if (!XbfDocument.TryRewrite(rawBytes, currentAssemblySimpleName, renameMap, out var rewrittenBytes, out var rewriteCount))
+            {
+                warnings?.Add($"Loose XBF file '{filePath}' left unchanged (invalid or unsupported XBF v2 payload).");
+                continue;
+            }
+
+            if (rewriteCount <= 0)
+                continue;
+
+            File.WriteAllBytes(filePath, rewrittenBytes);
+            rewrittenFiles++;
+        }
+
+        return rewrittenFiles;
     }
 
     /// <summary>

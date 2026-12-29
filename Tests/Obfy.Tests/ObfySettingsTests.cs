@@ -530,6 +530,16 @@ public class ObfySettingsTests
                 continue;
             }
 
+            if (propType == typeof(List<MemberSelectorRule>))
+            {
+                var list = (List<MemberSelectorRule>)prop.GetValue(instance)!;
+                list.Clear();
+                var rule = new MemberSelectorRule();
+                PopulateNonDefaultValues(rule, seed);
+                list.Add(rule);
+                continue;
+            }
+
             if (propType.Namespace == typeof(ObfySettings).Namespace && propType.IsClass)
             {
                 var nested = prop.GetValue(instance)!;
@@ -584,6 +594,17 @@ public class ObfySettingsTests
                 var origList = prop.GetValue(original);
                 var cloneList = prop.GetValue(clone);
                 cloneList.ShouldNotBeSameAs(origList, $"{type.Name}.{prop.Name}");
+                continue;
+            }
+
+            if (propType == typeof(List<MemberSelectorRule>))
+            {
+                var origList = (List<MemberSelectorRule>)prop.GetValue(original)!;
+                var cloneList = (List<MemberSelectorRule>)prop.GetValue(clone)!;
+                cloneList.ShouldNotBeSameAs(origList, $"{type.Name}.{prop.Name}");
+                cloneList.Count.ShouldBe(origList.Count);
+                for (var i = 0; i < origList.Count; i++)
+                    AssertAllNestedReferencesAreDistinct(origList[i], cloneList[i]);
                 continue;
             }
 

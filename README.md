@@ -130,9 +130,9 @@ The window has a sidebar with four screens: **Files** (drop or add inputs, choos
 
 *The Results screen after a run, on the Summary tab. Symbols, Preview and Log are the other tabs.*
 
-### Visual Studio Code (stub)
+### Visual Studio Code
 
-`Src/Obfy.VSCode` contributes JSON schema validation for `obfy.json` and a problem matcher for CLI lines of the form `path(line,column): error|warning: message`. There is no TaskProvider; add a shell task that runs `obfy` on PATH. See `Src/Obfy.VSCode/README.md`.
+`Src/Obfy.VSCode` provides a full VS Code extension: an `"obfy"` `TaskProvider` (auto-discovering `.sln`, `.slnx`, and project files paired with `obfy.json`), Command Palette commands (`Obfy: Obfuscate...`, `Obfy: Analyze (Dry Run)...`, `Obfy: Generate Configuration`), JSON schema validation for `obfy.json`/`*.obfy.json`, and the `$obfy` problem matcher for CLI lines (`path(line,column): error|warning: message`). See [Src/Obfy.VSCode/README.md](Src/Obfy.VSCode/README.md) to build or package it from source.
 
 ## Before & After
 

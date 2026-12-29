@@ -33,7 +33,7 @@ Obfy/
 │   ├── Obfy.VmRuntime/        # netstandard2.0 bytecode interpreter imported into protected assemblies by Virtualization
 │   ├── Obfy.NativeHost/       # Multi-RID native CLR-host stub (win-x64, win-arm64, linux-x64, osx-arm64; not in Obfy.sln): pure-C host_core.{h,c} (AES-256-GCM + SHA-256 + ELF64/Mach-O64 hash), host.c (JitHook & SelfContained), host_posix.c (SelfContained), build.ps1 -Rid all, build.sh
 │   ├── Obfy.PackedBootstrap/  # Managed bootstrap loaded by the native host (ObfyPackedRun, ObfyPackedWarmup, ObfyPackedSetArgs, MethodImageDecryptor)
-│   ├── Obfy.VSCode/           # VS Code stub (schema + problem matcher)
+│   ├── Obfy.VSCode/           # VS Code extension (TypeScript TaskProvider, commands, schema, problem matcher, node:test suite)
 │   └── Logging.Core/          # NLog logging infrastructure
 ├── Tests/
 │   ├── Obfy.Tests/            # Core unit tests
@@ -82,6 +82,7 @@ dotnet test Tests/Obfy.UI.Tests/Obfy.UI.Tests.csproj
 dotnet test Tests/Obfy.ScenarioTests/Obfy.ScenarioTests.csproj
 dotnet test Tests/Obfy.UI.AutomationTests/Obfy.UI.AutomationTests.csproj --filter Category=UI   # needs a Release build of Src/Obfy.UI
 (cd Src/WebApp && npm run test:run)   # web (Vitest) tests; also: npm run lint
+(cd Src/Obfy.VSCode && npm test)     # VS Code extension compile + node:test suite
 
 # Run CLI
 dotnet run --project Src/Obfy.Console/Obfy.Console.csproj -- --help

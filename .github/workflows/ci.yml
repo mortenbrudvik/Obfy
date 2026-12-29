@@ -70,7 +70,9 @@ jobs:
       with:
         node-version: 24
         cache: npm
-        cache-dependency-path: Src/WebApp/package-lock.json
+        cache-dependency-path: |
+          Src/WebApp/package-lock.json
+          Src/Obfy.VSCode/package-lock.json
 
     - name: Web app install
       working-directory: Src/WebApp
@@ -83,6 +85,14 @@ jobs:
     - name: Web app tests
       working-directory: Src/WebApp
       run: npm run test:run
+
+    - name: VS Code extension install
+      working-directory: Src/Obfy.VSCode
+      run: npm ci
+
+    - name: VS Code extension tests
+      working-directory: Src/Obfy.VSCode
+      run: npm test
 
     - name: Restore dependencies
       run: dotnet restore --locked-mode

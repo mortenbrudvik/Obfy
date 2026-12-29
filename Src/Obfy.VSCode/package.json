@@ -1,15 +1,187 @@
 {
   "name": "obfy",
   "displayName": "Obfy",
-  "description": "Obfuscate .NET assemblies with Obfy from VS Code: JSON schema and a problem matcher.",
-  "version": "0.1.0",
+  "description": "Obfuscate .NET assemblies and C# source with Obfy from VS Code: TaskProvider, commands, JSON schema, and problem matcher.",
+  "version": "0.2.0",
   "publisher": "obfy",
-  "engines": { "vscode": "^1.85.0" },
-  "categories": ["Other"],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/mortenbrudvik/Obfy.git",
+    "directory": "Src/Obfy.VSCode"
+  },
+  "homepage": "https://github.com/mortenbrudvik/Obfy",
+  "bugs": {
+    "url": "https://github.com/mortenbrudvik/Obfy/issues"
+  },
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Build",
+    "Other"
+  ],
+  "keywords": [
+    "obfy",
+    "obfuscator",
+    "dotnet",
+    "csharp",
+    "security"
+  ],
+  "activationEvents": [
+    "workspaceContains:**/obfy.json",
+    "workspaceContains:**/*.obfy.json",
+    "workspaceContains:**/*.sln",
+    "workspaceContains:**/*.slnx",
+    "workspaceContains:**/*.csproj",
+    "onTaskType:obfy"
+  ],
+  "main": "./out/extension.js",
   "contributes": {
+    "commands": [
+      {
+        "command": "obfy.obfuscate",
+        "title": "Obfuscate...",
+        "category": "Obfy"
+      },
+      {
+        "command": "obfy.dryRun",
+        "title": "Analyze (Dry Run)...",
+        "category": "Obfy"
+      },
+      {
+        "command": "obfy.generateConfig",
+        "title": "Generate Configuration (obfy.json)",
+        "category": "Obfy"
+      }
+    ],
+    "configuration": {
+      "title": "Obfy",
+      "properties": {
+        "obfy.cliPath": {
+          "type": "string",
+          "default": "obfy",
+          "description": "Path to the Obfy CLI executable (defaults to 'obfy' on PATH)."
+        },
+        "obfy.defaultConfig": {
+          "type": "string",
+          "default": "obfy.json",
+          "description": "Default configuration file name paired with auto-discovered tasks when present."
+        },
+        "obfy.defaultLevel": {
+          "type": "string",
+          "enum": [
+            "minimal",
+            "standard",
+            "aggressive"
+          ],
+          "default": "standard",
+          "description": "Default protection level for auto-discovered tasks when no obfy.json file is paired."
+        },
+        "obfy.defaultOutput": {
+          "type": "string",
+          "default": "",
+          "description": "Optional default output directory (-o) for auto-discovered tasks. Leave empty to use Obfy CLI defaults."
+        },
+        "obfy.autoDetectTasks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Automatically discover Obfy tasks for .sln, .slnx, and project files in the workspace."
+        }
+      }
+    },
+    "taskDefinitions": [
+      {
+        "type": "obfy",
+        "required": [
+          "input"
+        ],
+        "properties": {
+          "input": {
+            "oneOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              }
+            ],
+            "description": "Input file path or array of paths (.dll, .exe, .cs, .sln, .slnx, .csproj, .vbproj, .fsproj)."
+          },
+          "config": {
+            "type": "string",
+            "description": "Path to an obfy.json configuration file (-c). When set, 'level' is omitted."
+          },
+          "output": {
+            "type": "string",
+            "description": "Output directory (-o). Omit to use Obfy CLI default output locations."
+          },
+          "level": {
+            "type": "string",
+            "enum": [
+              "minimal",
+              "standard",
+              "aggressive",
+              "custom"
+            ],
+            "description": "Obfuscation level preset (-l). Used only when 'config' is not set."
+          },
+          "merge": {
+            "type": "boolean",
+            "description": "Merge multiple input assemblies into a single output (--merge)."
+          },
+          "dryRun": {
+            "type": "boolean",
+            "description": "Analyze inputs without writing output (--dry-run)."
+          },
+          "incremental": {
+            "type": "boolean",
+            "description": "Enable incremental caching (--incremental)."
+          },
+          "map": {
+            "type": "string",
+            "description": "Path to write the symbol mapping JSON file (--map)."
+          },
+          "report": {
+            "type": "string",
+            "description": "Path to write an HTML or JSON obfuscation report (--report)."
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "Enable verbose CLI output (--verbose)."
+          },
+          "noLogo": {
+            "type": "boolean",
+            "description": "Suppress the CLI banner (--no-logo)."
+          },
+          "cliPath": {
+            "type": "string",
+            "description": "Override the Obfy CLI executable path for this task."
+          },
+          "cwd": {
+            "type": "string",
+            "description": "Working directory for the CLI invocation (defaults to the workspace folder)."
+          },
+          "extraArgs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Additional CLI arguments appended verbatim."
+          }
+        }
+      }
+    ],
     "jsonValidation": [
       {
-        "fileMatch": ["obfy.json", "*.obfy.json"],
+        "fileMatch": [
+          "obfy.json",
+          "*.obfy.json"
+        ],
         "url": "https://raw.githubusercontent.com/mortenbrudvik/Obfy/main/schemas/obfy.schema.json"
       }
     ],
@@ -28,8 +200,16 @@
       }
     ]
   },
-  "scripts": {},
-  "obfyTask": {
-    "command": "obfy ${input} -c ${config} -o ${output}"
+  "scripts": {
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "clean": "node -e \"require('fs').rmSync('out', { recursive: true, force: true })\"",
+    "test": "npm run compile && node --test \"out/test/*.test.js\"",
+    "vscode:prepublish": "npm run clean && npm run compile"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "^1.85.0",
+    "typescript": "^5.8.3"
   }
 }

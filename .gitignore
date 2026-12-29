@@ -95,7 +95,9 @@ package/*.cer
 # Windows artifacts
 nul
 
-# Web app (Src/WebApp)
+# Web app (Src/WebApp) & VS Code extension (Src/Obfy.VSCode)
 node_modules/
 Src/WebApp/dist/
+Src/Obfy.VSCode/out/
+*.vsix
 build/redist/*.exe

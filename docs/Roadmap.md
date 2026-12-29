@@ -86,7 +86,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 | DX-02 | Visual Studio extension | P1 | Medium | High | Removed (dropped for good; it was only built from source, never published to the Marketplace or attached to a release. The CLI and the desktop app are the supported ways to run Obfy; Visual Studio solution and project files are still accepted as input) |
 | DX-04 | JetBrains Rider plugin | P2 | Low | Medium | Removed (dropped for good; it was never published to a marketplace or attached to a release) |
 | DX-05 | Configuration wizard | P2 | Low | Medium | ✅ Done |
-| DX-03 | VS Code extension | P2 | Low | Medium | ✅ Partial (schema + problem matcher stub in `Src/Obfy.VSCode`) |
+| DX-03 | VS Code extension | P2 | Low | Medium | ✅ Done (`Src/Obfy.VSCode`: `obfy` `TaskProvider`, commands, settings, JSON schema, `$obfy` problem matcher, CI tests; Marketplace listing optional) |
 | DX-06 | Real-time preview | P3 | High | Medium | ✅ Done (post-run ILSpy preview in desktop Results tab) |
 
 ### Platform support
@@ -128,9 +128,9 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 
 v2.1.0 shipped **all 45/45 `OBF-001`..`OBF-045` items** and **all 18/18 `AUD-001`–`AUD-018` defensive hardening items**, including Waves 1–12C, integrity-bound keys, stateless ARX constants, multi-level `Int32`/`Int64` MBA, `UnmanagedStrings`, `AntiMetadataAnalysis`, `RewriteXaml` (BAML + `.xaml`), Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, Tier-3+ polymorphic Approach-B VM across all 4 profiles, 6-pass `.csproj`-aware source mode, `LazyMethodEncryption`, `JitHookMethodEncryption` (`win-x64`), multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` (`dotnet_root`), and opt-in Pre-JIT `NativeOffload` (`nativeOffloadAbi` single-ABI targeting). All **59/59** UI backlog items ([backlog.md](../backlog.md)) are also complete on `main`.
 
-### DX-03: VS Code beyond the stub
+### DX-03: VS Code extension (Marketplace optional)
 
-`Src/Obfy.VSCode` validates `obfy.json` and matches CLI `path(line,column): error|warning: message` lines. Remaining: a TaskProvider, marketplace listing, and docs in the README install path.
+`Src/Obfy.VSCode` implements the `"obfy"` `TaskProvider` (auto-discovering `.sln`/`.slnx`/project files paired with `obfy.json`), Command Palette actions (`Obfy: Obfuscate...`, `Obfy: Analyze (Dry Run)...`, `Obfy: Generate Configuration`), workspace settings, JSON schema validation, the `$obfy` problem matcher, and automated tests in CI. Optional follow-up: publishing a `.vsix` to the Visual Studio Marketplace.
 
 ### Testing: remaining coverage gaps
 

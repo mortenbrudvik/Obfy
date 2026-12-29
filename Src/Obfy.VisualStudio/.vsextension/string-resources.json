@@ -1,0 +1,7 @@
+{
+  "Obfy.VisualStudio.Menu.DisplayName": "Obfy",
+  "Obfy.VisualStudio.ObfuscateSolutionCommand.DisplayName": "Obfuscate Solution",
+  "Obfy.VisualStudio.ObfuscateReproducibleCommand.DisplayName": "Obfuscate Solution (Reproducible)",
+  "Obfy.VisualStudio.AnalyzeReflectionRisksCommand.DisplayName": "Analyze Reflection Risks",
+  "Obfy.VisualStudio.GenerateConfigCommand.DisplayName": "Generate obfy.json"
+}

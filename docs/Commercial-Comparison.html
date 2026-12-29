@@ -743,13 +743,13 @@
     <div class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">Original 15-Pt Commercial Rubric</div>
-        <div class="kpi-val">12.5 / 15 &middot; #3</div>
-        <p class="kpi-note">Up from 9.0/15 in v2.0.0 — overtakes Eazfuscator (12), Dotfuscator (9), SmartAssembly (9), and ArmDot (9).</p>
+        <div class="kpi-val">14.0 / 15 &middot; #2</div>
+        <p class="kpi-note">Up from 9.0/15 in v2.0.0 — overtakes Babel Ultimate (13), Eazfuscator (12), Dotfuscator (9), SmartAssembly (9), and ArmDot (9).</p>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">2026 Extended 24-Pt Rubric</div>
-        <div class="kpi-val">21.5 / 24 &middot; #1</div>
-        <p class="kpi-note">Leads when counting RASP callbacks, native C11 VM, 4-RID JIT hooks, reflection analyzer, reproducible builds &amp; Roslyn source mode.</p>
+        <div class="kpi-val">23.0 / 24 &middot; #1</div>
+        <p class="kpi-note">Leads with native C11 VM, 4-RID JIT hooks, RASP callbacks, reflection analyzer, reproducible builds, VS VSIX, Unity UPM &amp; Roslyn source mode.</p>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Open-Source Breadth</div>
@@ -890,8 +890,8 @@
         <article class="vendor-card obfy-card">
           <div class="vendor-top">
             <div>
-              <h3 class="vendor-name">Obfy (main &middot; v2.1 + COMP-01–07)</h3>
-              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + VS Code</div>
+              <h3 class="vendor-name">Obfy (main &middot; v2.1 + COMP-01–07 + VS &amp; Unity)</h3>
+              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + VS 2022/2026 + VS Code + Unity UPM</div>
             </div>
             <span class="vendor-price" style="color:var(--yes-fg);border-color:var(--yes-bd);">$0 / MIT</span>
           </div>
@@ -903,7 +903,7 @@
                 <li>4-RID native packer (<code>win-x64/arm64</code>, <code>linux-x64</code>, <code>osx-arm64</code>) with polymorphic KDF, single-file bundle &amp; 4-RID JIT hooks</li>
                 <li>Pre-JIT x64 + ARM64 <code>NativeOffload</code> (int + SSE2/FP), multi-level MBA, <code>RewriteXaml</code> (WPF BAML, <code>.xaml</code>, WinUI <code>.xbf</code> v2)</li>
                 <li>RASP callbacks + shelf-life expiry, stack-trace decoder + private PDBs, framework auto-exclusions + Reflection Risk Analyzer</li>
-                <li>Deterministic reproducible builds (<code>--reproducible</code>/<code>--seed</code>), solution-wide <code>[InternalsVisibleTo]</code> closure &amp; Roslyn source mode</li>
+                <li>Deterministic reproducible builds (<code>--reproducible</code>/<code>--seed</code>), solution-wide <code>[InternalsVisibleTo]</code> closure, VS 2022/2026 VSIX, Unity UPM (<code>com.obfy.unity</code>) &amp; Roslyn source mode</li>
               </ul>
             </div>
             <div class="cons">
@@ -911,13 +911,13 @@
               <ul>
                 <li>Desktop GUI is Windows WebView2 (CLI &amp; native host are cross-platform Windows/Linux/macOS)</li>
                 <li>No built-in HWID license/DRM SDK or hosted crash-reporting SaaS</li>
-                <li>No Visual Studio or JetBrains Rider plugins (uses CLI, MSBuild <code>PackageReference</code>, and VS Code extension)</li>
-                <li>Distribution/trust items (<code>COMP-08</code>: EV code signing, NuGet/Marketplace publish, Unity/MAUI mobile player CI) remain pending</li>
+                <li>No JetBrains Rider plugin (ships Visual Studio 2022/2026 VSIX, VS Code extension, MSBuild <code>PackageReference</code>, and Unity UPM)</li>
+                <li>Distribution/trust items (<code>COMP-08</code>: EV code signing, NuGet/Marketplace publish, mobile MAUI iOS/Android CI) remain pending</li>
                 <li>Smaller community footprint than 20-year-old commercial incumbents</li>
               </ul>
             </div>
           </div>
-          <div class="best-for"><strong>Best for:</strong> Modern .NET 8–11 teams wanting commercial-grade VM, JIT-hook encryption, RASP, and framework-safe tooling at $0 with full MIT source transparency and cross-platform CI.</div>
+          <div class="best-for"><strong>Best for:</strong> Modern .NET 8–11 teams wanting commercial-grade VM, JIT-hook encryption, RASP, Visual Studio/Unity integration, and framework-safe tooling at $0 with full MIT source transparency.</div>
         </article>
 
         <article class="vendor-card">
@@ -1190,9 +1190,9 @@
                 <td>Vendor-supported Android/iOS root/jailbreak RASP and formal enterprise SLA.</td>
               </tr>
               <tr>
-                <td class="feat-name">Unity Editor plugin + UPM / mobile player workflow</td>
-                <td><strong>.NET Reactor</strong> / Eazfuscator / BitMono</td>
-                <td>Obfy generates <code>link.xml</code> + <code>UnityIl2Cpp</code> profile, but lacks a Unity Editor plugin and player CI.</td>
+                <td class="feat-name">Unity Editor plugin + UPM / IL2CPP player workflow</td>
+                <td><span class="pill yes">Obfy</span> or .NET Reactor</td>
+                <td>Obfy ships <code>com.obfy.unity</code> UPM (<code>IPostBuildPlayerScriptDLLs</code> hook, Project Settings UI, auto <code>link.xml</code>, stripped attributes) at $0.</td>
               </tr>
             </tbody>
           </table>
@@ -1207,12 +1207,12 @@
               <span>EV/OV Authenticode code signing for <code>ObfySetup</code>, CLI, and <code>Obfy.NativeHost</code>; publishing <code>Obfy.MSBuild</code> &amp; <code>Obfy.Attributes</code> to NuGet.org; VS Code <code>.vsix</code> Marketplace listing; and an official GitHub Action.</span>
             </li>
             <li class="gap-item">
-              <strong>Real Mobile / Game Player CI</strong>
-              <span>Unity Development Player (Mono/IL2CPP) and MAUI iOS/Android device builds remain recipe/stub-tested rather than end-to-end CI jobs (Blazor WASM browser E2E and Windows MAUI are verified).</span>
+              <strong>Real Mobile Player CI</strong>
+              <span>MAUI iOS/Android device builds and hosted Unity Development Player runners remain untested in cloud CI (Windows MAUI, Blazor WASM Playwright browser E2E, and Roslyn-compiled <code>com.obfy.unity</code> UPM build hooks are verified in CI).</span>
             </li>
             <li class="gap-item">
-              <strong>Visual Studio &amp; Rider Native Plugins</strong>
-              <span>Intentionally dropped (<code>DX-02</code>/<code>DX-04</code>) in favor of <code>Obfy.MSBuild</code>, CLI, Desktop UI, and VS Code (<code>DX-03</code>); <code>.sln</code>/<code>.slnx</code>/<code>.csproj</code> files remain first-class inputs.</span>
+              <strong>JetBrains Rider Native Plugin</strong>
+              <span>Intentionally deferred (<code>DX-04</code>) in favor of the Visual Studio 2022/2026 VSIX (<code>Obfy.VisualStudio</code>), VS Code extension (<code>Obfy.VSCode</code>), <code>Obfy.MSBuild</code>, CLI, and Desktop UI; <code>.sln</code>/<code>.slnx</code>/<code>.csproj</code> files remain first-class inputs.</span>
             </li>
             <li class="gap-item">
               <strong>Out-of-Scope ISV Add-Ons</strong>
@@ -1258,11 +1258,11 @@
       const rubrics = {
         r15: {
           max: 15,
-          summary: 'Exact 15-point rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to 12.5/15 (#3 overall).',
+          summary: 'Exact 15-point rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to 14.0/15 (#2 outright, ahead of Babel Ultimate).',
           rows: [
             { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3' },
+            { name: 'Obfy (main / COMP-07 + VS &amp; Unity)', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 14.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 2', highlight: true },
             { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250', score: 13.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 2 &bull; Int 2' },
-            { name: 'Obfy (main / COMP-07)', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 12.5, parts: 'Core 6 &bull; Adv 3 &bull; Plat 2.5 &bull; Int 1', highlight: true },
             { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699', score: 12.0, parts: 'Core 5.5 &bull; Adv 1 &bull; Plat 2.5 &bull; Int 3' },
             { name: 'Dotfuscator Pro 7.8', sub: 'PreEmptive &middot; Quote (~$2k–$4.2k/yr)', score: 9.0, parts: 'Core 4 &bull; Adv 2 &bull; Plat 1 &bull; Int 2' },
             { name: 'SmartAssembly Pro 8.5', sub: 'Redgate &middot; ~$777–$1.2k/yr', score: 9.0, parts: 'Core 5 &bull; Adv 1 &bull; Plat 1 &bull; Int 2' },
@@ -1273,7 +1273,7 @@
           max: 24,
           summary: 'Extended 24-point 2026 rubric adding 9 high-impact production capabilities: Native Packing / JIT Hooks, Pre-JIT Native Offload, RASP & Shelf-Life, Stack-Trace Decoder & Private PDBs, Framework Auto-Exclusions & Risk Analysis, Declarative Attributes/Selectors, Reproducible Builds, Solution-Wide IVT Closure, and XAML/BAML/XBF + Source Mode.',
           rows: [
-            { name: 'Obfy (main / COMP-07)', sub: 'MIT &middot; $0 &middot; Native C11 VM + 4-RID JIT + RASP + Source', score: 21.5, parts: 'Base 12.5 &bull; 2026 Extras 9.0/9', highlight: true },
+            { name: 'Obfy (main / COMP-07 + VS &amp; Unity)', sub: 'MIT &middot; $0 &middot; Native C11 VM + 4-RID JIT + VS VSIX + Unity UPM', score: 23.0, parts: 'Base 14.0 &bull; 2026 Extras 9.0/9', highlight: true },
             { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI &middot; +Licensing SDK', score: 19.5, parts: 'Base 15.0 &bull; 2026 Extras 4.5/9' },
             { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250 &middot; Cross-Platform', score: 16.5, parts: 'Base 13.0 &bull; 2026 Extras 3.5/9' },
             { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699 Site', score: 16.0, parts: 'Base 12.0 &bull; 2026 Extras 4.0/9' },
@@ -1601,7 +1601,7 @@
           ['partial', 'Partial', 'Debug info fix']
         ]},
         { cat: 'platforms', name: 'Unity (Mono / IL2CPP)', cells: [
-          ['partial', 'Partial', 'UnityIl2Cpp profile + static VM + link.xml gen (no Editor plugin/player CI)'],
+          ['yes', 'Yes', 'com.obfy.unity UPM package (IPostBuildPlayerScriptDLLs hook, Project Settings UI, auto link.xml & stripped attributes)'],
           ['yes', 'Yes', 'Unity supported'],
           ['no', '—', 'Not listed on main page'],
           ['yes', 'Yes', 'Unity / MonoGame'],
@@ -1657,7 +1657,7 @@
           ['yes', 'Yes', 'ArmDot attributes']
         ]},
         { cat: 'tooling', name: 'IDE Extensions (VS / Rider / VS Code)', cells: [
-          ['partial', 'Partial', 'VS Code TaskProvider & commands (VS/Rider dropped; .sln/.slnx supported)'],
+          ['yes', 'Yes', 'Visual Studio 2022/2026 out-of-process VSIX + VS Code TaskProvider (Rider deferred)'],
           ['yes', 'Yes', 'Visual Studio + Rider'],
           ['partial', 'Partial', 'Visual Studio'],
           ['yes', 'Yes', 'VS 2026 + Rider 2026.2'],

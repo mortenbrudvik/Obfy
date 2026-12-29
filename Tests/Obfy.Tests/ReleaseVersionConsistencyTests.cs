@@ -120,6 +120,7 @@ public class ReleaseVersionConsistencyTests
         }
 
         EvaluateVersion("Src/Obfy.UI/Obfy.UI.csproj", "-p:SkipFrontendBuild=true").ShouldBe(VersionJsonVersion());
+        EvaluateVersion("Src/Obfy.VisualStudio/Obfy.VisualStudio.csproj").ShouldBe(VersionJsonVersion());
     }
 
     [Fact]

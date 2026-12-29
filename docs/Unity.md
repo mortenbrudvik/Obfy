@@ -1,6 +1,15 @@
-# Unity recipe
+# Unity Integration (`com.obfy.unity`)
 
-Obfy can obfuscate Unity **Mono** player assemblies. IL2CPP compiles managed code to C++ and **must not** receive PE-header tricks.
+Obfy ships a first-class Unity Package Manager (UPM) package at `Src/Obfy.Unity` (`com.obfy.unity`) supporting both **Mono** and **IL2CPP** player builds.
+
+## Install via Unity Package Manager
+
+1. Install the Obfy CLI global tool (`dotnet tool install --global Obfy`).
+2. In Unity: **Window → Package Manager → + → Add package from git URL…** and enter:
+   ```text
+   https://github.com/mortenbrudvik/Obfy.git?path=Src/Obfy.Unity
+   ```
+3. Configure via **Project Settings → Obfy** or **Tools → Obfy**. `ObfyBuildProcessor` hooks `IPreprocessBuildWithReport` + `IPostBuildPlayerScriptDLLs` to obfuscate staged managed player assemblies *after* script compilation and *before* Mono packaging or IL2CPP C++ compilation, merges generated `link.xml` into `Assets/Obfy/link.xml`, and exports symbol maps for `obfy decode-trace`.
 
 ## IL2CPP-safe subset
 

@@ -124,6 +124,25 @@ jobs:
         name: nuget-package
         path: ./artifacts/*.nupkg
 
+    - name: Upload Visual Studio VSIX extension
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: vsix-extension
+        path: Src/Obfy.VisualStudio/bin/Release/net8.0-windows/Obfy.VisualStudio.vsix
+
+    - name: Pack Unity UPM package
+      shell: pwsh
+      run: |
+        New-Item -ItemType Directory -Force -Path ./artifacts | Out-Null
+        tar -czf ./artifacts/com.obfy.unity.tgz -C Src/Obfy.Unity .
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Upload Unity UPM package
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: unity-upm-package
+        path: ./artifacts/com.obfy.unity.tgz
+
     - name: Generate Coverage Report
       run: |
         dotnet tool install -g dotnet-reportgenerator-globaltool --version 5.6.1

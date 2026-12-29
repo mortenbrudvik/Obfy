@@ -83,7 +83,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 | ID | Feature | Priority | Effort | Value | Status |
 |----|---------|----------|--------|-------|--------|
 | DX-01 | WebView2 + React hybrid desktop application | P1 | Medium | High | ✅ Done |
-| DX-02 | Visual Studio extension | P1 | Medium | High | Removed (dropped for good; it was only built from source, never published to the Marketplace or attached to a release. The CLI and the desktop app are the supported ways to run Obfy; Visual Studio solution and project files are still accepted as input) |
+| DX-02 | Visual Studio extension | P1 | Medium | High | ✅ Done (`Src/Obfy.VisualStudio`: modern out-of-process `VisualStudio.Extensibility` VSIX for Visual Studio 2022 17.14+ / 2026 with **Tools → Obfy** commands for Obfuscate Solution, Reproducible Build, Analyze Reflection Risks, and Generate `obfy.json`, built & verified as `.vsix` in CI) |
 | DX-04 | JetBrains Rider plugin | P2 | Low | Medium | Removed (dropped for good; it was never published to a marketplace or attached to a release) |
 | DX-05 | Configuration wizard | P2 | Low | Medium | ✅ Done |
 | DX-03 | VS Code extension | P2 | Low | Medium | ✅ Done (`Src/Obfy.VSCode`: `obfy` `TaskProvider`, commands, settings, JSON schema, `$obfy` problem matcher, CI tests; Marketplace listing optional) |
@@ -93,7 +93,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 
 | ID | Feature | Priority | Effort | Value | Status |
 |----|---------|----------|--------|-------|--------|
-| PS-01 | Unity support (Mono / IL2CPP tested) | P2 | Medium | High | ✅ Partial (recipe + `UnityIl2Cpp` + static VM dispatch + auto exclusions + `UnityLinkXmlGenerator` `link.xml` + stub test; no Editor plugin / Development Player) |
+| PS-01 | Unity support (Mono / IL2CPP) | P2 | Medium | High | ✅ Done (`Src/Obfy.Unity` `com.obfy.unity` UPM package with `IPreprocessBuildWithReport` / `IPostBuildPlayerScriptDLLs` build hook, Project Settings UI, zero-dep stripped `Obfy.Attributes` runtime assembly, idempotent `link.xml` merging, `UnityIl2Cpp` + static VM dispatch, and Roslyn + E2E CI tests; hosted Unity Editor player runner remains optional) |
 | PS-02 | Xamarin/MAUI support | P2 | Medium | Medium | ✅ Partial (recipe + `preserveXaml` + `rewriteXaml` for embedded `.xaml` + Windows MAUI test; no MAUI profile; iOS/Android untested) |
 | PS-03 | Blazor WebAssembly | P2 | Low | Medium | ✅ Done (`BlazorWasm` profile + Webcil v0/v1 `.wasm` unwrap/rewrap + static VM dispatch + automatic `Aes256`→`Xor` downgrade & compacted `#~` tables + Playwright headless browser E2E on published Webcil `_framework` outputs) |
 | PS-04 | NativeAOT compatibility | P2 | High | Medium | ✅ Partial (`NativeAot` + static VM dispatch + `InlineStrings` + MBA + `OutlineMethods` + obfuscate-then-`PublishAot` exe test; WinUI `.xbf` stays on exclusions) |

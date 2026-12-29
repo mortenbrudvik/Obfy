@@ -32,14 +32,14 @@ internal sealed class TargetFramework
 
     /// <summary>
     /// The targets Obfy documents as supported (docs/Competitive-Analysis.md, "Platform and framework support"):
-    /// .NET Core 3.x, .NET 6 to 10 (and 5, between them), .NET Framework 4.x (4.6.1 is the oldest a netstandard 2.0
+    /// .NET Core 3.x, .NET 6 to 11 (and 5, between them), .NET Framework 4.x (4.6.1 is the oldest a netstandard 2.0
     /// library can run on, 4.8 the newest) and .NET Standard. A netstandard library is checked on the runtimes that host it
     /// (<c>netstandard2.0@host</c>).
     /// </summary>
     public static readonly string[] Documented =
     {
-        "netcoreapp3.1", "net5.0", "net6.0", "net7.0", "net8.0", "net9.0", "net10.0", "net461", "net48",
-        "netstandard2.0@netcoreapp3.1", "netstandard2.0@net6.0", "netstandard2.0@net10.0", "netstandard2.0@net48"
+        "netcoreapp3.1", "net5.0", "net6.0", "net7.0", "net8.0", "net9.0", "net10.0", "net11.0", "net461", "net48",
+        "netstandard2.0@netcoreapp3.1", "netstandard2.0@net6.0", "netstandard2.0@net10.0", "netstandard2.0@net11.0", "netstandard2.0@net48"
     };
 
     /// <summary>The target, or null when this machine does not have what is needed to check it.</summary>

@@ -158,6 +158,34 @@ public static class RuntimeProfileGating
                 "Self-contained native packing requires a native RID (win-x64, win-arm64, linux-x64, osx-arm64), not 'portable'; disabling packing.selfContained.");
         }
 
+        if (settings.RuntimeProfile == RuntimeProfile.BlazorWasm)
+        {
+            if (settings.StringEncryption.Enabled &&
+                !settings.StringEncryption.InlineStrings &&
+                settings.StringEncryption.Algorithm == EncryptionAlgorithm.Aes256)
+            {
+                settings.StringEncryption.Algorithm = EncryptionAlgorithm.Xor;
+                warnings.Add(
+                    $"String encryption switched from AES-256 to XOR for {label}: System.Security.Cryptography.Aes is not supported on browser-wasm.");
+            }
+
+            if (settings.ConstantEncryption.Enabled &&
+                settings.ConstantEncryption.Algorithm == EncryptionAlgorithm.Aes256)
+            {
+                settings.ConstantEncryption.Algorithm = EncryptionAlgorithm.Xor;
+                warnings.Add(
+                    $"Constant encryption switched from AES-256 to XOR for {label}: System.Security.Cryptography.Aes is not supported on browser-wasm.");
+            }
+
+            if (settings.ResourceEncryption.Enabled &&
+                settings.ResourceEncryption.Algorithm == EncryptionAlgorithm.Aes256)
+            {
+                settings.ResourceEncryption.Algorithm = EncryptionAlgorithm.Xor;
+                warnings.Add(
+                    $"Resource encryption switched from AES-256 to XOR for {label}: System.Security.Cryptography.Aes is not supported on browser-wasm.");
+            }
+        }
+
         if (settings.SymbolRenaming.Enabled && settings.SymbolRenaming.RewriteXaml)
         {
             if (settings.RuntimeProfile is RuntimeProfile.UnityIl2Cpp or RuntimeProfile.BlazorWasm)

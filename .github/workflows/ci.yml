@@ -106,6 +106,9 @@ jobs:
     - name: Pack .NET tool
       run: dotnet pack Src/Obfy.Console/Obfy.Console.csproj --no-build -c Release -o ./artifacts
 
+    - name: Pack MSBuild package
+      run: dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -o ./artifacts
+
     - name: Upload NuGet package
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

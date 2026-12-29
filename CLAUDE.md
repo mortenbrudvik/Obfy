@@ -8,6 +8,7 @@ Obfy is a professional .NET obfuscation tool that protects C# assemblies and sou
 Obfy/
 ├── Src/
 │   ├── Obfy.Console/          # CLI entry point (System.CommandLine; builder, runner, planner, loader, renderer, Wizard/)
+│   ├── Obfy.MSBuild/          # MSBuild NuGet PackageReference integration (build/ + buildTransitive/ props & targets, bundled CLI)
 │   ├── Obfy.UI/               # WPF shell hosting WebView2; composition root
 │   │   ├── Views/             # ShellWindow (title bar, WebView2, native failure panel)
 │   │   ├── ViewModels/        # ShellViewModel (the only ViewModel)

@@ -242,10 +242,13 @@ public class AssemblyProcessor : IAssemblyProcessor
         var strongNameKey = AssemblySigner.TryLoadKey(context.Settings.Signing);
 
         var metadataFlags = OutputMetadataFlags;
-        if (context.Settings.Metadata.PruneUnusedMetadata || context.MetadataPruned)
+        if (context.Settings.Metadata.PruneUnusedMetadata ||
+            context.MetadataPruned ||
+            context.Settings.RuntimeProfile == RuntimeProfile.BlazorWasm ||
+            webcilMetadata is not null)
         {
-            // Compact definition tables when metadata pruning deleted rows; keeping Preserve*Rids
-            // forces dnlib to pad holes with "{guid}" ghost types and "m000001" dummy methods.
+            // Compact definition tables (#~ without MethodPtr / #-) when metadata pruning deleted rows,
+            // and for Blazor WebAssembly / Webcil outputs where Mono WASM mishandles MethodPtr indirection.
             metadataFlags &= ~PrunedDefinitionRidFlags;
         }
         else if (context.FieldMetadataPruned)

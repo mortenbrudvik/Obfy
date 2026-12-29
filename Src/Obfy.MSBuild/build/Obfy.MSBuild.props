@@ -1,0 +1,15 @@
+<Project>
+
+  <PropertyGroup>
+    <ObfyEnabled Condition="'$(ObfyEnabled)' == '' And '$(Configuration)' == 'Release'">true</ObfyEnabled>
+    <ObfyEnabled Condition="'$(ObfyEnabled)' == ''">false</ObfyEnabled>
+    <ObfyLevel Condition="'$(ObfyLevel)' == ''">Standard</ObfyLevel>
+    <ObfyIncremental Condition="'$(ObfyIncremental)' == ''">false</ObfyIncremental>
+    <ObfyPreservePublic Condition="'$(ObfyPreservePublic)' == ''">false</ObfyPreservePublic>
+    <ObfyDryRun Condition="'$(ObfyDryRun)' == ''">false</ObfyDryRun>
+    <ObfyVerbose Condition="'$(ObfyVerbose)' == ''">false</ObfyVerbose>
+    <ObfyNoLogo Condition="'$(ObfyNoLogo)' == ''">true</ObfyNoLogo>
+    <ObfyBundledToolDll Condition="'$(ObfyBundledToolDll)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)../tools/net10.0/obfy.dll'))</ObfyBundledToolDll>
+  </PropertyGroup>
+
+</Project>

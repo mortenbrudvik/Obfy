@@ -26,6 +26,7 @@ namespace Obfy.Tests;
 public class FrameworkReferencesTests
 {
     private const string PublicKeyToken = "b03f5f7f11d50a3a";
+    private const string EcmaPublicKeyToken = "b77a5c561934e089";
 
     private static ModuleDefUser ModuleWithCorlib(string corlibName, Version version, string token = PublicKeyToken)
     {
@@ -86,10 +87,21 @@ public class FrameworkReferencesTests
     [InlineData("mscorlib", "4.0.0.0", "System.Threading", "Interlocked", "mscorlib", "4.0.0.0")]
     [InlineData("netstandard", "2.0.0.0", "System.Threading", "Interlocked", "netstandard", "2.0.0.0")]
     [InlineData("System.Private.CoreLib", "8.0.0.0", "System.Threading", "Interlocked", "System.Private.CoreLib", "8.0.0.0")]
+    // .NET 11 (two-digit major >= 11)
+    [InlineData("System.Runtime", "11.0.0.0", "System", "DllNotFoundException", "System.Runtime.InteropServices", "11.0.0.0")]
+    [InlineData("System.Runtime", "11.0.0.0", "System.Runtime.InteropServices", "Marshal", "System.Runtime.InteropServices", "11.0.0.0")]
+    [InlineData("System.Runtime", "11.0.0.0", "System.IO", "File", "System.Runtime", "11.0.0.0")]
+    [InlineData("System.Runtime", "11.0.0.0", "System.Runtime.InteropServices", "RuntimeInformation", "System.Runtime", "11.0.0.0")]
+    [InlineData("System.Runtime", "11.0.0.0", "System.Security.Cryptography", "SHA256", "System.Security.Cryptography", "11.0.0.0")]
+    [InlineData("System.Runtime", "11.0.0.0", "System.Security.Cryptography", "ICryptoTransform", "System.Security.Cryptography", "11.0.0.0")]
+    [InlineData("System.Runtime", "11.0.0.0", "System.Threading", "Interlocked", "System.Threading", "11.0.0.0")]
+    [InlineData("System.Private.CoreLib", "11.0.0.0", "System.Security.Cryptography", "Aes", "System.Security.Cryptography", "11.0.0.0")]
+    [InlineData("System.Private.CoreLib", "11.0.0.0", "System.IO.Compression", "DeflateStream", "System.IO.Compression", "11.0.0.0")]
+    [InlineData("System.Private.CoreLib", "11.0.0.0", "System.Runtime.Loader", "AssemblyLoadContext", "System.Runtime.Loader", "11.0.0.0")]
     public void Type_ScopesTheReferenceByCoreLibraryAndVersion(
         string corlib, string corlibVersion, string ns, string name, string expectedScope, string expectedVersion)
     {
-        var token = corlib == "mscorlib" ? "b77a5c561934e089" : corlib == "netstandard" ? "cc7b13ffcd2ddd51" : PublicKeyToken;
+        var token = corlib == "mscorlib" ? EcmaPublicKeyToken : corlib == "netstandard" ? "cc7b13ffcd2ddd51" : PublicKeyToken;
         var module = ModuleWithCorlib(corlib, Version.Parse(corlibVersion), token);
 
         var type = FrameworkReferences.Type(module, ns, name);
@@ -101,7 +113,10 @@ public class FrameworkReferencesTests
         scope.Name.String.ShouldBe(expectedScope);
         scope.Version.ShouldBe(Version.Parse(expectedVersion));
         if (scope.Name.String != corlib)
-            scope.PublicKeyOrToken.Token.ToString().ShouldBe(token);
+        {
+            var expectedToken = scope.Name.String == "System.IO.Compression" ? EcmaPublicKeyToken : token;
+            scope.PublicKeyOrToken.Token.ToString().ShouldBe(expectedToken);
+        }
     }
 
     [Fact]
@@ -129,11 +144,13 @@ public class FrameworkReferencesTests
     }
 
     [Theory]
+    [InlineData("System.Runtime", "11.0.0.0", null, true, true, true)]
     [InlineData("System.Runtime", "10.0.0.0", null, true, true, true)]
     [InlineData("System.Runtime", "6.0.0.0", null, true, true, true)]
     [InlineData("System.Runtime", "5.0.0.0", null, true, false, true)]
     [InlineData("System.Runtime", "4.2.2.0", null, true, false, true)]
     [InlineData("System.Runtime", "4.2.1.0", null, false, false, true)]
+    [InlineData("System.Private.CoreLib", "11.0.0.0", null, true, true, true)]
     [InlineData("System.Private.CoreLib", "8.0.0.0", null, true, true, true)]
     [InlineData("System.Private.CoreLib", "4.0.0.0", null, false, false, true)]
     [InlineData("netstandard", "2.0.0.0", null, false, false, true)]
@@ -169,6 +186,7 @@ public class FrameworkReferencesTests
     #region Injected code that depends on the target
 
     [Theory]
+    [InlineData("System.Runtime", "11.0.0.0", true)]
     [InlineData("System.Runtime", "10.0.0.0", true)]
     [InlineData("System.Runtime", "6.0.0.0", true)]
     [InlineData("System.Runtime", "5.0.0.0", false)]
@@ -200,6 +218,7 @@ public class FrameworkReferencesTests
     }
 
     [Theory]
+    [InlineData("System.Runtime", "11.0.0.0", null, "get_ProcessArchitecture")]
     [InlineData("System.Runtime", "10.0.0.0", null, "get_ProcessArchitecture")]
     [InlineData("System.Runtime", "6.0.0.0", null, "get_ProcessArchitecture")]
     [InlineData("netstandard", "2.0.0.0", null, "get_ProcessArchitecture")]
@@ -257,6 +276,9 @@ public class FrameworkReferencesTests
     [TargetFrameworkFact("net10.0")]
     public Task Net10_ProtectedOutput_ResolvesOnTheTarget() => AssertTargetAsync("net10.0");
 
+    [TargetFrameworkFact("net11.0")]
+    public Task Net11_ProtectedOutput_ResolvesOnTheTarget() => AssertTargetAsync("net11.0");
+
     [TargetFrameworkFact("net461")]
     public Task Net461_ProtectedOutput_ResolvesOnTheTarget() => AssertTargetAsync("net461");
 
@@ -271,6 +293,9 @@ public class FrameworkReferencesTests
 
     [TargetFrameworkFact("netstandard2.0@net10.0")]
     public Task NetStandard20_ProtectedOutput_ResolvesOnNet10() => AssertTargetAsync("netstandard2.0@net10.0");
+
+    [TargetFrameworkFact("netstandard2.0@net11.0")]
+    public Task NetStandard20_ProtectedOutput_ResolvesOnNet11() => AssertTargetAsync("netstandard2.0@net11.0");
 
     [TargetFrameworkFact("netstandard2.0@net48")]
     public Task NetStandard20_ProtectedOutput_ResolvesOnNet48() => AssertTargetAsync("netstandard2.0@net48");

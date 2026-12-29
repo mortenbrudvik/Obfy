@@ -43,6 +43,10 @@ public sealed class ProtectedConsoleStartupTests : IClassFixture<BuiltFixtures>
         "VirtualizationWithRenaming"
     };
 
+    [SdkRuntimeTheory("net11.0", windowsOnly: true)]
+    [MemberData(nameof(Protections))]
+    public Task Net11_HelloConsole_StartsAndPrints(string protection) => AssertHelloStartsAsync("net11.0", protection);
+
     [SdkRuntimeTheory("net10.0", windowsOnly: true)]
     [MemberData(nameof(Protections))]
     public Task Net10_HelloConsole_StartsAndPrints(string protection) => AssertHelloStartsAsync("net10.0", protection);
@@ -78,6 +82,9 @@ public sealed class ProtectedConsoleStartupTests : IClassFixture<BuiltFixtures>
     [SdkRuntimeTheory("net461", windowsOnly: true)]
     [MemberData(nameof(Protections))]
     public Task Net461_HelloConsole_StartsAndPrints(string protection) => AssertHelloStartsAsync("net461", protection);
+
+    [SdkRuntimeFact("net11.0", windowsOnly: true)]
+    public Task Net11_RichConsole_WithEveryTechnique_RunsLikeTheOriginal() => AssertRichRunsLikeTheOriginalAsync("net11.0");
 
     [SdkRuntimeFact("net10.0", windowsOnly: true)]
     public Task Net10_RichConsole_WithEveryTechnique_RunsLikeTheOriginal() => AssertRichRunsLikeTheOriginalAsync("net10.0");

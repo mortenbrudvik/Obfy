@@ -94,12 +94,38 @@ public class RuntimeProfileGatingTests
     [InlineData(RuntimeProfile.BlazorWasm)]
     public void Apply_KeepsVirtualizationEnabledOnRestrictedProfiles(RuntimeProfile profile)
     {
-        var settings = new ObfySettings { RuntimeProfile = profile, Virtualization = { Enabled = true } };
+        var settings = new ObfySettings
+        {
+            RuntimeProfile = profile,
+            StringEncryption = { Enabled = false },
+            Virtualization = { Enabled = true }
+        };
         var context = PipelineContext.ForAssembly(new dnlib.DotNet.ModuleDefUser("t"), settings);
         RuntimeProfileGating.Apply(settings, context);
         settings.Virtualization.Enabled.ShouldBeTrue();
         context.Warnings.ShouldBeEmpty();
         RuntimeProfileGating.AllowsManagedVm(profile).ShouldBeTrue();
+    }
+
+    [Fact]
+    public void Apply_DowngradesAes256ToXorOnBlazorWasm()
+    {
+        var settings = new ObfySettings
+        {
+            RuntimeProfile = RuntimeProfile.BlazorWasm,
+            StringEncryption = { Enabled = true, Algorithm = EncryptionAlgorithm.Aes256 },
+            ConstantEncryption = { Enabled = true, Algorithm = EncryptionAlgorithm.Aes256 },
+            ResourceEncryption = { Enabled = true, Algorithm = EncryptionAlgorithm.Aes256 }
+        };
+        var context = PipelineContext.ForAssembly(new dnlib.DotNet.ModuleDefUser("t"), settings);
+
+        RuntimeProfileGating.Apply(settings, context);
+
+        settings.StringEncryption.Algorithm.ShouldBe(EncryptionAlgorithm.Xor);
+        settings.ConstantEncryption.Algorithm.ShouldBe(EncryptionAlgorithm.Xor);
+        settings.ResourceEncryption.Algorithm.ShouldBe(EncryptionAlgorithm.Xor);
+        context.Warnings.Count.ShouldBe(3);
+        context.Warnings.ShouldAllBe(w => w.Contains("AES-256 to XOR", StringComparison.Ordinal) && w.Contains("browser-wasm", StringComparison.Ordinal));
     }
 
     [Fact]

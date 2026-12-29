@@ -1,0 +1,42 @@
+<Project>
+
+  <Target Name="ObfyObfuscate"
+          AfterTargets="Build"
+          Condition="'$(ObfyEnabled)' == 'true' And '$(DesignTimeBuild)' != 'true' And '$(IsCrossTargetingBuild)' != 'true' And Exists('$(TargetPath)')">
+    <PropertyGroup>
+      <_ObfyEffectiveConfig Condition="'$(ObfyConfig)' != ''">$(ObfyConfig)</_ObfyEffectiveConfig>
+      <_ObfyEffectiveConfig Condition="'$(_ObfyEffectiveConfig)' == '' And Exists('$(MSBuildProjectDirectory)/obfy.json')">$([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', 'obfy.json'))</_ObfyEffectiveConfig>
+
+      <_ObfyEffectiveOutputDir Condition="'$(ObfyOutputDir)' != ''">$([System.String]::Copy('$(ObfyOutputDir)').TrimEnd('\').TrimEnd('/'))</_ObfyEffectiveOutputDir>
+      <_ObfyEffectiveOutputDir Condition="'$(_ObfyEffectiveOutputDir)' == ''">$([System.IO.Path]::GetDirectoryName('$(TargetPath)'))</_ObfyEffectiveOutputDir>
+
+      <_ObfyArgs>&quot;$(TargetPath)&quot;</_ObfyArgs>
+      <_ObfyArgs Condition="'$(_ObfyEffectiveConfig)' != ''">$(_ObfyArgs) -c &quot;$(_ObfyEffectiveConfig)&quot;</_ObfyArgs>
+      <_ObfyArgs Condition="'$(_ObfyEffectiveConfig)' == ''">$(_ObfyArgs) -l $(ObfyLevel)</_ObfyArgs>
+      <_ObfyArgs>$(_ObfyArgs) -o &quot;$(_ObfyEffectiveOutputDir)&quot;</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyMapFile)' != ''">$(_ObfyArgs) --map &quot;$(ObfyMapFile)&quot;</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyReportFile)' != ''">$(_ObfyArgs) --report &quot;$(ObfyReportFile)&quot;</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyIncremental)' == 'true'">$(_ObfyArgs) --incremental</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyPreservePublic)' == 'true'">$(_ObfyArgs) --preserve-public</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyDryRun)' == 'true'">$(_ObfyArgs) --dry-run</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyVerbose)' == 'true'">$(_ObfyArgs) --verbose</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyNoLogo)' == 'true'">$(_ObfyArgs) --no-logo</_ObfyArgs>
+      <_ObfyArgs Condition="'$(ObfyExtraArgs)' != ''">$(_ObfyArgs) $(ObfyExtraArgs)</_ObfyArgs>
+
+      <_ObfyMapDir Condition="'$(ObfyMapFile)' != ''">$([System.IO.Path]::GetDirectoryName($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(ObfyMapFile)'))))</_ObfyMapDir>
+      <_ObfyReportDir Condition="'$(ObfyReportFile)' != ''">$([System.IO.Path]::GetDirectoryName($([System.IO.Path]::Combine('$(MSBuildProjectDirectory)', '$(ObfyReportFile)'))))</_ObfyReportDir>
+
+      <_ObfyCommand Condition="'$(ObfyCli)' != ''">$(ObfyCli) $(_ObfyArgs)</_ObfyCommand>
+      <_ObfyCommand Condition="'$(_ObfyCommand)' == '' And Exists('$(ObfyBundledToolDll)')">dotnet exec &quot;$(ObfyBundledToolDll)&quot; $(_ObfyArgs)</_ObfyCommand>
+      <_ObfyCommand Condition="'$(_ObfyCommand)' == ''">obfy $(_ObfyArgs)</_ObfyCommand>
+    </PropertyGroup>
+
+    <MakeDir Directories="$(_ObfyEffectiveOutputDir)" Condition="'$(_ObfyEffectiveOutputDir)' != '' And !Exists('$(_ObfyEffectiveOutputDir)')" />
+    <MakeDir Directories="$(_ObfyMapDir)" Condition="'$(_ObfyMapDir)' != '' And !Exists('$(_ObfyMapDir)')" />
+    <MakeDir Directories="$(_ObfyReportDir)" Condition="'$(_ObfyReportDir)' != '' And !Exists('$(_ObfyReportDir)')" />
+
+    <Message Importance="high" Text="Obfy: obfuscating $(TargetPath)" />
+    <Exec Command="$(_ObfyCommand)" WorkingDirectory="$(MSBuildProjectDirectory)" />
+  </Target>
+
+</Project>

@@ -95,7 +95,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 |----|---------|----------|--------|-------|--------|
 | PS-01 | Unity support (Mono / IL2CPP tested) | P2 | Medium | High | ✅ Partial (recipe + `UnityIl2Cpp` + static VM dispatch + auto exclusions + `UnityLinkXmlGenerator` `link.xml` + stub test; no Editor plugin / Development Player) |
 | PS-02 | Xamarin/MAUI support | P2 | Medium | Medium | ✅ Partial (recipe + `preserveXaml` + `rewriteXaml` for embedded `.xaml` + Windows MAUI test; no MAUI profile; iOS/Android untested) |
-| PS-03 | Blazor WebAssembly | P2 | Low | Medium | ✅ Partial (recipe + `BlazorWasm` + Webcil v0/v1 `.wasm` unwrap/rewrap + static VM dispatch + published `_framework` test; no real browser E2E) |
+| PS-03 | Blazor WebAssembly | P2 | Low | Medium | ✅ Done (`BlazorWasm` profile + Webcil v0/v1 `.wasm` unwrap/rewrap + static VM dispatch + automatic `Aes256`→`Xor` downgrade & compacted `#~` tables + Playwright headless browser E2E on published Webcil `_framework` outputs) |
 | PS-04 | NativeAOT compatibility | P2 | High | Medium | ✅ Partial (`NativeAot` + static VM dispatch + `InlineStrings` + MBA + `OutlineMethods` + obfuscate-then-`PublishAot` exe test; WinUI `.xbf` stays on exclusions) |
 
 ### Utility features
@@ -134,11 +134,11 @@ v2.1.0 shipped **all 45/45 `OBF-001`..`OBF-045` items** and **all 18/18 `AUD-001
 
 ### Testing: remaining coverage gaps
 
-Engine, Wave 1–12C suites, and SDK fixtures (WPF including `WpfRewriteTests`, console, WinForms, examples, merge, Unity stub) run on default CI. FlaUI/Playwright (`QT-04`, `Category=UI`) runs on the Windows CI job. Coverage CI is wired (`QT-03`). Platform tests run from `platform.yml` (NativeAOT on pull requests; the full set weekly). Remaining: `.NET 11` startup scenario test, Unity Development Player, Blazor browser E2E, and MAUI iOS/Android. Plan: [Testing-Roadmap.md](Testing-Roadmap.md).
+Engine, Wave 1–15 suites, and SDK fixtures (WPF including `WpfRewriteTests`, console, WinForms, examples, `Obfy.MSBuild` `PackageReference`, merge, Unity stub) run on default CI. `ProtectedConsoleStartupTests` and `FrameworkReferencesTests` cover `net461`–`net11.0` (each runs wherever its runtime/reference pack is installed). FlaUI/Playwright (`QT-04`, `Category=UI`) runs on the Windows CI job. Coverage CI is wired (`QT-03`). Platform tests run from `platform.yml` (NativeAOT on pull requests; the full set including Blazor WASM headless browser E2E weekly). Remaining: Unity Development Player and MAUI iOS/Android. Plan: [Testing-Roadmap.md](Testing-Roadmap.md).
 
 ### PS-01 / PS-02 / PS-03 / PS-04: real platform & player tests
 
-`TR-30`–`TR-33` plus Waves 3–10 landed Webcil v0/v1 `.wasm`, `UnityLinkXmlGenerator`, automatic Unity/Blazor exclusions, `RewriteXaml` (BAML + `.xaml`), and reflection-free static VM dispatch across all 4 profiles. Do not claim first-class Unity/MAUI/Blazor support until real Unity Development Player, published Blazor browser E2E, and MAUI iOS/Android jobs exist.
+`TR-30`–`TR-33` plus Waves 3–10 landed Webcil v0/v1 `.wasm`, `UnityLinkXmlGenerator`, automatic Unity/Blazor exclusions, `RewriteXaml` (BAML + `.xaml`), reflection-free static VM dispatch across all 4 profiles, and real headless browser E2E verification for published Blazor Webcil `.wasm` (`PS-03`). Do not claim first-class Unity or iOS/Android MAUI support until real Unity Development Player and MAUI iOS/Android jobs exist.
 
 ### Stretch / future ideas (unscheduled)
 
@@ -147,7 +147,6 @@ Engine, Wave 1–12C suites, and SDK fixtures (WPF including `WpfRewriteTests`, 
 - **Floating-point & ARM64 `NativeOffload`** (`NativeOffload` currently targets x64 pure static primitive integer leaf methods).
 - **Single-file self-contained native bundle** (`SelfContained` currently uses an adjacent `dotnet_root` / `runtime/` folder).
 - **External dumper resistance** (`PF-19`: in-process `dbghelp`/`dbgcore` patches do not block ProcDump, Task Manager, or `ReadProcessMemory`).
-- **MSBuild `PackageReference`** (in-graph build task beyond documented `Exec` snippets).
 
 ---
 
@@ -180,11 +179,12 @@ PF-11, PF-17, PF-16, UF-03 are implemented.
 
 | Feature | Notes |
 |---------|-------|
-| `.NET 11` startup matrix | Add `net11.0` to `ProtectedConsoleStartupTests` |
-| PS-01 Unity | Real Mono + IL2CPP Development Player tests (beyond stub + `link.xml`) |
-| DX-03 VS Code | TaskProvider and marketplace path beyond the stub |
-| PS-03 Blazor WASM | Browser E2E test on published Webcil `_framework` outputs |
-| PS-02 MAUI | iOS/Android test projects |
+| `.NET 11` startup matrix | ✅ Wired (`net11.0` + `netstandard2.0@net11.0` in `ProtectedConsoleStartupTests` and `FrameworkReferencesTests`; runs automatically when `.NET 11` SDK/runtime is installed) |
+| `Obfy.MSBuild` `PackageReference` | ✅ Done (`Src/Obfy.MSBuild` NuGet package with `build/` & `buildTransitive/` props/targets, bundled CLI, unit & E2E scenario tests, CI pack) |
+| PS-03 Blazor WASM | ✅ Done (Playwright headless browser E2E on published Webcil `_framework` `.wasm` outputs + automatic `Aes256`→`Xor` & compacted `#~` tables) |
+| DX-03 VS Code | ✅ Done (`Src/Obfy.VSCode` `TaskProvider`, commands, settings, CI tests; Marketplace listing optional) |
+| PS-01 Unity | Real Mono + IL2CPP Development Player tests (beyond stub + `link.xml`; requires Unity Editor runtime) |
+| PS-02 MAUI | iOS/Android test projects (requires macOS Xcode / Android SDK toolchains) |
 | Stretch protections | WinUI `.xbf` v2 rewriting, POSIX/ARM64 JIT hooks, floating-point/ARM64 `NativeOffload`, single-file self-contained bundle, external dumper resistance (`PF-19`) |
 
 ---

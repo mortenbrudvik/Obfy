@@ -113,7 +113,7 @@ int obfy_validate_overlay_header(
     return 1;
 }
 
-int obfy_jit_table_magic_valid(uint32_t magic)
+int jit_table_magic_valid(uint32_t magic)
 {
     /* Avoid emitting contiguous "OJT1" bytes in .text under /O2 or -O2. */
     volatile uint32_t mask = 0xA55A3C71u;

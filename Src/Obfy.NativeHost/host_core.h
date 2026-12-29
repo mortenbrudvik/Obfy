@@ -138,7 +138,7 @@ int obfy_validate_overlay_header(
     uint64_t file_size,
     uint64_t overlay_offset);
 
-int obfy_jit_table_magic_valid(uint32_t magic);
+int jit_table_magic_valid(uint32_t magic);
 int obfy_jit_compare_entries(const void *lhs, const void *rhs);
 const ObfyJitMethodEntry *obfy_jit_find_entry(
     const ObfyJitMethodEntry *entries,

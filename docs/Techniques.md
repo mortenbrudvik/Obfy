@@ -13,7 +13,7 @@ Obfy applies techniques in a specific order (priority):
 | 11 | Constant Encryption | Stateless 4-round ARX (`Xor`) or `.cctor`-cached (`Aes256`) constants + opt-in Int32 binary arithmetic MBA & Int32/Int64 constant-splitting MBA |
 | 15 | Resource Encryption | Encrypted embedded resources with hashed names, per-resource keys, and `OBF-016` key bridge |
 | 18 | Anti-Debug | Targeted cross-platform debugger/profiler/hook checks (500ms throttle) + opt-in `antiDebugStealth` |
-| 19 | Anti-Dump | Expanded PE header wipe; atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch (Windows x86/x64/ARM64) |
+| 19 | Anti-Dump | Expanded PE header wipe; atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch; Windows process DACL hardening (`advapi32!SetSecurityInfo`) & `SetErrorMode` (Windows x86/x64/ARM64) |
 | 20 | Anti-Decompiler | Live-method `Filter`/`endfilter` IL + dead `Switch` loops, junk types, SuppressIldasm, decoy attributes |
 | 21 | Watermark | Pinned `WatermarkAttribute` or opt-in `steganographic` HMAC-SHA256 `HasFieldRVA` blob |
 | 22 | Anti-Tamper | Per-build marker, metadata/RVA patch, Authenticode-safe SHA-256, `OBF-016` bridge, opt-in `verifyInMemoryIl` |
@@ -612,7 +612,14 @@ Wipes expanded in-memory PE header fields at module load so dumpers that reconst
 - **x86:** `31 C0 C2 1C 00` (via `WriteInt64`)
 - **ARM64:** `mov w0, #0; ret` (via `WriteInt64`)
 
-After patching, `FlushInstructionCache` runs and page protection is restored. `VirtualProtect` failure or unloaded `dbgcore.dll` skips the write; missing modules and non-Windows throws are caught so the app still starts. External dumpers (ProcDump, Task Manager, other processes' `MiniDumpWriteDump`) and raw `ReadProcessMemory` are unaffected.
+After patching, `FlushInstructionCache` runs and page protection is restored. `VirtualProtect` failure or unloaded `dbgcore.dll` skips the write; missing modules and non-Windows throws are caught so the app still starts.
+
+In addition, `<AntiDump>.HardenExternalAccess` applies **user-mode external dumper resistance** on Windows (`PF-19`):
+- Replaces the current process kernel object's DACL with a protected DACL via `advapi32!SetSecurityInfo` (`D:P(A;;0x00101000;;;WD)`, encoded via `InlineStringEmitter` with zero plaintext `ldstr` and `LocalFree` in `finally`), retaining only `SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION` so parent process wait/exit-code checks continue working while non-elevated external callers fail `OpenProcess(PROCESS_VM_READ)` / `PROCESS_VM_WRITE` / `PROCESS_DUP_HANDLE` with `ERROR_ACCESS_DENIED`.
+- Suppresses Windows Error Reporting crash-dump dialogs via `kernel32!SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX)`.
+- In native-packed apps (`Obfy.NativeHost`), `run_native_anti_debug` additionally disables CoreCLR diagnostic/minidump hooks (`DOTNET_EnableDiagnostics=0`), sets `RLIMIT_CORE=0` on Linux/macOS (alongside `PR_SET_DUMPABLE=0` / `PT_DENY_ATTACH`), and sets `SetErrorMode` on Windows.
+
+**Honest boundary:** User-mode protections cannot block elevated processes holding `SeDebugPrivilege` (e.g. Administrator ProcDump / Task Manager) or kernel-mode memory dumpers.
 
 PE32 vs PE32+ data-directory layouts are selected from the optional-header magic. Enabled in the Aggressive preset. Gated off `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`.
 

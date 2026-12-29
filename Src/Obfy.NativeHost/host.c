@@ -183,7 +183,7 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
         return 0;
 
     memcpy(&hdr, plain, sizeof(hdr));
-    if (!obfy_jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
+    if (!jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
     {
         SecureZeroMemory(&hdr, sizeof(hdr));
         return 0;
@@ -867,6 +867,7 @@ static int run_native_anti_debug(void)
         }
     }
 
+    (void)SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
     return 1;
 }
 
@@ -1514,7 +1515,7 @@ static int resolve_bundle_cache_dir_w(const char hex16[17], wchar_t *out_dir, si
     }
 
     if (!copy_trimmed_dir_w(out_dir, out_cap, base) ||
-        !path_append_w(out_dir, out_cap, L"Obfy") ||
+        !path_append_w(out_dir, out_cap, L".dotnet-rt") ||
         !ensure_dir_exists_w(out_dir) ||
         !path_append_w(out_dir, out_cap, L"rt") ||
         !ensure_dir_exists_w(out_dir))

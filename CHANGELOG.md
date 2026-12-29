@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added user-mode external dumper resistance (`PF-19`): `<AntiDump>.HardenExternalAccess` applies a protected Windows process DACL via `advapi32!SetSecurityInfo` (blocking non-elevated external `OpenProcess(PROCESS_VM_READ)` while preserving `SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION`) and `SetErrorMode` crash-dump suppression with zero `ldstr` instructions, alongside `RLIMIT_CORE=0` (Linux/macOS) and `SetErrorMode` (Windows) in `Obfy.NativeHost` (elevated `SeDebugPrivilege` / kernel dumpers remain outside user-mode boundaries)
 - Extended `protection.nativeOffload` with scalar floating-point (`float`/`R4` and `double`/`R8` SSE2 lowering, NaN-accurate comparisons, and mixed int/FP ABI calling conventions) and a pure-C# ARM64 (AAPCS64) emitter (`Arm64Assembler`, `IlToArm64Compiler`, `NativeOffloadAbi.Arm64`, and 3-ABI `Win64`+`SysVAmd64`+`Arm64` runtime dispatch)
 - Added single-file self-contained native bundling (`packing.singleFileBundle`): embeds a SHA-256-authenticated, DEFLATE-compressed `OBB1` .NET runtime archive inside the native executable (`OBFY_FLAG_SINGLE_FILE_BUNDLE` / `OBR1`) and extracts it once to a content-addressed local cache via pure-C inflate in `Obfy.NativeHost`
 - Extended `protection.jitHookMethodEncryption` (`ICorJitCompiler::compileMethod` on-demand IL decryption) to all 4 native packing RIDs (`win-x64`, `win-arm64`, `linux-x64`, and `osx-arm64`) in `host.c` and `host_posix.c`

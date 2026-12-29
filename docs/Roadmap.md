@@ -23,7 +23,7 @@ Assembly pipeline (priority order):
 | 11 | Constant encryption (stateless 4-round ARX in `Xor` mode, `.cctor`-cached `Aes256`, opt-in randomized multi-level `Int32`/`Int64` MBA covering `+`, `-`, `*`, `^`, `&`, `|`) | Done (`v2.1.0`) |
 | 15 | Resource encryption (hashed resource names, per-resource SHA-256 keys) | Done (`v2.1.0`) |
 | 18 | Anti-debug (targeted threshold + 500ms throttle, `kernel32`/`ntdll` `ProcessDebugObjectHandle`/`ProcessDebugFlags`, Linux `TracerPid`, macOS `sysctl`, `DOTNET_STARTUP_HOOKS`, opt-in `antiDebugStealth`) | Done (`v2.1.0`) |
-| 19 | Anti-dump (expanded PE wipe + atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch, Windows x86/x64/ARM64) | Done (`v2.1.0`; v1 in 1.3.0) |
+| 19 | Anti-dump (expanded PE wipe + atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch + Windows process DACL hardening & `SetErrorMode`, Windows x86/x64/ARM64) | Done (`v2.1.0` + Wave 16) |
 | 20 | Anti-decompiler (live-method `filter`/dead `switch`/irreducible loops, optional junk types, `SuppressIldasm`, decoy attributes) | Done (`v2.1.0`) |
 | 21 | Watermark (`WatermarkAttribute` or opt-in `steganographic` HMAC-SHA256 `HasFieldRVA` payload) | Done (`v2.1.0`) |
 | 22 | Anti-tamper (SHA-256, Authenticode exclusion, integrity-bound key bridge, opt-in `verifyInMemoryIl`, host digest forwarding) | Done (`v2.1.0`) |
@@ -37,7 +37,7 @@ Assembly pipeline (priority order):
 
 Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEncryptor`, `SourceControlFlowObfuscator`, `SourceAntiDebug`, `SourceSymbolRenamer`, `SourceMetadataRemoval`) with `.csproj`-aware `SourceProjectContext`. `[Obfuscation]` is honored in assembly mode and across source passes (except `SourceMetadataRemoval`, which strips documentation/comments/regions directly).
 
-**Still true (honest caveats):** `MethodEncryption` still skips generics (managed mode uses Windows `VirtualProtect`; `jitHookMethodEncryption` now supports all 4 native packing RIDs: `win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`). `AntiDump`'s `MiniDumpWriteDump` patch is in-process Windows x86/x64/ARM64 (`dbghelp.dll` + `dbgcore.dll`) — external dumpers (ProcDump, Task Manager, `ReadProcessMemory`) remain unaffected. `NativeOffload` is experimental opt-in x64 + ARM64 pure static primitive integer & scalar `float`/`double` leaf code. `RewriteXaml` handles WPF BAML, embedded `.xaml`, and WinUI/UWP `.xbf` v2 binary resources (`XbfDocument` + loose `.xbf` helper). `Packing.SelfContained` supports both an adjacent `dotnet_root` / `runtime/` directory and single-file compressed runtime bundling (`packing.singleFileBundle`). Unity / MAUI iOS & Android remain recipes and CLI workflows rather than Editor plugins or mobile device CI jobs.
+**Still true (honest caveats):** `MethodEncryption` still skips generics (managed mode uses Windows `VirtualProtect`; `jitHookMethodEncryption` now supports all 4 native packing RIDs: `win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`). `AntiDump` combines PE-header wiping, in-process `dbghelp`/`dbgcore` `MiniDumpWriteDump` patching, and Windows process DACL hardening (`advapi32!SetSecurityInfo`) + `SetErrorMode` (blocking non-elevated external `OpenProcess(PROCESS_VM_READ)` dumpers, alongside `RLIMIT_CORE=0` / `PR_SET_DUMPABLE=0` / `DOTNET_EnableDiagnostics=0` in `Obfy.NativeHost`); elevated processes with `SeDebugPrivilege` or kernel dumpers remain outside user-mode boundaries. `NativeOffload` is experimental opt-in x64 + ARM64 pure static primitive integer & scalar `float`/`double` leaf code. `RewriteXaml` handles WPF BAML, embedded `.xaml`, and WinUI/UWP `.xbf` v2 binary resources (`XbfDocument` + loose `.xbf` helper). `Packing.SelfContained` supports both an adjacent `dotnet_root` / `runtime/` directory and single-file compressed runtime bundling (`packing.singleFileBundle`). Unity / MAUI iOS & Android remain recipes and CLI workflows rather than Editor plugins or mobile device CI jobs.
 
 ---
 
@@ -62,7 +62,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 | PF-02 | Constant encryption | P0 | Low | Medium | ✅ Done |
 | PF-03 | Anti-tamper detection | P1 | Medium | High | ✅ Done |
 | PF-04 | Anti-decompiler | P1 | Medium | Medium | ✅ Done |
-| PF-05 | Anti-dump PE-header wipe | P2 | Medium | Medium | ✅ Done (expanded wipe + `dbghelp`/`dbgcore` x86/x64/ARM64; external dumpers unaffected) |
+| PF-05 | Anti-dump PE-header wipe | P2 | Medium | Medium | ✅ Done (expanded wipe + `dbghelp`/`dbgcore` x86/x64/ARM64 + user-mode process DACL hardening) |
 | PF-07 | Method IL encryption | P2 | High | High | ✅ Done (v2 CSPRNG ARX stream cipher, lazy per-type, `win-x64` JIT hook; skips generics) |
 | PF-10 | Harden runtime helpers | P0 | Medium | High | ✅ Done |
 | PF-14 | Control-flow polish | P0 | Low | Medium | ✅ Done |
@@ -74,7 +74,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 | PF-15 | Optional external call proxies | P2 | Medium | Medium | ✅ Done (`proxyExternalCalls`, `_ftn`/`_fm` tables, arg permutation, dispersal) |
 | PF-06 | Watermarking | P2 | Low | Low | ✅ Done (attribute + opt-in `steganographic` HMAC-SHA256 payload) |
 | PF-18 | Anti-de4dot signatures | P2 | Low | Low | ✅ Done (detector bait; does not block de4dot) |
-| PF-19 | Dumper-hook anti-dump | P3 | High | Medium | ✅ Partial (in-process `dbghelp` + `dbgcore` `MiniDumpWriteDump` patch on Windows x86/x64/ARM64; external dumpers unaffected) |
+| PF-19 | Dumper-hook & external anti-dump | P3 | High | Medium | ✅ Done (in-process `dbghelp`/`dbgcore` patch + Windows process DACL hardening & `SetErrorMode` + native host `RLIMIT_CORE=0`/`PR_SET_DUMPABLE=0`/`DOTNET_EnableDiagnostics=0`; elevated `SeDebugPrivilege`/kernel dumpers remain outside user-mode) |
 | PF-08 | Code virtualization | P3 | Very High | High | ✅ Done (Tier-3 polymorphic Approach-B VM: 12 decoy traps, EH, `switch`, closed generics, structs, `byref`, static dispatch across all 4 profiles) |
 | PF-09 | Native code generation | P3 | Very High | Medium | ✅ Done (multi-RID `Obfy.NativeHost` for `win-x64`/`win-arm64`/`linux-x64`/`osx-arm64`, `SelfContained` `dotnet_root`, `JitHookMethodEncryption`, opt-in Pre-JIT x64 leaf `NativeOffload`) |
 
@@ -142,7 +142,7 @@ Engine, Wave 1–15 suites, and SDK fixtures (WPF including `WpfRewriteTests`, c
 
 ### Stretch / future ideas (unscheduled)
 
-- **External dumper resistance** (`PF-19`: in-process `dbghelp`/`dbgcore` patches do not block ProcDump, Task Manager, or `ReadProcessMemory`).
+- **Kernel-level anti-dump / anti-cheat driver** (outside Obfy's user-mode scope; `PF-19` covers user-mode DACL, `SetErrorMode`, `RLIMIT_CORE=0`, `PR_SET_DUMPABLE=0`, and diagnostic pipe disablement).
 
 ---
 
@@ -185,7 +185,7 @@ PF-11, PF-17, PF-16, UF-03 are implemented.
 | WinUI `.xbf` v2 binary rewriting | ✅ Done (`XbfDocument` parser/rewriter integrated with `preserveXaml` & `rewriteXaml` for embedded & loose `.xbf` v2.0/v2.1) |
 | PS-01 Unity | Real Mono + IL2CPP Development Player tests (beyond stub + `link.xml`; requires Unity Editor runtime) |
 | PS-02 MAUI | iOS/Android test projects (requires macOS Xcode / Android SDK toolchains) |
-| External dumper resistance (`PF-19`) | Unscheduled stretch (in-process `dbghelp`/`dbgcore` patches do not block external dumpers) |
+| External dumper resistance (`PF-19`) | ✅ Done (user-mode Windows process DACL via `advapi32!SetSecurityInfo` + `SetErrorMode` + POSIX `RLIMIT_CORE=0` / `PR_SET_DUMPABLE=0` / `DOTNET_EnableDiagnostics=0`; elevated `SeDebugPrivilege` & kernel dumpers stay outside user-mode) |
 
 ---
 

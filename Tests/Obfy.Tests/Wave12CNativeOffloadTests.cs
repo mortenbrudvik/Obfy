@@ -152,6 +152,9 @@ public class Wave12CNativeOffloadTests : IDisposable
         method.Body.Instructions.Any(static i =>
             i.OpCode.Code is Code.Div or Code.Rem or Code.Div_Un or Code.Rem_Un);
 
+    private static bool IsSupportedNativeOffloadArch =>
+        RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64;
+
     private static void AssertUnsupportedArchitectureInvoke(MethodInfo method, object?[]? args)
     {
         var ex = Should.Throw<TargetInvocationException>(() => method.Invoke(null, args));
@@ -509,7 +512,7 @@ public class Wave12CNativeOffloadTests : IDisposable
             var oType = origAsm.GetType("LeafSuite")!;
             var nType = obfAsm.GetType("LeafSuite")!;
 
-            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            if (IsSupportedNativeOffloadArch)
             {
                 void AssertSame(string name, params object[] args)
                 {
@@ -715,7 +718,7 @@ public class Wave12CNativeOffloadTests : IDisposable
         WithStreamLoadedAssembly(output, asm =>
         {
             var t = asm.GetType("Mixed")!;
-            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            if (IsSupportedNativeOffloadArch)
             {
                 t.GetMethod("EligibleLeaf")!.Invoke(null, [4, 7]).ShouldBe(29);
                 t.GetMethod("CallsHelper")!.Invoke(null, [5]).ShouldBe(15);
@@ -795,14 +798,14 @@ public class Wave12CNativeOffloadTests : IDisposable
         }
 
         var (exitCode, stdout, stderr) = RunDotNetCapture(output);
-        if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+        if (IsSupportedNativeOffloadArch)
         {
             exitCode.ShouldBe(0, $"stdout={stdout}\nstderr={stderr}");
             stdout.Trim().ShouldBe("80|369600|wave12c-native-ok");
         }
         else
         {
-            exitCode.ShouldNotBe(0, $"Expected PlatformNotSupportedException on non-x64.\nstdout={stdout}\nstderr={stderr}");
+            exitCode.ShouldNotBe(0, $"Expected PlatformNotSupportedException on unsupported arch.\nstdout={stdout}\nstderr={stderr}");
             stderr.ShouldContain("PlatformNotSupportedException");
         }
     }
@@ -858,7 +861,7 @@ public class Wave12CNativeOffloadTests : IDisposable
             var eightArgDiv = t.GetMethod("EightArgDiv")!.CreateDelegate<Func<int, int, int, int, int, int, int, int, int>>();
             eightArgDiv(1, 2, 3, 4, 5, 6, 7, 7).ShouldBe(4);
 
-            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            if (IsSupportedNativeOffloadArch)
             {
                 var safeRem = t.GetMethod("SafeRem")!.CreateDelegate<Func<int, int, int>>();
                 var safeDivU = t.GetMethod("SafeDivU")!.CreateDelegate<Func<uint, uint, uint>>();
@@ -1026,9 +1029,9 @@ public class Wave12CNativeOffloadTests : IDisposable
             var obfAsm = obfAlc.LoadFromStream(obfMs);
             var obfType = obfAsm.GetType("EdgeOps")!;
 
-            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            if (IsSupportedNativeOffloadArch)
             {
-                // Invoke raw native pointers with dirty upper bits (0x100 / 0x101 / 0x102) in ECX/EDI.
+                // Invoke raw native pointers with dirty upper bits (0x100 / 0x101 / 0x102) in ECX/EDI/W0.
                 var helperType = obfAsm.GetType("Obfy.Runtime.<NativeOffload>")!;
                 var fns = (IntPtr[])helperType.GetField("_fns", BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null)!;
                 var rawBoolId = Marshal.GetDelegateForFunctionPointer<RawBoolFn>(fns[boolIdIndex]);
@@ -1123,7 +1126,7 @@ public class Wave12CNativeOffloadTests : IDisposable
             var origType = origAlc.LoadFromStream(origMs).GetType("LeafSuite")!;
             var obfType = obfAlc.LoadFromStream(obfMs).GetType("LeafSuite")!;
 
-            if (RuntimeInformation.ProcessArchitecture == Architecture.X64)
+            if (IsSupportedNativeOffloadArch)
             {
                 var origXtea = origType.GetMethod("XteaEncryptLow")!.Invoke(null, [0x11223344u, 0x55667788u, 1u, 2u, 3u, 4u]);
                 var obfXtea = obfType.GetMethod("XteaEncryptLow")!.Invoke(null, [0x11223344u, 0x55667788u, 1u, 2u, 3u, 4u]);
@@ -1209,7 +1212,7 @@ public class Wave12CNativeOffloadTests : IDisposable
     [Fact]
     public async Task NativeOffload_TamperedHashBlob_FailsIntegrityBeforePopulateFns()
     {
-        if (RuntimeInformation.ProcessArchitecture != Architecture.X64)
+        if (!IsSupportedNativeOffloadArch)
             return;
 
         const string code = """
@@ -1237,7 +1240,9 @@ public class Wave12CNativeOffloadTests : IDisposable
             var hashField = helper.FindField("_h").ShouldNotBeNull();
             hashField.InitialValue.Length.ShouldBe(96);
             var fileOff = (int)mod.Metadata.PEImage.ToFileOffset(hashField.RVA);
-            var activeOff = OperatingSystem.IsWindows() ? 0 : 32;
+            var activeOff = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+                ? 64
+                : (OperatingSystem.IsWindows() ? 0 : 32);
             bytes[fileOff + activeOff] ^= 0x01;
 
             // Confirm Init verifies SHA-256 against _h and throws before VirtualProtect/mprotect and before storing _fns.

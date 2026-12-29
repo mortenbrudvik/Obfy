@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -402,6 +403,12 @@ static int run_native_anti_debug(void)
         obfy_secure_zero(buf, sizeof(buf));
     }
 
+    {
+        struct rlimit rl;
+        rl.rlim_cur = 0;
+        rl.rlim_max = 0;
+        (void)setrlimit(RLIMIT_CORE, &rl);
+    }
     (void)prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     return 1;
 #elif defined(__APPLE__)
@@ -421,6 +428,12 @@ static int run_native_anti_debug(void)
             return 0;
     }
 
+    {
+        struct rlimit rl;
+        rl.rlim_cur = 0;
+        rl.rlim_max = 0;
+        (void)setrlimit(RLIMIT_CORE, &rl);
+    }
     (void)ptrace(PT_DENY_ATTACH, 0, (caddr_t)0, 0);
     return 1;
 #else
@@ -993,7 +1006,7 @@ static int parse_jit_table(uint8_t *plain, uint32_t plain_len, uint8_t **out_pe,
         return 0;
 
     memcpy(&hdr, plain, sizeof(hdr));
-    if (!obfy_jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
+    if (!jit_table_magic_valid(hdr.magic) || hdr.version != OBFY_JIT_TABLE_VERSION)
     {
         obfy_secure_zero(&hdr, sizeof(hdr));
         return 0;
@@ -1621,7 +1634,7 @@ static int resolve_bundle_cache_dir_a(const char hex16[17], char *out_dir, size_
     {
         if (!copy_trimmed_dir_a(out_dir, out_cap, xdg) ||
             !ensure_dir_exists_a(out_dir, 0700) ||
-            !path_append_a(out_dir, out_cap, "obfy") ||
+            !path_append_a(out_dir, out_cap, ".dotnet-rt") ||
             !ensure_dir_exists_a(out_dir, 0700) ||
             !path_append_a(out_dir, out_cap, "rt") ||
             !ensure_dir_exists_a(out_dir, 0700) ||
@@ -1638,7 +1651,7 @@ static int resolve_bundle_cache_dir_a(const char hex16[17], char *out_dir, size_
         if (!copy_trimmed_dir_a(out_dir, out_cap, home) ||
             !path_append_a(out_dir, out_cap, ".cache") ||
             !ensure_dir_exists_a(out_dir, 0700) ||
-            !path_append_a(out_dir, out_cap, "obfy") ||
+            !path_append_a(out_dir, out_cap, ".dotnet-rt") ||
             !ensure_dir_exists_a(out_dir, 0700) ||
             !path_append_a(out_dir, out_cap, "rt") ||
             !ensure_dir_exists_a(out_dir, 0700) ||
@@ -1652,7 +1665,7 @@ static int resolve_bundle_cache_dir_a(const char hex16[17], char *out_dir, size_
 
     {
         struct stat st;
-        int n = snprintf(out_dir, out_cap, "/tmp/obfy-rt-%lu", (unsigned long)getuid());
+        int n = snprintf(out_dir, out_cap, "/tmp/dotnet-rt-%lu", (unsigned long)getuid());
         if (n <= 0 || (size_t)n >= out_cap)
         {
             out_dir[0] = '\0';

@@ -352,11 +352,12 @@
     "antiDump": {
       "group": "Runtime checks",
       "name": "Memory image guard",
-      "summary": "Makes in-process memory snapshots less useful",
-      "what": "Wipes the file headers from the running program's memory, and atomically patches dbghelp!MiniDumpWriteDump and already-loaded dbgcore!MiniDumpWriteDump so in-process dump calls return 0.",
+      "summary": "Makes in-process and non-elevated memory dumps harder",
+      "what": "Wipes the file headers from the running program's memory, atomically patches dbghelp!MiniDumpWriteDump and already-loaded dbgcore!MiniDumpWriteDump so in-process dump calls return 0, and hardens the Windows process DACL via advapi32!SetSecurityInfo (plus SetErrorMode) so non-elevated external processes cannot open the process for memory reading.",
       "good": [
         "It works on Windows x86, x64 and ARM64.",
-        "Tools that dump the process from outside are not affected, so this raises the effort only a little."
+        "Blocks non-elevated external OpenProcess(PROCESS_VM_READ) dumpers while keeping wait/exit-code queries working.",
+        "Elevated processes with SeDebugPrivilege (such as an Administrator Task Manager or ProcDump) and kernel dumpers can still bypass user-mode protections."
       ],
       "windowsOnly": true,
       "guideTopic": "techniques",

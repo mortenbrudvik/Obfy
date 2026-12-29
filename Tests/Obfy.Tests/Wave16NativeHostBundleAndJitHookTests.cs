@@ -365,12 +365,12 @@ public sealed class Wave16NativeHostBundleAndJitHookE2ETests : IClassFixture<Sel
         File.Copy(srcRc, isoRc);
         Directory.GetFileSystemEntries(isolatedDir).Length.ShouldBe(2);
 
-        // Run #1: cold extract into isolatedLocalAppData\Obfy\rt\<hex16>
+        // Run #1: cold extract into isolatedLocalAppData\.dotnet-rt\rt\<hex16>
         var (exit1, stdout1, stderr1) = RunIsolated(isoExe, isolatedDir, isolatedLocalAppData, "cold", "extract");
         exit1.ShouldBe(0, $"Cold extract failed.\nSTDOUT:\n{stdout1}\nSTDERR:\n{stderr1}");
         stdout1.ShouldContain("MSG=SELF-CONTAINED-OK:30");
         stdout1.ShouldContain("ARGS=cold|extract");
-        var rtCacheRoot = Path.Combine(isolatedLocalAppData, "Obfy", "rt");
+        var rtCacheRoot = Path.Combine(isolatedLocalAppData, ".dotnet-rt", "rt");
         Directory.Exists(rtCacheRoot).ShouldBeTrue();
         var cacheSubdirs = Directory.GetDirectories(rtCacheRoot);
         cacheSubdirs.Length.ShouldBe(1);
@@ -476,7 +476,7 @@ public sealed class Wave16NativeHostBundleAndJitHookE2ETests : IClassFixture<Sel
         exitCode.ShouldBe(0, $"Combined single-file + JIT-hook run failed.\nSTDOUT:\n{stdout}\nSTDERR:\n{stderr}");
         stdout.ShouldContain("MSG=SELF-CONTAINED-OK:30");
         stdout.ShouldContain("ARGS=jit|bundle");
-        stdout.ShouldContain(Path.Combine(freshLocalAppData, "Obfy", "rt"), Case.Insensitive);
+        stdout.ShouldContain(Path.Combine(freshLocalAppData, ".dotnet-rt", "rt"), Case.Insensitive);
     }
 
     private static (int ExitCode, string Stdout, string Stderr) RunIsolated(

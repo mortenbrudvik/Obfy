@@ -3994,7 +3994,7 @@ public class AssemblyObfuscatorTests
         neutralize.Body.Instructions.Any(i =>
             i.OpCode == OpCodes.Brfalse && i.Operand is Instruction).ShouldBeTrue();
 
-        wipe.Body.ExceptionHandlers.Count.ShouldBe(2);
+        wipe.Body.ExceptionHandlers.Count.ShouldBe(3);
         wipe.Body.ExceptionHandlers.ShouldAllBe(h =>
             h.HandlerType == ExceptionHandlerType.Catch && h.CatchType.FullName == "System.Object");
         wipe.Body.Instructions.Any(i => i.IsLdcI4() && i.GetLdcI4Value() == 64).ShouldBeTrue();
@@ -4054,12 +4054,16 @@ public class AssemblyObfuscatorTests
         (await obfuscator.ObfuscateAsync(context)).Success.ShouldBeTrue();
 
         var wipe = module.Types.First(t => t.Name == "<AntiDump>").FindMethod("Wipe")!;
-        wipe.Body.ExceptionHandlers.Count.ShouldBe(2);
+        wipe.Body.ExceptionHandlers.Count.ShouldBe(3);
 
         var neutralizeIdx = wipe.Body.Instructions
             .Select((instruction, i) => (instruction, i))
             .First(t => t.instruction.OpCode == OpCodes.Call &&
                         t.instruction.Operand is IMethod m && m.Name == "NeutralizeDumpers").i;
+        var hardenIdx = wipe.Body.Instructions
+            .Select((instruction, i) => (instruction, i))
+            .First(t => t.instruction.OpCode == OpCodes.Call &&
+                        t.instruction.Operand is IMethod m && m.Name == "HardenExternalAccess").i;
         var covering = wipe.Body.ExceptionHandlers.First(eh =>
         {
             var start = wipe.Body.Instructions.IndexOf(eh.TryStart);
@@ -4073,6 +4077,7 @@ public class AssemblyObfuscatorTests
 
         var peTryEnd = wipe.Body.Instructions.IndexOf(wipe.Body.ExceptionHandlers[0].TryEnd);
         neutralizeIdx.ShouldBeGreaterThanOrEqualTo(peTryEnd);
+        hardenIdx.ShouldBeGreaterThan(neutralizeIdx);
 
         var blt = wipe.Body.Instructions.First(i => i.OpCode == OpCodes.Blt);
         ((Instruction)blt.Operand!).OpCode.ShouldBe(OpCodes.Leave);

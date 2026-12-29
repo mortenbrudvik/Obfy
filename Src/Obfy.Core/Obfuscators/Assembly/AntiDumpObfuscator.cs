@@ -53,11 +53,10 @@ public class AntiDumpObfuscator : IObfuscator
             stats.ProtectionsApplied++;
 
             const string windowsWarning =
-                "Anti-dump is Windows-only (kernel32 VirtualProtect / dbghelp.dll and dbgcore.dll via GetModuleHandleW + LoadLibraryExW). " +
-                "MiniDumpWriteDump is atomically patched for X86/X64/ARM64 (WriteInt32/WriteInt64 + FlushInstructionCache). " +
-                "VirtualProtect failure or missing dbghelp.dll/dbgcore.dll skips the write. " +
-                "External dumpers (ProcDump, Task Manager) are unaffected. " +
-                "PE-wipe failures are swallowed at runtime.";
+                "Anti-dump is Windows-only (kernel32 VirtualProtect / dbghelp.dll and dbgcore.dll via GetModuleHandleW + LoadLibraryExW, plus advapi32 SetSecurityInfo process DACL hardening and SetErrorMode). " +
+                "MiniDumpWriteDump is atomically patched for X86/X64/ARM64 (WriteInt32/WriteInt64 + FlushInstructionCache), and the process DACL blocks non-elevated external OpenProcess(PROCESS_VM_READ) dumpers. " +
+                "Elevated processes with SeDebugPrivilege or kernel dumpers can still bypass user-mode protections. " +
+                "PE-wipe and DACL failures are swallowed at runtime.";
             context.Warnings.Add(windowsWarning);
             _logger.LogWarning("{Warning}", windowsWarning);
 
@@ -104,16 +103,53 @@ public class AntiDumpObfuscator : IObfuscator
                 module.CorLibTypes.IntPtr,
                 module.CorLibTypes.IntPtr,
                 module.CorLibTypes.UIntPtr));
+        var setErrorMode = CreateKernel32PInvoke(module, "SetErrorMode",
+            MethodSig.CreateStatic(module.CorLibTypes.UInt32, module.CorLibTypes.UInt32));
+        var localFree = CreateKernel32PInvoke(module, "LocalFree",
+            MethodSig.CreateStatic(module.CorLibTypes.IntPtr, module.CorLibTypes.IntPtr));
+        var convertSddl = CreateAdvapi32PInvoke(module, "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Boolean,
+                module.CorLibTypes.String,
+                module.CorLibTypes.UInt32,
+                new ByRefSig(module.CorLibTypes.IntPtr),
+                module.CorLibTypes.IntPtr),
+            PInvokeAttributes.CharSetUnicode);
+        var getSdDacl = CreateAdvapi32PInvoke(module, "GetSecurityDescriptorDacl",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.Boolean,
+                module.CorLibTypes.IntPtr,
+                new ByRefSig(module.CorLibTypes.Boolean),
+                new ByRefSig(module.CorLibTypes.IntPtr),
+                new ByRefSig(module.CorLibTypes.Boolean)));
+        var setSecurityInfo = CreateAdvapi32PInvoke(module, "SetSecurityInfo",
+            MethodSig.CreateStatic(
+                module.CorLibTypes.UInt32,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.UInt32,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.IntPtr,
+                module.CorLibTypes.IntPtr));
         typeDef.Methods.Add(getModuleHandle);
         typeDef.Methods.Add(loadLibraryEx);
         typeDef.Methods.Add(getProc);
         typeDef.Methods.Add(getCurrentProcess);
         typeDef.Methods.Add(flushInstructionCache);
+        typeDef.Methods.Add(setErrorMode);
+        typeDef.Methods.Add(localFree);
+        typeDef.Methods.Add(convertSddl);
+        typeDef.Methods.Add(getSdDacl);
+        typeDef.Methods.Add(setSecurityInfo);
         var stringEmitter = new InlineStringEmitter(module, typeDef);
         var neutralize = CreateNeutralizeDumpers(
             module, virtualProtect, getModuleHandle, loadLibraryEx, getProc, getCurrentProcess, flushInstructionCache, stringEmitter);
+        var hardenExternal = CreateHardenExternalAccess(
+            module, getCurrentProcess, setErrorMode, localFree, convertSddl, getSdDacl, setSecurityInfo, stringEmitter);
         typeDef.Methods.Add(neutralize);
-        typeDef.Methods.Add(CreateWipeMethod(module, typeDef, virtualProtect, neutralize));
+        typeDef.Methods.Add(hardenExternal);
+        typeDef.Methods.Add(CreateWipeMethod(module, typeDef, virtualProtect, neutralize, hardenExternal));
         module.Types.Add(typeDef);
         return typeDef;
     }
@@ -154,6 +190,138 @@ public class AntiDumpObfuscator : IObfuscator
                 name,
                 PInvokeAttributes.SupportsLastError | PInvokeAttributes.CallConvWinapi | PInvokeAttributes.NoMangle | charSet)
         };
+    }
+
+    private static MethodDef CreateAdvapi32PInvoke(
+        ModuleDef module, string name, MethodSig sig, PInvokeAttributes charSet = 0)
+    {
+        return new MethodDefUser(
+            name,
+            sig,
+            MethodImplAttributes.PreserveSig,
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.PinvokeImpl)
+        {
+            ImplMap = new ImplMapUser(
+                new ModuleRefUser(module, "advapi32"),
+                name,
+                PInvokeAttributes.SupportsLastError | PInvokeAttributes.CallConvWinapi | PInvokeAttributes.NoMangle | charSet)
+        };
+    }
+
+    /// <summary>
+    /// Hardens the current Windows process kernel object DACL via <c>advapi32!SetSecurityInfo</c> so
+    /// non-elevated external processes cannot open a handle with <c>PROCESS_VM_READ</c>,
+    /// <c>PROCESS_VM_WRITE</c>, <c>PROCESS_VM_OPERATION</c>, <c>PROCESS_DUP_HANDLE</c>, or
+    /// <c>PROCESS_CREATE_THREAD</c> (retaining <c>SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION</c>
+    /// so parent wait/exit-code checks continue working), and suppresses Windows crash-dump UI via
+    /// <c>SetErrorMode</c>.
+    /// </summary>
+    private static MethodDef CreateHardenExternalAccess(
+        ModuleDef module,
+        MethodDef getCurrentProcess,
+        MethodDef setErrorMode,
+        MethodDef localFree,
+        MethodDef convertSddl,
+        MethodDef getSdDacl,
+        MethodDef setSecurityInfo,
+        InlineStringEmitter stringEmitter)
+    {
+        // D:P = protected DACL (blocks inherited ACEs).
+        // (A;;0x00101000;;;WD) = Allow SYNCHRONIZE (0x00100000) | PROCESS_QUERY_LIMITED_INFORMATION (0x00001000) to Everyone.
+        const string restrictiveSddl = "D:P(A;;0x00101000;;;WD)";
+        const int seKernelObject = 6;
+        // DACL_SECURITY_INFORMATION (0x00000004) | PROTECTED_DACL_SECURITY_INFORMATION (0x80000000)
+        const int daclProtectedInfo = unchecked((int)0x80000004u);
+        // SEM_FAILCRITICALERRORS (0x0001) | SEM_NOGPFAULTERRORBOX (0x0002)
+        const int errorModeFlags = 0x0003;
+
+        var method = new MethodDefUser(
+            "HardenExternalAccess",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var sdLocal = new Local(module.CorLibTypes.IntPtr);
+        var daclPresentLocal = new Local(module.CorLibTypes.Boolean);
+        var daclLocal = new Local(module.CorLibTypes.IntPtr);
+        var daclDefaultedLocal = new Local(module.CorLibTypes.Boolean);
+        body.Variables.Add(sdLocal);
+        body.Variables.Add(daclPresentLocal);
+        body.Variables.Add(daclLocal);
+        body.Variables.Add(daclDefaultedLocal);
+
+        var ret = Instruction.Create(OpCodes.Ret);
+        var leaveEnd = Instruction.Create(OpCodes.Leave, ret);
+        var finallyStart = Instruction.Create(OpCodes.Ldloc, sdLocal);
+        var finallyEnd = Instruction.Create(OpCodes.Endfinally);
+
+        // Suppress WER crash-dump dialogs on unhandled faults.
+        InlineStringEmitter.EmitSplitInt32(body, errorModeFlags);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, setErrorMode));
+        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+
+        // Convert SDDL -> SECURITY_DESCRIPTOR (encoded via InlineStringEmitter; zero ldstr).
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit(restrictiveSddl)));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1)); // SDDL_REVISION_1
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, sdLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, convertSddl));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, ret));
+
+        var tryStart = Instruction.Create(OpCodes.Ldloc, sdLocal);
+        body.Instructions.Add(tryStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, daclPresentLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, daclLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloca, daclDefaultedLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getSdDacl));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, leaveEnd));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, daclPresentLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, leaveEnd));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, daclLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, leaveEnd));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, getCurrentProcess));
+        body.Instructions.Add(Instruction.CreateLdcI4(seKernelObject));
+        InlineStringEmitter.EmitSplitInt32(body, daclProtectedInfo);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, daclLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, setSecurityInfo));
+        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+        body.Instructions.Add(leaveEnd);
+
+        // finally { if (sd != IntPtr.Zero) LocalFree(sd); }
+        body.Instructions.Add(finallyStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+        body.Instructions.Add(Instruction.Create(OpCodes.Beq, finallyEnd));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, sdLocal));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, localFree));
+        body.Instructions.Add(Instruction.Create(OpCodes.Pop));
+        body.Instructions.Add(finallyEnd);
+
+        body.Instructions.Add(ret);
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
+        {
+            TryStart = tryStart,
+            TryEnd = finallyStart,
+            HandlerStart = finallyStart,
+            HandlerEnd = ret
+        });
+
+        body.UpdateInstructionOffsets();
+        return method;
     }
 
     private static MethodDef CreateNeutralizeDumpers(
@@ -470,7 +638,7 @@ public class AntiDumpObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Shl));
     }
 
-    private static MethodDef CreateWipeMethod(ModuleDef module, TypeDef declaringType, MethodDef virtualProtect, MethodDef neutralize)
+    private static MethodDef CreateWipeMethod(ModuleDef module, TypeDef declaringType, MethodDef virtualProtect, MethodDef neutralize, MethodDef hardenExternal)
     {
         var method = new MethodDefUser(
             "Wipe",
@@ -515,11 +683,13 @@ public class AntiDumpObfuscator : IObfuscator
         var tryStart = Instruction.Create(OpCodes.Ldtoken, declaringType);
         var afterTry = Instruction.Create(OpCodes.Ldloc, protectApplied);
         var neutralizeCall = Instruction.Create(OpCodes.Call, neutralize);
+        var hardenCall = Instruction.Create(OpCodes.Call, hardenExternal);
         var ret = Instruction.Create(OpCodes.Ret);
         var catchPop = Instruction.Create(OpCodes.Pop);
         var leaveToRestore = Instruction.Create(OpCodes.Leave, afterTry);
         var leaveEnd = Instruction.Create(OpCodes.Leave, neutralizeCall);
         var catchNeutralize = Instruction.Create(OpCodes.Pop);
+        var catchHarden = Instruction.Create(OpCodes.Pop);
 
         body.Instructions.Add(tryStart);
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getTypeFromHandle));
@@ -628,8 +798,15 @@ public class AntiDumpObfuscator : IObfuscator
         // architecture helper must not fail the module initializer. The call still runs
         // after the PE wipe, including when that wipe leaves early.
         body.Instructions.Add(neutralizeCall);
-        body.Instructions.Add(Instruction.Create(OpCodes.Leave, ret));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, hardenCall));
         body.Instructions.Add(catchNeutralize);
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, hardenCall));
+
+        // HardenExternalAccess applies a restrictive Windows process DACL (blocking non-elevated
+        // OpenProcess(PROCESS_VM_READ)) and disables WER crash-dump dialogs. Swallows any failure.
+        body.Instructions.Add(hardenCall);
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, ret));
+        body.Instructions.Add(catchHarden);
         body.Instructions.Add(Instruction.Create(OpCodes.Leave, ret));
         body.Instructions.Add(ret);
 
@@ -646,6 +823,14 @@ public class AntiDumpObfuscator : IObfuscator
             TryStart = neutralizeCall,
             TryEnd = catchNeutralize,
             HandlerStart = catchNeutralize,
+            HandlerEnd = hardenCall,
+            CatchType = module.CorLibTypes.Object.ToTypeDefOrRef()
+        });
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = hardenCall,
+            TryEnd = catchHarden,
+            HandlerStart = catchHarden,
             HandlerEnd = ret,
             CatchType = module.CorLibTypes.Object.ToTypeDefOrRef()
         });

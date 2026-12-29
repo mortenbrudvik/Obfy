@@ -4655,14 +4655,17 @@ public static class Vm
     [MethodImpl(MethodImplOptions.NoInlining)]
     static string DecodeNativeVmKey()
     {
-        var enc = new byte[]
-        {
-            0x15, 0x15, 0xF2, 0xC8, 0xE0, 0xA5, 0x69, 0x51,
-            0x2B, 0x29, 0x19, 0xCF, 0xDB, 0x96, 0x88, 0x68, 0x49
-        };
-        var chars = new char[enc.Length];
-        for (var i = 0; i < enc.Length; i++)
-            chars[i] = (char)(enc[i] ^ (byte)(0x5A + i * 0x1D));
+        // "Obfy.NativeVmExec" XOR-encoded without a static byte[] initializer so Roslyn does not emit
+        // a <PrivateImplementationDetails> reference back into Obfy.VmRuntime.dll.
+        const ulong w0 = 0x5169A5E0C8F21515UL;
+        const ulong w1 = 0x688896DBCF19292BUL;
+        const byte b16 = 0x49;
+        var chars = new char[17];
+        for (var i = 0; i < 8; i++)
+            chars[i] = (char)(((byte)(w0 >> (i * 8))) ^ (byte)(0x5A + i * 0x1D));
+        for (var i = 0; i < 8; i++)
+            chars[8 + i] = (char)(((byte)(w1 >> (i * 8))) ^ (byte)(0x5A + (8 + i) * 0x1D));
+        chars[16] = (char)(b16 ^ unchecked((byte)(0x5A + 16 * 0x1D)));
         return new string(chars);
     }
 

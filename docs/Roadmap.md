@@ -176,7 +176,7 @@ PF-11, PF-17, PF-16, UF-03 are implemented.
 | Feature | Notes |
 |---------|-------|
 | `.NET 11` startup matrix | ✅ Wired (`net11.0` + `netstandard2.0@net11.0` in `ProtectedConsoleStartupTests` and `FrameworkReferencesTests`; runs automatically when `.NET 11` SDK/runtime is installed) |
-| `Obfy.MSBuild` `PackageReference` | ✅ Done (`Src/Obfy.MSBuild` NuGet package with `build/` & `buildTransitive/` props/targets, bundled CLI, unit & E2E scenario tests, CI pack) |
+| `Obfy.MSBuild` `PackageReference` | ✅ Done (`Src/Obfy.MSBuild` NuGet package with `build/` & `buildTransitive/` props/targets, bundled CLI, unit & E2E scenario tests, CI pack, and `publish.yml` NuGet publishing) |
 | PS-03 Blazor WASM | ✅ Done (Playwright headless browser E2E on published Webcil `_framework` `.wasm` outputs + automatic `Aes256`→`Xor` & compacted `#~` tables) |
 | DX-03 VS Code | ✅ Done (`Src/Obfy.VSCode` `TaskProvider`, commands, settings, CI tests; Marketplace listing optional) |
 | NativeOffload FP & ARM64 | ✅ Done (SSE2 scalar `float`/`double` in `IlToX64Compiler`, pure-C# `Arm64Assembler`/`IlToArm64Compiler`, `NativeOffloadAbi.Arm64` + 3-ABI `All` dispatch) |

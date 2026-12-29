@@ -97,6 +97,7 @@ public class ReleaseVersionConsistencyTests
 
     [Theory]
     [InlineData("Src/Obfy.Console/Obfy.Console.csproj")]
+    [InlineData("Src/Obfy.MSBuild/Obfy.MSBuild.csproj")]
     [InlineData("Src/Obfy.Core/Obfy.Core.csproj")]
     [InlineData("Src/Logging.Core/Logging.Core.csproj")]
     [InlineData("Src/Obfy.App/Obfy.App.csproj")]
@@ -135,6 +136,7 @@ public class ReleaseVersionConsistencyTests
 
     [Theory]
     [InlineData("Src/Obfy.Console/Obfy.Console.csproj", "9.9.9")]
+    [InlineData("Src/Obfy.MSBuild/Obfy.MSBuild.csproj", "9.9.9-rc.1")]
     [InlineData("Src/Obfy.Core/Obfy.Core.csproj", "2.5.0-beta.1")]
     public void CommandLineVersion_OverridesVersionJson(string project, string commandLineVersion)
     {
@@ -224,9 +226,13 @@ public class ReleaseVersionConsistencyTests
         var workflow = File.ReadAllText(Path.Combine(RepoRoot, ".github", "workflows", "publish.yml"));
 
         workflow.ShouldContain("Resolve-PackageVersion.ps1 -RefName $env:PACKAGE_REF -VersionFile ./version.json");
+        workflow.ShouldContain("dotnet pack Src/Obfy.Console/Obfy.Console.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
+        workflow.ShouldContain("dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
+        workflow.ShouldContain("\"obfy\", \"obfy.msbuild\"");
+        workflow.ShouldContain("Obfy.MSBuild.$version.nupkg");
         // The tag may carry a prerelease suffix that version.json cannot, so it stays the package version.
         Regex.Matches(workflow, Regex.Escape("-p:Version=${{ steps.version.outputs.version }}")).Count
-            .ShouldBe(2, "dotnet build and dotnet pack both pass the resolved version");
+            .ShouldBe(3, "dotnet build, Obfy.Console pack, and Obfy.MSBuild pack all pass the resolved version");
     }
 
     [Fact]

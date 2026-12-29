@@ -82,6 +82,27 @@ public static class RuntimeProfileGating
                 "protection.antiDebugStealth is ignored unless protection.antiDebug is true.");
         }
 
+        if (!string.IsNullOrWhiteSpace(settings.Protection.Rasp.DebugCallback) && !settings.Protection.AntiDebug)
+        {
+            warnings.Add(
+                "protection.rasp.debugCallback is ignored unless protection.antiDebug is true.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(settings.Protection.Rasp.TamperCallback) && !settings.Protection.AntiTamper.Enabled)
+        {
+            warnings.Add(
+                "protection.rasp.tamperCallback is ignored unless protection.antiTamper.enabled is true.");
+        }
+
+        if (string.IsNullOrWhiteSpace(settings.Protection.Rasp.ExpirationDateUtc) &&
+            (!string.IsNullOrWhiteSpace(settings.Protection.Rasp.ExpirationCallback) ||
+             !string.IsNullOrWhiteSpace(settings.Protection.Rasp.ExpirationWarningCallback) ||
+             settings.Protection.Rasp.ExpirationWarningDays > 0))
+        {
+            warnings.Add(
+                "protection.rasp expiration callback/warning settings are ignored unless protection.rasp.expirationDateUtc is set.");
+        }
+
         var label = Describe(settings.RuntimeProfile);
 
         if (!AllowsPeMutation(settings.RuntimeProfile))

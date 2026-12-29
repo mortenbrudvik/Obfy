@@ -120,6 +120,16 @@ public static class ObfyConfigLoader
             settings.Packing.HostPath = null;
         if (string.IsNullOrWhiteSpace(settings.Packing.RuntimeRoot))
             settings.Packing.RuntimeRoot = null;
+        if (string.IsNullOrWhiteSpace(settings.Protection.Rasp.DebugCallback))
+            settings.Protection.Rasp.DebugCallback = null;
+        if (string.IsNullOrWhiteSpace(settings.Protection.Rasp.TamperCallback))
+            settings.Protection.Rasp.TamperCallback = null;
+        if (string.IsNullOrWhiteSpace(settings.Protection.Rasp.ExpirationCallback))
+            settings.Protection.Rasp.ExpirationCallback = null;
+        if (string.IsNullOrWhiteSpace(settings.Protection.Rasp.ExpirationWarningCallback))
+            settings.Protection.Rasp.ExpirationWarningCallback = null;
+        if (string.IsNullOrWhiteSpace(settings.Protection.Rasp.ExpirationDateUtc))
+            settings.Protection.Rasp.ExpirationDateUtc = null;
     }
 
     /// <summary>
@@ -168,6 +178,16 @@ public static class ObfyConfigLoader
             || normalized.Protection.NativeOffloadAbi != preset.Protection.NativeOffloadAbi
             || normalized.Protection.NativeOffloadTargetMode != preset.Protection.NativeOffloadTargetMode
             || normalized.Protection.MethodEncryptionTargetMode != preset.Protection.MethodEncryptionTargetMode
+            || !string.Equals(normalized.Protection.Rasp.DebugCallback, preset.Protection.Rasp.DebugCallback, StringComparison.Ordinal)
+            || !string.Equals(normalized.Protection.Rasp.TamperCallback, preset.Protection.Rasp.TamperCallback, StringComparison.Ordinal)
+            || !string.Equals(normalized.Protection.Rasp.ExpirationCallback, preset.Protection.Rasp.ExpirationCallback, StringComparison.Ordinal)
+            || !string.Equals(normalized.Protection.Rasp.ExpirationWarningCallback, preset.Protection.Rasp.ExpirationWarningCallback, StringComparison.Ordinal)
+            || normalized.Protection.Rasp.SuppressDefaultAction != preset.Protection.Rasp.SuppressDefaultAction
+            || !string.Equals(normalized.Protection.Rasp.ExpirationDateUtc, preset.Protection.Rasp.ExpirationDateUtc, StringComparison.Ordinal)
+            || normalized.Protection.Rasp.ExpirationWarningDays != preset.Protection.Rasp.ExpirationWarningDays
+            || normalized.Protection.Rasp.CheckExpirationAtEntryPoint != preset.Protection.Rasp.CheckExpirationAtEntryPoint
+            || normalized.Protection.Rasp.CheckExpirationAtModuleInitializer != preset.Protection.Rasp.CheckExpirationAtModuleInitializer
+            || normalized.Protection.Rasp.CheckClockRollback != preset.Protection.Rasp.CheckClockRollback
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes
             || normalized.Metadata.StripAssemblyMetadata != preset.Metadata.StripAssemblyMetadata

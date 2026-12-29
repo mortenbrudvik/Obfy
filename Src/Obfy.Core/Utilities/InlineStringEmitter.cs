@@ -68,6 +68,29 @@ internal sealed class InlineStringEmitter
         return first;
     }
 
+    /// <summary>
+    /// Emits <c>ldc.i8 (value ^ mask); ldc.i8 mask; xor</c> using a per-build CSPRNG 64-bit mask so
+    /// sensitive timestamps or constants never appear in plaintext IL.
+    /// </summary>
+    public static Instruction EmitSplitInt64(CilBody body, long value)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        Span<byte> bytes = stackalloc byte[8];
+        long mask;
+        do
+        {
+            RandomNumberGenerator.Fill(bytes);
+            mask = BinaryPrimitives.ReadInt64LittleEndian(bytes);
+        }
+        while (mask == 0L || mask == value || (value ^ mask) == 0L);
+
+        var first = Instruction.Create(OpCodes.Ldc_I8, value ^ mask);
+        body.Instructions.Add(first);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I8, mask));
+        body.Instructions.Add(Instruction.Create(OpCodes.Xor));
+        return first;
+    }
+
     private MethodDef CreateDecoderMethod(int id, string value)
     {
         var method = new MethodDefUser(

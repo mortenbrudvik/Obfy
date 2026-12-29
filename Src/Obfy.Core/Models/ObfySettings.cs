@@ -275,6 +275,16 @@ public class ObfySettings
         Protection.NativeOffloadAbi = NativeOffloadAbi.All;
         Protection.NativeOffloadTargetMode = ProtectionTargetMode.All;
         Protection.MethodEncryptionTargetMode = ProtectionTargetMode.All;
+        Protection.Rasp.DebugCallback = null;
+        Protection.Rasp.TamperCallback = null;
+        Protection.Rasp.ExpirationCallback = null;
+        Protection.Rasp.ExpirationWarningCallback = null;
+        Protection.Rasp.SuppressDefaultAction = false;
+        Protection.Rasp.ExpirationDateUtc = null;
+        Protection.Rasp.ExpirationWarningDays = 0;
+        Protection.Rasp.CheckExpirationAtEntryPoint = true;
+        Protection.Rasp.CheckExpirationAtModuleInitializer = true;
+        Protection.Rasp.CheckClockRollback = true;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
@@ -337,6 +347,13 @@ public class ObfySettings
         {
             throw new ValidationException("Watermark is enabled but no id was specified.");
         }
+
+        if (!string.IsNullOrWhiteSpace(Protection.Rasp.ExpirationDateUtc) &&
+            !RaspSettings.TryParseExpirationDateUtc(Protection.Rasp.ExpirationDateUtc, out _))
+        {
+            throw new ValidationException(
+                "protection.rasp.expirationDateUtc must be a valid ISO-8601 UTC date or timestamp (e.g. '2027-01-31' or '2027-01-31T23:59:59Z').");
+        }
     }
 
     /// <summary>
@@ -385,6 +402,7 @@ public class ObfySettings
         (Protection, nameof(Protection)),
         (Protection?.AntiTamper, $"{nameof(Protection)}.{nameof(Protection.AntiTamper)}"),
         (Protection?.AntiDecompiler, $"{nameof(Protection)}.{nameof(Protection.AntiDecompiler)}"),
+        (Protection?.Rasp, $"{nameof(Protection)}.{nameof(Protection.Rasp)}"),
         (Metadata, nameof(Metadata)),
         (ResourceEncryption, nameof(ResourceEncryption)),
         (ConstantEncryption, nameof(ConstantEncryption)),
@@ -809,6 +827,11 @@ public class ProtectionSettings
     /// </summary>
     public ProtectionTargetMode MethodEncryptionTargetMode { get; set; } = ProtectionTargetMode.All;
 
+    /// <summary>
+    /// Application-aware RASP check callback and opt-in shelf-life/expiration settings.
+    /// </summary>
+    public RaspSettings Rasp { get; set; } = new();
+
     public ProtectionSettings Clone() => new()
     {
         AntiDebug = AntiDebug,
@@ -825,7 +848,125 @@ public class ProtectionSettings
         NativeOffload = NativeOffload,
         NativeOffloadAbi = NativeOffloadAbi,
         NativeOffloadTargetMode = NativeOffloadTargetMode,
-        MethodEncryptionTargetMode = MethodEncryptionTargetMode
+        MethodEncryptionTargetMode = MethodEncryptionTargetMode,
+        Rasp = Rasp?.Clone()!
+    };
+}
+
+/// <summary>
+/// Application-aware RASP check callback and opt-in shelf-life/expiration settings.
+/// </summary>
+public class RaspSettings
+{
+    /// <summary>
+    /// Optional static callback method name (<c>Namespace.Type.Method</c> or <c>Type.Method</c>) invoked
+    /// when <see cref="ProtectionSettings.AntiDebug"/> detects a debugger, profiler, or startup hook.
+    /// Overrides <c>[ObfyRaspCallback(ObfyRaspEvent.Debug)]</c> when specified.
+    /// </summary>
+    public string? DebugCallback { get; set; }
+
+    /// <summary>
+    /// Optional static callback method name invoked when <see cref="AntiTamperSettings.Enabled"/> detects
+    /// on-disk PE tampering, forwarded host digest mismatch, or in-memory IL modification.
+    /// Overrides <c>[ObfyRaspCallback(ObfyRaspEvent.Tamper)]</c> when specified.
+    /// </summary>
+    public string? TamperCallback { get; set; }
+
+    /// <summary>
+    /// Optional static callback method name invoked when <see cref="ExpirationDateUtc"/> has passed
+    /// (or a clock rollback is detected). Overrides <c>[ObfyRaspCallback(ObfyRaspEvent.Expiration)]</c>.
+    /// </summary>
+    public string? ExpirationCallback { get; set; }
+
+    /// <summary>
+    /// Optional static callback method name (<c>void()</c> or <c>void(int daysRemaining)</c>) invoked once
+    /// when the current UTC time enters the <see cref="ExpirationWarningDays"/> window before
+    /// <see cref="ExpirationDateUtc"/>.
+    /// </summary>
+    public string? ExpirationWarningCallback { get; set; }
+
+    /// <summary>
+    /// When <see langword="true"/> and a <c>void</c> RASP callback is invoked, suppresses Obfy's default
+    /// termination/exception after the callback returns so the application can handle the event itself.
+    /// Callbacks returning <see cref="bool"/> always control suppression per invocation
+    /// (<see langword="true"/> = handled/suppress default action; <see langword="false"/> = proceed with default action).
+    /// </summary>
+    public bool SuppressDefaultAction { get; set; } = false;
+
+    /// <summary>
+    /// Optional ISO-8601 UTC expiration date or timestamp (e.g. <c>2027-01-31</c> or
+    /// <c>2027-01-31T23:59:59Z</c>). When set, injects opt-in shelf-life expiration checks across all
+    /// runtime profiles (Default, NativeAOT, Unity IL2CPP, Blazor WASM).
+    /// </summary>
+    public string? ExpirationDateUtc { get; set; }
+
+    /// <summary>
+    /// Optional number of days (0–365) before <see cref="ExpirationDateUtc"/> during which
+    /// <see cref="ExpirationWarningCallback"/> (or <c>[ObfyRaspCallback(ObfyRaspEvent.ExpirationWarning)]</c>)
+    /// is invoked without blocking execution.
+    /// </summary>
+    [Range(0, 365)]
+    public int ExpirationWarningDays { get; set; } = 0;
+
+    /// <summary>
+    /// Whether to inject the shelf-life check at the assembly entry point when <see cref="ExpirationDateUtc"/> is set.
+    /// </summary>
+    public bool CheckExpirationAtEntryPoint { get; set; } = true;
+
+    /// <summary>
+    /// Whether to inject the shelf-life check at the module initializer (<c>.cctor</c>) when
+    /// <see cref="ExpirationDateUtc"/> is set.
+    /// </summary>
+    public bool CheckExpirationAtModuleInitializer { get; set; } = true;
+
+    /// <summary>
+    /// When <see langword="true"/> (default) and <see cref="ExpirationDateUtc"/> is set, also rejects
+    /// system clocks rolled back more than 24 hours before the build UTC timestamp.
+    /// </summary>
+    public bool CheckClockRollback { get; set; } = true;
+
+    /// <summary>
+    /// Parses <paramref name="value"/> as a UTC <see cref="DateTime"/>. Date-only strings (<c>YYYY-MM-DD</c>)
+    /// expire at the end of that UTC day (<c>23:59:59.9999999Z</c> / start of the following UTC day).
+    /// </summary>
+    public static bool TryParseExpirationDateUtc(string? value, out DateTime utcDateTime)
+    {
+        utcDateTime = default;
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var trimmed = value.Trim();
+        if (DateOnly.TryParseExact(trimmed, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dateOnly))
+        {
+            utcDateTime = dateOnly.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+            return true;
+        }
+
+        if (DateTimeOffset.TryParse(
+                trimmed,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal,
+                out var dto))
+        {
+            utcDateTime = dto.UtcDateTime;
+            return true;
+        }
+
+        return false;
+    }
+
+    public RaspSettings Clone() => new()
+    {
+        DebugCallback = DebugCallback,
+        TamperCallback = TamperCallback,
+        ExpirationCallback = ExpirationCallback,
+        ExpirationWarningCallback = ExpirationWarningCallback,
+        SuppressDefaultAction = SuppressDefaultAction,
+        ExpirationDateUtc = ExpirationDateUtc,
+        ExpirationWarningDays = ExpirationWarningDays,
+        CheckExpirationAtEntryPoint = CheckExpirationAtEntryPoint,
+        CheckExpirationAtModuleInitializer = CheckExpirationAtModuleInitializer,
+        CheckClockRollback = CheckClockRollback
     };
 }
 

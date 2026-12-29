@@ -26,6 +26,9 @@ public enum ObfuscationPhase
     /// <summary>Encrypt embedded resources.</summary>
     ResourceEncryption = 15,
 
+    /// <summary>Inject opt-in shelf-life/expiration checks (before control flow/renaming so helpers are obfuscated).</summary>
+    ShelfLife = 17,
+
     /// <summary>Inject anti-debugging checks (before control flow/renaming so helpers are obfuscated).</summary>
     AntiDebug = 18,
 

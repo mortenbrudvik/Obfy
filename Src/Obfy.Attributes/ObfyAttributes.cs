@@ -177,3 +177,50 @@ public sealed class ObfyRenameAttribute : ObfyAttribute
     /// <summary>When <see langword="true"/> (default), preserves the symbol's name; when <see langword="false"/>, allows renaming.</summary>
     public bool Exclude { get; set; } = true;
 }
+
+/// <summary>
+/// Runtime Application Self-Protection (RASP) event categories handled by <see cref="ObfyRaspCallbackAttribute"/>.
+/// </summary>
+[Flags]
+public enum ObfyRaspEvent
+{
+    /// <summary>No RASP event.</summary>
+    None = 0,
+
+    /// <summary>Debugger, profiler, or startup-hook detected by Anti-Debug checks (event code 1).</summary>
+    Debug = 1 << 0,
+
+    /// <summary>PE integrity, forwarded host digest, or in-memory IL tamper detected by Anti-Tamper checks (event code 2).</summary>
+    Tamper = 1 << 1,
+
+    /// <summary>Shelf-life expiration or clock rollback detected by Expiration checks (event code 3).</summary>
+    Expiration = 1 << 2,
+
+    /// <summary>Approaching shelf-life expiration within the configured warning window.</summary>
+    ExpirationWarning = 1 << 3,
+
+    /// <summary>All security violation RASP events (Debug, Tamper, and Expiration).</summary>
+    All = Debug | Tamper | Expiration
+}
+
+/// <summary>
+/// Registers a static, non-generic method as an application-aware RASP callback invoked when Obfy's
+/// runtime protection checks detect a debugger, tamper event, or shelf-life expiration.
+/// Supported signatures: <c>void()</c>, <c>void(int eventCode)</c>, <c>void(string reason)</c>,
+/// <c>bool()</c>, <c>bool(int eventCode)</c>, or <c>bool(string reason)</c> (returning <see langword="true"/>
+/// suppresses Obfy's default termination/exception). For <see cref="ObfyRaspEvent.ExpirationWarning"/>,
+/// supported signatures are <c>void()</c> or <c>void(int daysRemaining)</c>.
+/// Stripped automatically from the protected binary by default.
+/// </summary>
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = false, Inherited = false)]
+public sealed class ObfyRaspCallbackAttribute : ObfyAttribute
+{
+    /// <summary>Creates a RASP callback registration for <paramref name="events"/>.</summary>
+    public ObfyRaspCallbackAttribute(ObfyRaspEvent events = ObfyRaspEvent.All)
+    {
+        Events = events;
+    }
+
+    /// <summary>The RASP event(s) that invoke this callback.</summary>
+    public ObfyRaspEvent Events { get; }
+}

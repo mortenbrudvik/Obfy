@@ -68,7 +68,15 @@ public class AntiDebugObfuscator : IObfuscator
                     _logger.LogWarning("{Warning}", windowsWarning);
                 }
 
-                var antiDebugType = InjectAntiDebugType(module, emitNativeChecks, settings.AntiDebugStealth);
+                var raspCallback = RaspCallbackResolver.Resolve(module, context, RaspEventKind.Debug);
+                var raspCallbackMethods = RaspCallbackResolver.CollectAllCallbackMethods(module, context);
+
+                var antiDebugType = InjectAntiDebugType(
+                    module,
+                    emitNativeChecks,
+                    settings.AntiDebugStealth,
+                    raspCallback,
+                    settings.Rasp.SuppressDefaultAction);
                 RuntimeInjection.Register(context, antiDebugType);
 
                 var checkMethod = antiDebugType.FindMethod("Check")
@@ -96,6 +104,8 @@ public class AntiDebugObfuscator : IObfuscator
                         if (method.IsStaticConstructor && type.IsGlobalModuleType)
                             continue;
                         if (skipNativeOffload.Contains(method))
+                            continue;
+                        if (raspCallbackMethods.Contains(method))
                             continue;
                         if (!ObfuscationAttributeRules.AllowMethod(method, context.Settings, ObfuscationFeature.All, context.Warnings))
                             continue;
@@ -175,7 +185,12 @@ public class AntiDebugObfuscator : IObfuscator
         }
     }
 
-    private TypeDef InjectAntiDebugType(ModuleDef module, bool emitNativeChecks, bool antiDebugStealth)
+    private TypeDef InjectAntiDebugType(
+        ModuleDef module,
+        bool emitNativeChecks,
+        bool antiDebugStealth,
+        ResolvedRaspCallback? raspCallback,
+        bool suppressDefaultAction)
     {
         var typeDef = new TypeDefUser(
             "Obfy.Runtime",
@@ -224,6 +239,20 @@ public class AntiDebugObfuscator : IObfuscator
         }
 
         var stringEmitter = new InlineStringEmitter(module, typeDef);
+
+        MethodDef? raspInvoker = null;
+        if (raspCallback is not null)
+        {
+            raspInvoker = RaspCallbackResolver.CreateViolationInvokerMethod(
+                module,
+                typeDef,
+                stringEmitter,
+                raspCallback,
+                eventCode: (int)RaspEventKind.Debug,
+                reasonText: "debug",
+                suppressDefaultAction: suppressDefaultAction,
+                methodName: "<raspDebug>");
+        }
 
         MethodDef? isMacOsTraced = null;
         FieldDef? nativeProbeField = null;
@@ -298,6 +327,7 @@ public class AntiDebugObfuscator : IObfuscator
             deepCheckedField,
             taintedField,
             onDetectedMethod,
+            raspInvoker,
             isUnixTraced,
             nativeProbeField,
             isDebuggerPresent,
@@ -711,6 +741,7 @@ public class AntiDebugObfuscator : IObfuscator
         FieldDef deepCheckedField,
         FieldDef? taintedField,
         MethodDef? onDetectedMethod,
+        MethodDef? raspInvoker,
         MethodDef isUnixTraced,
         FieldDef? nativeProbeField,
         MethodDef? isDebuggerPresent,
@@ -790,7 +821,7 @@ public class AntiDebugObfuscator : IObfuscator
         var nextFail = FailKind.Exit;
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isAttachedGetter));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterAttached));
-        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: false);
+        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: false);
         body.Instructions.Add(afterAttached);
 
         // Run deep managed/env/OS probes on first call and then at most once every 500ms.
@@ -826,19 +857,19 @@ public class AntiDebugObfuscator : IObfuscator
         var afterLogging = Instruction.Create(OpCodes.Nop);
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isLogging));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterLogging));
-        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: false);
+        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: false);
         body.Instructions.Add(afterLogging);
 
         // Active CLR profiler and startup-hook environment checks (all profiles)
-        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, stringEmitter, "CORECLR_ENABLE_PROFILING", ref nextFail, onDetectedMethod, afterTry);
-        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, stringEmitter, "COR_ENABLE_PROFILING", ref nextFail, onDetectedMethod, afterTry);
+        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, stringEmitter, "CORECLR_ENABLE_PROFILING", ref nextFail, onDetectedMethod, raspInvoker, afterTry);
+        EmitProfilerEnvCheck(body, module, envValLocal, getEnvVar, stringEquals, stringEmitter, "COR_ENABLE_PROFILING", ref nextFail, onDetectedMethod, raspInvoker, afterTry);
 
         var afterStartupHooks = Instruction.Create(OpCodes.Nop);
         body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("DOTNET_STARTUP_HOOKS")));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, getEnvVar));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, isNullOrEmpty));
         body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterStartupHooks));
-        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: false);
+        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: false);
         body.Instructions.Add(afterStartupHooks);
 
         // Platform gate: Unix (/proc/self/status TracerPid or macOS sysctl P_TRACED) and Win32NT (kernel32 + ntdll)
@@ -856,7 +887,7 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, afterUnix));
         body.Instructions.Add(checkUnix);
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterUnix));
-        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: false);
+        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: false);
         body.Instructions.Add(afterUnix);
 
         if (nativeProbeField != null && isDebuggerPresent != null && getCurrentProcess != null &&
@@ -888,7 +919,7 @@ public class AntiDebugObfuscator : IObfuscator
 
             body.Instructions.Add(tryStart);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterPresent));
-            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: true);
+            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: true);
 
             body.Instructions.Add(afterPresent);
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
@@ -899,7 +930,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
             body.Instructions.Add(afterProtectOk);
             body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterRemote));
-            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: true);
+            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: true);
 
             // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugPort=7, ref debugPort, IntPtr.Size, out retLen)
             body.Instructions.Add(afterRemote);
@@ -918,7 +949,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
             body.Instructions.Add(Instruction.Create(OpCodes.Beq, afterDebugPort));
-            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: true);
+            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: true);
 
             // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugObjectHandle=30, ref debugPort, IntPtr.Size, out retLen)
             body.Instructions.Add(afterDebugPort);
@@ -937,7 +968,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
             body.Instructions.Add(Instruction.Create(OpCodes.Beq, afterDebugObj));
-            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: true);
+            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: true);
 
             // ntdll!NtQueryInformationProcess(GetCurrentProcess(), ProcessDebugFlags=31, ref debugFlags, 4, out retLen)
             // Returns 0 (STATUS_SUCCESS) with debugFlags == 0 when a debugger is attached (NoDebugInherit == 0).
@@ -956,7 +987,7 @@ public class AntiDebugObfuscator : IObfuscator
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, debugPortLocal));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_I4));
             body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, afterNtQuery));
-            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, afterTry, useLeaveForStealthExit: true);
+            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: true);
 
             body.Instructions.Add(afterNtQuery);
             body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, nativeProbeField));
@@ -1016,6 +1047,7 @@ public class AntiDebugObfuscator : IObfuscator
         string varName,
         ref FailKind nextFail,
         MethodDef? onDetectedMethod,
+        MethodDef? raspInvoker,
         Instruction stealthExitTarget)
     {
         var afterCheck = Instruction.Create(OpCodes.Nop);
@@ -1027,7 +1059,7 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(Instruction.CreateLdcI4((int)StringComparison.Ordinal));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEquals));
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterCheck));
-        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, stealthExitTarget, useLeaveForStealthExit: false);
+        EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, stealthExitTarget, useLeaveForStealthExit: false);
         body.Instructions.Add(afterCheck);
     }
 
@@ -1037,9 +1069,19 @@ public class AntiDebugObfuscator : IObfuscator
         InlineStringEmitter stringEmitter,
         ref FailKind nextFail,
         MethodDef? onDetectedMethod,
+        MethodDef? raspInvoker,
         Instruction stealthExitTarget,
         bool useLeaveForStealthExit)
     {
+        if (raspInvoker != null)
+        {
+            var runDefaultFail = Instruction.Create(OpCodes.Nop);
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, raspInvoker));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, runDefaultFail));
+            body.Instructions.Add(Instruction.Create(useLeaveForStealthExit ? OpCodes.Leave : OpCodes.Br, stealthExitTarget));
+            body.Instructions.Add(runDefaultFail);
+        }
+
         if (onDetectedMethod != null)
         {
             body.Instructions.Add(Instruction.Create(OpCodes.Call, onDetectedMethod));

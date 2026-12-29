@@ -54,7 +54,12 @@ internal static class CliCommandBuilder
             options.PolymorphicHostOption,
             options.IncrementalOption,
             options.PrivatePdbOption,
-            options.AnalyzeOption
+            options.AnalyzeOption,
+            options.RaspDebugCallbackOption,
+            options.RaspTamperCallbackOption,
+            options.RaspExpirationCallbackOption,
+            options.RaspSuppressDefaultOption,
+            options.ExpiresOption
         };
 
         rootCommand.Subcommands.Add(CreateConfigCommand());

@@ -40,7 +40,12 @@ internal sealed record CliOptions(
     Option<bool> PolymorphicHostOption,
     Option<bool> IncrementalOption,
     Option<DirectoryInfo?> PrivatePdbOption,
-    Option<bool> AnalyzeOption)
+    Option<bool> AnalyzeOption,
+    Option<string?> RaspDebugCallbackOption,
+    Option<string?> RaspTamperCallbackOption,
+    Option<string?> RaspExpirationCallbackOption,
+    Option<bool> RaspSuppressDefaultOption,
+    Option<string?> ExpiresOption)
 {
     public static CliOptions Create() => new(
         InputArgument: new Argument<FileInfo[]>("input")
@@ -185,5 +190,25 @@ internal sealed record CliOptions(
         AnalyzeOption: new Option<bool>("--analyze")
         {
             Description = "Run pre-flight framework auto-detection and reflection risk analysis without modifying outputs"
+        },
+        RaspDebugCallbackOption: new Option<string?>("--rasp-debug-callback")
+        {
+            Description = "Static RASP callback method (Namespace.Type.Method or Type.Method) invoked on anti-debug detection"
+        },
+        RaspTamperCallbackOption: new Option<string?>("--rasp-tamper-callback")
+        {
+            Description = "Static RASP callback method invoked on anti-tamper detection"
+        },
+        RaspExpirationCallbackOption: new Option<string?>("--rasp-expiration-callback")
+        {
+            Description = "Static RASP callback method invoked on shelf-life expiration or clock rollback"
+        },
+        RaspSuppressDefaultOption: new Option<bool>("--rasp-suppress-default")
+        {
+            Description = "Suppress default termination/exception after a void RASP callback returns"
+        },
+        ExpiresOption: new Option<string?>("--expires")
+        {
+            Description = "Opt-in ISO-8601 UTC shelf-life expiration date or timestamp (e.g. 2027-01-31 or 2027-01-31T23:59:59Z)"
         });
 }

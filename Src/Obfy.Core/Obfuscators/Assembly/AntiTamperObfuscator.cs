@@ -236,6 +236,29 @@ public class AntiTamperObfuscator : IObfuscator
         var stringEmitter = new InlineStringEmitter(module, typeDef);
         var decodeTamperMsg = stringEmitter.Emit("Obfy anti-tamper: assembly integrity check failed");
 
+        var raspCallback = RaspCallbackResolver.Resolve(module, context, RaspEventKind.Tamper);
+        MethodDef? onTamperMethod = null;
+        FieldDef? ilFailedField = null;
+        if (raspCallback is not null)
+        {
+            var raspInvoker = RaspCallbackResolver.CreateViolationInvokerMethod(
+                module,
+                typeDef,
+                stringEmitter,
+                raspCallback,
+                eventCode: (int)RaspEventKind.Tamper,
+                reasonText: "tamper",
+                suppressDefaultAction: context.Settings.Protection.Rasp.SuppressDefaultAction,
+                methodName: "<raspTamper>");
+            onTamperMethod = CreateOnTamperMethod(module, raspInvoker, decodeTamperMsg);
+            typeDef.Methods.Add(onTamperMethod);
+            ilFailedField = new FieldDefUser(
+                "_ilFailed",
+                new FieldSig(module.CorLibTypes.Int32),
+                FieldAttributes.Private | FieldAttributes.Static);
+            typeDef.Fields.Add(ilFailedField);
+        }
+
         var findOffset = CreateFindHashOffsetMethod(module, hasBridge, marker);
         typeDef.Methods.Add(findOffset);
 
@@ -345,7 +368,7 @@ public class AntiTamperObfuscator : IObfuscator
                 typeDef.Fields.Add(ilBlobField);
 
                 typeDef.Methods.Add(verifyInMemoryIlMethod);
-                PopulateVerifyInMemoryIlMethod(module, verifyInMemoryIlMethod, selectedMethods, ilBlobField, decodeTamperMsg, hasBridge);
+                PopulateVerifyInMemoryIlMethod(module, verifyInMemoryIlMethod, selectedMethods, ilBlobField, decodeTamperMsg, hasBridge, ilFailedField);
                 metadata = new AntiTamperMetadata(blobField, marker, hasBridge, selectedMethods, ilHashMagic, ilBlobField);
             }
             else
@@ -370,7 +393,9 @@ public class AntiTamperObfuscator : IObfuscator
             verifyInMemoryIlMethod,
             verifyPackedHostDigestMethod,
             decodeTamperMsg,
-            hasBridge);
+            hasBridge,
+            onTamperMethod,
+            ilFailedField);
 
         module.Types.Add(typeDef);
 
@@ -1684,6 +1709,35 @@ public class AntiTamperObfuscator : IObfuscator
         return method;
     }
 
+    private static MethodDef CreateOnTamperMethod(
+        ModuleDef module,
+        MethodDef raspInvoker,
+        MethodDef decodeTamperMsg)
+    {
+        var method = new MethodDefUser(
+            "<onTamper>",
+            MethodSig.CreateStatic(module.CorLibTypes.Void),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = false, MaxStack = 4 };
+        method.Body = body;
+
+        var environmentType = FrameworkReferences.Type(module, "System", "Environment");
+        var failFast = new MemberRefUser(
+            module, "FailFast",
+            MethodSig.CreateStatic(module.CorLibTypes.Void, module.CorLibTypes.String),
+            environmentType);
+
+        var retLabel = Instruction.Create(OpCodes.Ret);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, raspInvoker));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brtrue, retLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, decodeTamperMsg));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
+        body.Instructions.Add(retLabel);
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
     private static void PopulateVerifyMethod(
         ModuleDef module,
         MethodDef method,
@@ -1696,7 +1750,9 @@ public class AntiTamperObfuscator : IObfuscator
         MethodDef? verifyInMemoryIlMethod,
         MethodDef? verifyPackedHostDigestMethod,
         MethodDef decodeTamperMsg,
-        bool hasBridge)
+        bool hasBridge,
+        MethodDef? onTamperMethod,
+        FieldDef? ilFailedField)
     {
         var body = new CilBody { InitLocals = true };
         method.Body = body;
@@ -1727,11 +1783,12 @@ public class AntiTamperObfuscator : IObfuscator
         var snOutLocal = new Local(new SZArraySig(module.CorLibTypes.Int32));
         var statusLocal = new Local(module.CorLibTypes.Int32);
         var shaLocal = new Local(new ClassSig(sha256Type));
+        var tamperedLocal = new Local(module.CorLibTypes.Boolean);
         foreach (var local in new[]
                  {
                      pathLocal, bytesLocal, storedLocal, computedLocal, offsetLocal, iLocal,
                      snOffLocal, snSizeLocal, checkSumOffLocal, certDirOffLocal, hashLenLocal,
-                     fromProcessPathLocal, snOutLocal, statusLocal, shaLocal
+                     fromProcessPathLocal, snOutLocal, statusLocal, shaLocal, tamperedLocal
                  })
         {
             body.Variables.Add(local);
@@ -1805,11 +1862,14 @@ public class AntiTamperObfuscator : IObfuscator
             bufferType);
 
         var skipLabel = Instruction.Create(OpCodes.Ret);
+        var checkTamperedLabel = Instruction.Create(OpCodes.Nop);
         var setVerified = Instruction.Create(OpCodes.Ldc_I4_1);
         var markVerifiedFromMemory = verifyInMemoryIlMethod is not null
             ? Instruction.Create(OpCodes.Call, verifyInMemoryIlMethod)
             : (hasBridge ? Instruction.Create(OpCodes.Volatile) : setVerified);
-        var exitLabel = Instruction.Create(OpCodes.Call, decodeTamperMsg);
+        var exitLabel = onTamperMethod is not null
+            ? Instruction.Create(OpCodes.Ldc_I4_1)
+            : Instruction.Create(OpCodes.Call, decodeTamperMsg);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
         body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, verifiedField));
@@ -2118,18 +2178,46 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(setVerified);
         body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
         body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, verifiedField));
-        body.Instructions.Add(Instruction.Create(OpCodes.Leave, skipLabel));
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, onTamperMethod is not null ? checkTamperedLabel : skipLabel));
 
         body.Instructions.Add(exitLabel);
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
-        body.Instructions.Add(Instruction.Create(OpCodes.Leave, skipLabel));
+        if (onTamperMethod is not null)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, tamperedLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, checkTamperedLabel));
+        }
+        else
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, skipLabel));
+        }
 
         var catchStart = Instruction.Create(OpCodes.Pop);
         body.Instructions.Add(catchStart);
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, decodeTamperMsg));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
-        body.Instructions.Add(Instruction.Create(OpCodes.Leave, skipLabel));
-        body.Instructions.Add(skipLabel);
+        if (onTamperMethod is not null)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stloc, tamperedLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, checkTamperedLabel));
+            body.Instructions.Add(checkTamperedLabel);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, tamperedLocal));
+            if (ilFailedField is not null)
+            {
+                body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, ilFailedField));
+                body.Instructions.Add(Instruction.Create(OpCodes.Or));
+            }
+            body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, skipLabel));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, onTamperMethod));
+            body.Instructions.Add(skipLabel);
+        }
+        else
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, decodeTamperMsg));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, skipLabel));
+            body.Instructions.Add(skipLabel);
+        }
 
         body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Finally)
         {
@@ -2143,7 +2231,7 @@ public class AntiTamperObfuscator : IObfuscator
             TryStart = tryStart,
             TryEnd = catchStart,
             HandlerStart = catchStart,
-            HandlerEnd = skipLabel,
+            HandlerEnd = onTamperMethod is not null ? checkTamperedLabel : skipLabel,
             CatchType = module.CorLibTypes.Object.ToTypeDefOrRef()
         });
 
@@ -2465,7 +2553,8 @@ public class AntiTamperObfuscator : IObfuscator
         IReadOnlyList<MethodDef> selectedMethods,
         FieldDef ilBlobField,
         MethodDef decodeTamperMsg,
-        bool hasBridge)
+        bool hasBridge,
+        FieldDef? ilFailedField)
     {
         var ilBlobSize = hasBridge ? AntiTamperMetadata.IlBridgeBlobSize : AntiTamperMetadata.IlBlobSize;
         var body = new CilBody { InitLocals = true };
@@ -2575,7 +2664,9 @@ public class AntiTamperObfuscator : IObfuscator
         var msFinallyStart = Instruction.Create(OpCodes.Ldloc, msLocal);
         var msEndFinally = Instruction.Create(OpCodes.Endfinally);
         var afterMsFinally = Instruction.Create(OpCodes.Ldloc, failedLocal);
-        var failLabel = Instruction.Create(OpCodes.Call, decodeTamperMsg);
+        var failLabel = ilFailedField is not null
+            ? Instruction.Create(OpCodes.Ldc_I4_1)
+            : Instruction.Create(OpCodes.Call, decodeTamperMsg);
 
         body.Instructions.Add(msTryStart);
         foreach (var target in selectedMethods)
@@ -2717,7 +2808,15 @@ public class AntiTamperObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
 
         body.Instructions.Add(failLabel);
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
+        if (ilFailedField is not null)
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Volatile));
+            body.Instructions.Add(Instruction.Create(OpCodes.Stsfld, ilFailedField));
+        }
+        else
+        {
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, failFast));
+        }
         if (hasBridge)
             body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, actualLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));

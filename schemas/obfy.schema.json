@@ -217,6 +217,66 @@
             "junkTypeCount": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 },
             "junkMethodsPerType": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 }
           }
+        },
+        "rasp": {
+          "type": "object",
+          "description": "Application-aware RASP check callbacks (custom user handlers on debug, tamper, or expiration detection) and opt-in shelf-life/expiration checks.",
+          "additionalProperties": false,
+          "properties": {
+            "$comment": { "type": "string" },
+            "debugCallback": {
+              "type": ["string", "null"],
+              "default": null,
+              "description": "Optional static callback method (Namespace.Type.Method or Type.Method) invoked on anti-debug detection. Overrides [ObfyRaspCallback(ObfyRaspEvent.Debug)]."
+            },
+            "tamperCallback": {
+              "type": ["string", "null"],
+              "default": null,
+              "description": "Optional static callback method invoked on anti-tamper detection. Overrides [ObfyRaspCallback(ObfyRaspEvent.Tamper)]."
+            },
+            "expirationCallback": {
+              "type": ["string", "null"],
+              "default": null,
+              "description": "Optional static callback method invoked when expirationDateUtc has passed or a clock rollback is detected. Overrides [ObfyRaspCallback(ObfyRaspEvent.Expiration)]."
+            },
+            "expirationWarningCallback": {
+              "type": ["string", "null"],
+              "default": null,
+              "description": "Optional static callback method (void() or void(int daysRemaining)) invoked once when within expirationWarningDays of expirationDateUtc."
+            },
+            "suppressDefaultAction": {
+              "type": "boolean",
+              "default": false,
+              "description": "When true and a void RASP callback is configured, suppress default termination/exception after the callback returns. Callbacks returning bool control suppression per call (true = suppress)."
+            },
+            "expirationDateUtc": {
+              "type": ["string", "null"],
+              "default": null,
+              "description": "Optional ISO-8601 UTC expiration date or timestamp (e.g. '2027-01-31' or '2027-01-31T23:59:59Z'). Enables opt-in shelf-life checks across all runtime profiles."
+            },
+            "expirationWarningDays": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 365,
+              "default": 0,
+              "description": "Number of days (0-365) before expirationDateUtc during which expirationWarningCallback fires without blocking execution."
+            },
+            "checkExpirationAtEntryPoint": {
+              "type": "boolean",
+              "default": true,
+              "description": "Inject shelf-life expiration check at the assembly entry point when expirationDateUtc is set."
+            },
+            "checkExpirationAtModuleInitializer": {
+              "type": "boolean",
+              "default": true,
+              "description": "Inject shelf-life expiration check at the module initializer (.cctor) when expirationDateUtc is set."
+            },
+            "checkClockRollback": {
+              "type": "boolean",
+              "default": true,
+              "description": "Also treat system clocks rolled back more than 24 hours before the obfuscation build timestamp as expired."
+            }
+          }
         }
       }
     },

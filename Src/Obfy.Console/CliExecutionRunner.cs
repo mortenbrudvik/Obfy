@@ -59,6 +59,11 @@ internal static class CliExecutionRunner
         var incremental = parseResult.GetValue(options.IncrementalOption);
         var privatePdb = parseResult.GetValue(options.PrivatePdbOption);
         var analyze = parseResult.GetValue(options.AnalyzeOption);
+        var raspDebugCallback = parseResult.GetValue(options.RaspDebugCallbackOption);
+        var raspTamperCallback = parseResult.GetValue(options.RaspTamperCallbackOption);
+        var raspExpirationCallback = parseResult.GetValue(options.RaspExpirationCallbackOption);
+        var raspSuppressDefault = parseResult.GetValue(options.RaspSuppressDefaultOption);
+        var expires = parseResult.GetValue(options.ExpiresOption);
 
         try
         {
@@ -85,6 +90,28 @@ internal static class CliExecutionRunner
             if (polymorphicHost)
             {
                 settings.Packing.PolymorphicKeySchedule = true;
+            }
+            if (!string.IsNullOrWhiteSpace(raspDebugCallback))
+            {
+                settings.Protection.AntiDebug = true;
+                settings.Protection.Rasp.DebugCallback = raspDebugCallback.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(raspTamperCallback))
+            {
+                settings.Protection.AntiTamper.Enabled = true;
+                settings.Protection.Rasp.TamperCallback = raspTamperCallback.Trim();
+            }
+            if (!string.IsNullOrWhiteSpace(raspExpirationCallback))
+            {
+                settings.Protection.Rasp.ExpirationCallback = raspExpirationCallback.Trim();
+            }
+            if (raspSuppressDefault)
+            {
+                settings.Protection.Rasp.SuppressDefaultAction = true;
+            }
+            if (!string.IsNullOrWhiteSpace(expires))
+            {
+                settings.Protection.Rasp.ExpirationDateUtc = expires.Trim();
             }
 
             if (analyze)

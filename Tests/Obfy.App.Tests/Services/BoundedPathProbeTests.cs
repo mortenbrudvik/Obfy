@@ -85,9 +85,17 @@ public sealed class BoundedPathProbeTests
 
         try
         {
-            var first = Task.Run(() => probe.ResolveLinkTarget(@"C:\shared\file.dll"));
+            var first = Task.Factory.StartNew(
+                () => probe.ResolveLinkTarget(@"C:\shared\file.dll"),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
             entered.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
-            var second = Task.Run(() => probe.ResolveLinkTarget(@"C:\SHARED\file.dll"));
+            var second = Task.Factory.StartNew(
+                () => probe.ResolveLinkTarget(@"C:\SHARED\file.dll"),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
 
             joined.Wait(TimeSpan.FromSeconds(10)).ShouldBeTrue();
             probeCalls.ShouldBe(1);

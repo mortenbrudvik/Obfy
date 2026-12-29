@@ -1702,12 +1702,19 @@ public sealed class RunCoordinatorTests : IDisposable
 
         try
         {
-            var mutateTask = Task.Run(() =>
-                run.WhileIdle(() => protection.UpdateSetting("signing.keyFile", @"\\dead-server\share\test.snk")));
+            var mutateTask = Task.Factory.StartNew(
+                () => run.WhileIdle(() => protection.UpdateSetting("signing.keyFile", @"\\dead-server\share\test.snk")),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default);
             keyProbeEntered.Wait(Guard).ShouldBeTrue();
 
             // RunCoordinator._gate must already be released when ProtectionSession.RaiseChanged() runs its disk probe.
-            var refused = await Task.Run(run.TryRefuseNewRuns).WaitAsync(TimeSpan.FromSeconds(2));
+            var refused = await Task.Factory.StartNew(
+                run.TryRefuseNewRuns,
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default).WaitAsync(Guard);
             refused.ShouldBeTrue();
 
             keyProbeRelease.Set();

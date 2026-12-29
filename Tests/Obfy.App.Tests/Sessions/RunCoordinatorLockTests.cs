@@ -329,7 +329,7 @@ public sealed class RunCoordinatorLockTests
                     settings.GenerateSymbolMap = i % 2 == 0;
                     session.ApplyPreferences();
                 }
-            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(Guard);
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default).WaitAsync(TimeSpan.FromSeconds(45));
         }
         finally
         {

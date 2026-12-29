@@ -159,7 +159,12 @@ public sealed class Wave5WebcilAndPlatformExclusionsTests : IDisposable
 
             internal static class SecretVault
             {
-                internal static string Reveal<T>() => "blazor-webcil-secret-token";
+                internal static string Reveal<T>()
+                {
+                    System.Span<int> guard = stackalloc int[1];
+                    guard[0] = 1;
+                    return guard[0] > 0 ? "blazor-webcil-secret-token" : "";
+                }
 
                 internal static int Compute(int n)
                 {

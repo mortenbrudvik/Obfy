@@ -72,6 +72,12 @@ public class PipelineContext
     public MethodEncryptionMetadata? MethodEncryptionMetadata { get; set; }
 
     /// <summary>
+    /// Set when <see cref="VirtualizationSettings.NativeVm"/> is active. Carries the encrypted VM
+    /// bytecode and metadata (<c>ONV1</c>) to be embedded inside the native host overlay instead of the PE.
+    /// </summary>
+    internal NativeVmPayload? NativeVmPayload { get; set; }
+
+    /// <summary>
     /// Per-build randomized magic, table nonces, and 32-byte key mask used by non-JIT-hook
     /// <see cref="MethodEncryptionObfuscator"/> runs and forwarded to packers.
     /// </summary>

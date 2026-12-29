@@ -192,6 +192,58 @@ public class VirtualizationObfuscator : IObfuscator
                 }
 
                 var (localKindCounts, localKinds) = VmEncoder.PackLocalKinds(encoded);
+                var nativeVm = context.Settings.Virtualization.NativeVm &&
+                               context.Settings.Packing.Enabled &&
+                               context.Settings.Packing.IsNative &&
+                               !staticDispatchOnly;
+
+                if (nativeVm)
+                {
+                    var nativeOpMap = (byte[])opMap.Clone();
+                    for (var c = 0; c < VmSeed.CloneSlotCount; c++)
+                    {
+                        var canonical = (byte)VmSeed.CloneableOps[c];
+                        var wire = cloneEncodedByCanonical[canonical];
+                        if (wire != 0)
+                            nativeOpMap[wire] = canonical;
+                    }
+
+                    var nativeReturnKinds = new byte[encoded.Count];
+                    for (var i = 0; i < encoded.Count; i++)
+                    {
+                        nativeReturnKinds[i] = VmStaticDispatchRules.TryClassifyTypeSig(returnTypeSigs[i], module, out var rk, out _, out _)
+                            ? rk
+                            : VmStaticDispatchRules.VmKindRef;
+                    }
+
+                    var methodSigInfo = new ushort[tables.Methods.Count];
+                    for (var i = 0; i < tables.Methods.Count; i++)
+                    {
+                        var msig = tables.Methods[i].MethodSig;
+                        var pcnt = msig?.Params.Count ?? 0;
+                        var hasThis = msig?.HasThis == true ? 1 : 0;
+                        methodSigInfo[i] = (ushort)((pcnt & 0xFF) | (hasThis << 8));
+                    }
+
+                    context.NativeVmPayload = new NativeVmPayload
+                    {
+                        Code = (byte[])blob.Clone(),
+                        Starts = (int[])starts.Clone(),
+                        OpMap = nativeOpMap,
+                        XorKey = (byte[])xorKey.Clone(),
+                        OpMapMask = opMapMask,
+                        XorKeyMask = xorKeyMask,
+                        IdMask = idMask,
+                        LocalCounts = (byte[])localCounts.Clone(),
+                        MaxStacks = (byte[])maxStacks.Clone(),
+                        ReturnKinds = nativeReturnKinds,
+                        ArgumentCounts = (int[])argumentCounts.Clone(),
+                        MethodSigInfo = methodSigInfo,
+                        EhStarts = (int[])ehStarts.Clone(),
+                        EhTable = (int[])ehTable.Clone(),
+                        HostFlags = context.Settings.Protection.AntiDebug ? NativePacker.OverlayHeader.FlagAntiDebug : 0u
+                    };
+                }
 
                 var vmType = VmImporter.Import(
                     context, blob, starts, opMap, xorKey,
@@ -200,7 +252,7 @@ public class VirtualizationObfuscator : IObfuscator
                     opMapMask, xorKeyMask, idMask, tables.FieldIsStatic, staticDispatchOnly,
                     returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags,
                     strPoolBlob, constPoolBlob, poolKey, poolKeyMask, ehStarts, ehTable, seed,
-                    localKindCounts, localKinds, cloneEncodedByCanonical);
+                    localKindCounts, localKinds, cloneEncodedByCanonical, nativeVm);
                 run = vmType.FindMethod("Run")
                     ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
             }

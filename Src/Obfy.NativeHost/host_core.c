@@ -90,8 +90,12 @@ int obfy_validate_overlay_header(
     uint64_t file_size,
     uint64_t overlay_offset)
 {
+    uint64_t extra_hdr = 0u;
     if (hdr == NULL || overlay_offset > file_size || file_size - overlay_offset < OBFY_HEADER_SIZE)
         return 0;
+
+    if ((hdr->flags & OBFY_FLAG_POLY_KDF) != 0u)
+        extra_hdr = OBFY_POLY_KDF_SIZE;
 
     if (hdr->magic[0] != (uint8_t)'O' ||
         hdr->magic[1] != (uint8_t)'B' ||
@@ -105,7 +109,7 @@ int obfy_validate_overlay_header(
          (hdr->flags & OBFY_FLAG_SELF_CONTAINED) == 0u) ||
         hdr->payload_length == 0u ||
         hdr->payload_length > (uint32_t)INT32_MAX ||
-        file_size - overlay_offset - OBFY_HEADER_SIZE < (uint64_t)hdr->payload_length)
+        file_size - overlay_offset - OBFY_HEADER_SIZE < extra_hdr + (uint64_t)hdr->payload_length)
     {
         return 0;
     }
@@ -1585,4 +1589,116 @@ cleanup:
     free(litlen);
     free(dist_huff);
     return ok;
+}
+
+static uint32_t obfy_rotl32(uint32_t v, uint32_t r)
+{
+    r &= 31u;
+    if (r == 0u)
+        return v;
+    return (v << r) | (v >> (32u - r));
+}
+
+static uint8_t obfy_rotl8(uint8_t v, uint32_t r)
+{
+    r &= 7u;
+    if (r == 0u)
+        return v;
+    return (uint8_t)((v << r) | (v >> (8u - r)));
+}
+
+static uint32_t obfy_read_le32_bytes(const uint8_t *p)
+{
+    return (uint32_t)p[0] |
+           ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+static void obfy_write_le32_bytes(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+void obfy_derive_key_poly(
+    const uint8_t key_share_a[OBFY_KEY_SIZE],
+    const uint8_t key_share_b[OBFY_KEY_SIZE],
+    const uint8_t nonce[OBFY_NONCE_SIZE],
+    const uint8_t binding_hash[OBFY_HASH_SIZE],
+    const uint8_t program[OBFY_POLY_KDF_SIZE],
+    uint8_t out_key[OBFY_KEY_SIZE])
+{
+    uint8_t seed_bytes[OBFY_KEY_SIZE];
+    uint32_t state[8];
+    uint8_t hash_in[OBFY_KEY_SIZE + OBFY_NONCE_SIZE];
+    uint8_t mask[OBFY_HASH_SIZE];
+    size_t i;
+
+    for (i = 0u; i < OBFY_KEY_SIZE; i++)
+    {
+        seed_bytes[i] = (uint8_t)(key_share_a[i] ^
+                                  nonce[i % OBFY_NONCE_SIZE] ^
+                                  binding_hash[i]);
+    }
+    for (i = 0u; i < 8u; i++)
+        state[i] = obfy_read_le32_bytes(seed_bytes + i * 4u);
+
+    for (i = 0u; i < OBFY_POLY_KDF_OPS; i++)
+    {
+        uint8_t op = (uint8_t)(program[i * 4u + 0u] & 7u);
+        uint8_t d = (uint8_t)(program[i * 4u + 1u] & 7u);
+        uint8_t s = (uint8_t)(program[i * 4u + 2u] & 7u);
+        uint8_t imm = program[i * 4u + 3u];
+        switch (op)
+        {
+            case 0u:
+                state[d] = state[d] + state[s] + ((uint32_t)imm * 0x9E3779B9u);
+                break;
+            case 1u:
+                state[d] = state[d] - state[s] - ((uint32_t)imm * 0x85EBCA6Bu);
+                break;
+            case 2u:
+                state[d] ^= obfy_rotl32(state[s], ((uint32_t)imm & 31u) | 1u);
+                break;
+            case 3u:
+                state[d] = obfy_rotl32(state[d], ((uint32_t)imm & 31u) | 1u) ^ (uint32_t)imm;
+                break;
+            case 4u:
+                state[d] *= (((uint32_t)(imm | 1u) * 0x01000193u) | 1u);
+                break;
+            case 5u:
+                state[d] ^= (state[s] >> (((uint32_t)imm & 15u) + 1u)) ^
+                            (state[d] << (((uint32_t)imm & 7u) + 1u));
+                break;
+            case 6u:
+            {
+                uint32_t v = state[d];
+                uint8_t b0 = (uint8_t)(obfy_rotl8((uint8_t)((uint8_t)(v & 0xFFu) * 0xB5u + 0x63u), 3u) ^ imm);
+                uint8_t b1 = (uint8_t)(obfy_rotl8((uint8_t)((uint8_t)((v >> 8) & 0xFFu) * 0xB5u + 0x63u), 3u) ^ imm);
+                uint8_t b2 = (uint8_t)(obfy_rotl8((uint8_t)((uint8_t)((v >> 16) & 0xFFu) * 0xB5u + 0x63u), 3u) ^ imm);
+                uint8_t b3 = (uint8_t)(obfy_rotl8((uint8_t)((uint8_t)((v >> 24) & 0xFFu) * 0xB5u + 0x63u), 3u) ^ imm);
+                state[d] = (uint32_t)b0 | ((uint32_t)b1 << 8) | ((uint32_t)b2 << 16) | ((uint32_t)b3 << 24);
+                break;
+            }
+            default:
+                state[d] = (state[d] + obfy_rotl32(state[s], 13u)) ^ 0x517CC1B7u ^ ((uint32_t)imm << 24);
+                break;
+        }
+    }
+
+    for (i = 0u; i < 8u; i++)
+        obfy_write_le32_bytes(hash_in + i * 4u, state[i]);
+    memcpy(hash_in + OBFY_KEY_SIZE, nonce, OBFY_NONCE_SIZE);
+    obfy_sha256(hash_in, sizeof(hash_in), mask);
+
+    for (i = 0u; i < OBFY_KEY_SIZE; i++)
+        out_key[i] = (uint8_t)(key_share_b[i] ^ mask[i]);
+
+    obfy_secure_zero(seed_bytes, sizeof(seed_bytes));
+    obfy_secure_zero(state, sizeof(state));
+    obfy_secure_zero(hash_in, sizeof(hash_in));
+    obfy_secure_zero(mask, sizeof(mask));
 }

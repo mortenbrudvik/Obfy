@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using Obfy.Core.Virtualization;
@@ -76,6 +78,72 @@ public static class Vm
     static byte[] _localKinds = Array.Empty<byte>();
     static bool _hasStaticMetadata;
     static bool _staticDispatchOnly;
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeVmVal
+    {
+        public byte Type;
+        public byte Kind;
+        public byte Pad0;
+        public byte Pad1;
+        public byte Pad2;
+        public byte Pad3;
+        public byte Pad4;
+        public byte Pad5;
+        public long Bits;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct NativeVmBridgeReq
+    {
+        public uint Op;
+        public uint Idx0;
+        public uint Idx1;
+        public uint Flags;
+        public int ArgCount;
+        public int OutExHandle;
+        public int OutHasRet;
+        public int OutStatus;
+        public IntPtr BytesPtr;
+        public uint BytesLen;
+        public uint Pad0;
+        public IntPtr IoVals;
+        public NativeVmVal RetVal;
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int NativeVmBridgeDelegate(IntPtr sessionPtr, IntPtr reqPtr);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int NativeVmExecDelegate(int maskedMethodId, IntPtr sessionPtr, IntPtr bridgePtr, out int outExHandle);
+
+    sealed class NativeSession
+    {
+        public readonly object?[] TopArgs;
+        public readonly List<object?> Arena;
+        public object? ReturnValue;
+
+        public NativeSession(object?[] topArgs)
+        {
+            TopArgs = topArgs;
+            Arena = new List<object?>(16) { null };
+        }
+
+        public int Pin(object? obj)
+        {
+            if (obj == null)
+                return 0;
+            Arena.Add(obj);
+            return Arena.Count - 1;
+        }
+
+        public object? Get(int handle) =>
+            (uint)handle < (uint)Arena.Count ? Arena[handle] : null;
+    }
+
+    static NativeVmExecDelegate? _nativeExec;
+    static NativeVmBridgeDelegate? _nativeBridgeKeepAlive;
+    static IntPtr _nativeBridgePtr;
 
     enum VmType : byte { I4, I8, R4, R8, O, ByRef }
 
@@ -4583,4 +4651,760 @@ public static class Vm
     internal static double UnpackR8(long bits) => Int64BitsToDouble(bits);
 
     static InvalidOperationException Fault() => new VmFaultException();
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static string DecodeNativeVmKey()
+    {
+        var enc = new byte[]
+        {
+            0x15, 0x15, 0xF2, 0xC8, 0xE0, 0xA5, 0x69, 0x51,
+            0x2B, 0x29, 0x19, 0xCF, 0xDB, 0x96, 0x88, 0x68, 0x49
+        };
+        var chars = new char[enc.Length];
+        for (var i = 0; i < enc.Length; i++)
+            chars[i] = (char)(enc[i] ^ (byte)(0x5A + i * 0x1D));
+        return new string(chars);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static void InitNative(int methodCount, int fieldCount, int typeCount, int[] argumentCounts)
+    {
+        if (argumentCounts == null) throw new ArgumentNullException();
+        _code = Array.Empty<byte>();
+        _starts = Array.Empty<int>();
+        _opMap = Array.Empty<byte>();
+        _xorKey = Array.Empty<byte>();
+        _localCounts = Array.Empty<byte>();
+        _maxStacks = Array.Empty<byte>();
+        _idMask = 0;
+        _strings = new ConcurrentDictionary<int, string>();
+        _strPoolBlob = Array.Empty<byte>();
+        _strPoolCount = 0;
+        _poolStrings = Array.Empty<string?>();
+        _constPoolBlob = Array.Empty<byte>();
+        _constPoolCount = 0;
+        _poolKey = new byte[32];
+        _ehStarts = Array.Empty<int>();
+        _ehClauses = new VmEhClause[0];
+        _methods = new MethodBase?[methodCount];
+        _fields = new FieldInfo?[fieldCount];
+        _types = new Type?[typeCount];
+        _returnTypes = new Type?[argumentCounts.Length];
+        _argumentCounts = argumentCounts;
+        MaxCallDepth = DefaultMaxCallDepth;
+        var offsets = new int[argumentCounts.Length];
+        var total = 0;
+        for (var i = 0; i < argumentCounts.Length; i++)
+        {
+            offsets[i] = total;
+            total += argumentCounts[i];
+        }
+        _argumentTypes = new Type?[total];
+        _argumentOffsets = offsets;
+        _hasStaticMetadata = false;
+        _staticDispatchOnly = false;
+        InitNativeVm();
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void InitNativeVm()
+    {
+        var key = DecodeNativeVmKey();
+        var raw = AppDomain.CurrentDomain.GetData(key);
+        AppDomain.CurrentDomain.SetData(key, null);
+        if (raw is IntPtr ptr && ptr != IntPtr.Zero)
+        {
+            _nativeExec = Marshal.GetDelegateForFunctionPointer<NativeVmExecDelegate>(ptr);
+            _nativeBridgeKeepAlive = new NativeVmBridgeDelegate(NativeBridgeCallback);
+            _nativeBridgePtr = Marshal.GetFunctionPointerForDelegate(_nativeBridgeKeepAlive);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    internal static object RunNative(int id, object[] args)
+    {
+        var exec = _nativeExec;
+        if (exec == null || _nativeBridgePtr == IntPtr.Zero)
+            throw new InvalidOperationException();
+        if (args == null)
+            args = new object[0];
+
+        var session = new NativeSession(args);
+        var handle = GCHandle.Alloc(session);
+        int rc;
+        int exHandle;
+        try
+        {
+            rc = exec(id, GCHandle.ToIntPtr(handle), _nativeBridgePtr, out exHandle);
+        }
+        finally
+        {
+            handle.Free();
+        }
+
+        if (rc == 1)
+        {
+            var ex = session.Get(exHandle) as Exception;
+            if (ex == null)
+                throw new InvalidOperationException();
+            ExceptionDispatchInfo.Capture(ex).Throw();
+        }
+
+        if (rc != 0)
+            throw new InvalidOperationException();
+
+        return session.ReturnValue!;
+    }
+
+    static VmValue FromNativeVal(NativeSession session, NativeVmVal nv) =>
+        nv.Type == (byte)VmType.O
+            ? O(session.Get((int)nv.Bits)!)
+            : new VmValue { Type = (VmType)nv.Type, Bits = nv.Bits };
+
+    static NativeVmVal ToNativeVal(NativeSession session, VmValue v, byte kind = 0) =>
+        new NativeVmVal
+        {
+            Type = (byte)v.Type,
+            Kind = kind,
+            Bits = v.Type == VmType.O ? session.Pin(v.Ref) : v.Bits
+        };
+
+    static NativeVmVal ReadNativeValAt(IntPtr basePtr, int index) =>
+        Marshal.PtrToStructure<NativeVmVal>(IntPtr.Add(basePtr, index * 16));
+
+    static void WriteNativeValAt(IntPtr basePtr, int index, NativeVmVal val) =>
+        Marshal.StructureToPtr(val, IntPtr.Add(basePtr, index * 16), false);
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static int NativeBridgeCallback(IntPtr sessionPtr, IntPtr reqPtr)
+    {
+        var session = (NativeSession)GCHandle.FromIntPtr(sessionPtr).Target!;
+        var req = Marshal.PtrToStructure<NativeVmBridgeReq>(reqPtr);
+        try
+        {
+            req.OutStatus = 0;
+            req.OutHasRet = 0;
+            req.OutExHandle = 0;
+
+            switch (req.Op)
+            {
+                case 200u: // OBFY_BRIDGE_CMD_INIT_ARGS
+                {
+                    var id = (int)req.Idx0;
+                    var count = id < _argumentCounts.Length ? _argumentCounts[id] : 0;
+                    var offset = id < _argumentOffsets.Length ? _argumentOffsets[id] : 0;
+                    for (var i = 0; i < req.ArgCount; i++)
+                    {
+                        var argObj = i < session.TopArgs.Length ? session.TopArgs[i] : null;
+                        if (_hasStaticMetadata && i < count && (uint)(offset + i) < (uint)_argumentKinds.Length && _argumentKinds[offset + i] != (byte)VmKind.Unknown)
+                        {
+                            var kind = _argumentKinds[offset + i];
+                            if ((kind & VmKindByRefFlag) != 0)
+                            {
+                                var elemKind = (byte)(kind & VmKindValueMask);
+                                var slot = argObj != null ? FromClrKind(argObj, elemKind) : DefaultCellValue(elemKind);
+                                WriteNativeValAt(req.IoVals, i, ToNativeVal(session, slot, kind));
+                            }
+                            else
+                            {
+                                WriteNativeValAt(req.IoVals, i, ToNativeVal(session, FromClrKind(argObj, kind)));
+                            }
+                        }
+                        else
+                        {
+                            var v = CreateFrameFallback(i, count, offset, argObj!);
+                            if (v.Type == VmType.ByRef && v.Ref is VmCell cell)
+                            {
+                                var kind = (byte)(((byte)cell.SlotKind & VmKindValueMask) | VmKindByRefFlag);
+                                WriteNativeValAt(req.IoVals, i, ToNativeVal(session, cell.Slots[cell.Index], kind));
+                            }
+                            else
+                            {
+                                WriteNativeValAt(req.IoVals, i, ToNativeVal(session, v));
+                            }
+                        }
+                    }
+                    break;
+                }
+                case 201u: // OBFY_BRIDGE_CMD_WRITEBACK_ARGS
+                {
+                    var id = (int)req.Idx0;
+                    var count = (uint)id < (uint)_argumentCounts.Length ? _argumentCounts[id] : 0;
+                    var offset = (uint)id < (uint)_argumentOffsets.Length ? _argumentOffsets[id] : 0;
+                    for (var i = 0; i < req.ArgCount && i < session.TopArgs.Length; i++)
+                    {
+                        var nv = ReadNativeValAt(req.IoVals, i);
+                        if ((nv.Kind & VmKindByRefFlag) == 0)
+                            continue;
+                        var cellVal = FromNativeVal(session, nv);
+                        if (_hasStaticMetadata && i < count && (uint)(offset + i) < (uint)_argumentKinds.Length && _argumentKinds[offset + i] != (byte)VmKind.Unknown)
+                        {
+                            var elemKind = (byte)(_argumentKinds[offset + i] & VmKindValueMask);
+                            session.TopArgs[i] = (cellVal.Type == VmType.O && cellVal.Ref == null && (elemKind == (byte)VmKind.Ref || elemKind == (byte)VmKind.Struct))
+                                ? null
+                                : ToClrByKind(cellVal, elemKind);
+                        }
+                        else
+                        {
+                            session.TopArgs[i] = WriteBackTopArgFallback(i, count, offset, cellVal);
+                        }
+                    }
+                    break;
+                }
+                case 202u: // OBFY_BRIDGE_CMD_BOX_RETURN
+                {
+                    var id = (int)req.Idx0;
+                    if (req.ArgCount == 0)
+                    {
+                        session.ReturnValue = null;
+                        break;
+                    }
+                    var val = FromNativeVal(session, ReadNativeValAt(req.IoVals, 0));
+                    if (_hasStaticMetadata && (uint)id < (uint)_returnKinds.Length && _returnKinds[id] != (byte)VmKind.Unknown)
+                        session.ReturnValue = BoxReturnKind(val, _returnKinds[id]);
+                    else
+                        session.ReturnValue = BoxReturn(val, ReturnTypeAt(id));
+                    break;
+                }
+                case 203u: // OBFY_BRIDGE_CMD_MATCH_CATCH
+                {
+                    var nv = ReadNativeValAt(req.IoVals, 0);
+                    var exObj = session.Get((int)nv.Bits) as Exception;
+                    var matched = exObj != null && MatchesCatchType((int)req.Idx0, exObj);
+                    req.RetVal = ToNativeVal(session, I4(matched ? 1 : 0));
+                    req.OutHasRet = 1;
+                    break;
+                }
+                case 204u: // OBFY_BRIDGE_CMD_LDSTR_BYTES
+                {
+                    var bytes = new byte[req.BytesLen];
+                    if (req.BytesLen > 0)
+                        Marshal.Copy(req.BytesPtr, bytes, 0, (int)req.BytesLen);
+                    var text = string.Intern(Encoding.UTF8.GetString(bytes));
+                    req.RetVal = ToNativeVal(session, O(text));
+                    req.OutHasRet = 1;
+                    break;
+                }
+                case (uint)VmOp.Ceq:
+                {
+                    var l = session.Get((int)ReadNativeValAt(req.IoVals, 0).Bits);
+                    var r = session.Get((int)ReadNativeValAt(req.IoVals, 1).Bits);
+                    req.RetVal = ToNativeVal(session, I4(ReferenceEquals(l, r) ? 1 : 0));
+                    req.OutHasRet = 1;
+                    break;
+                }
+                case (uint)VmOp.Div:
+                case (uint)VmOp.Rem:
+                case (uint)VmOp.DivUn:
+                case (uint)VmOp.RemUn:
+                    if (req.Idx0 == 1u)
+                        throw new DivideByZeroException();
+                    throw new OverflowException();
+                case (uint)VmOp.LdstrPool:
+                    req.RetVal = ToNativeVal(session, O(ReadPoolString((int)req.Idx0)));
+                    req.OutHasRet = 1;
+                    break;
+                case (uint)VmOp.LdcI4Pool:
+                    req.RetVal = ToNativeVal(session, I4((int)ReadConstPoolBits((int)req.Idx0)));
+                    req.OutHasRet = 1;
+                    break;
+                case (uint)VmOp.LdcI8Pool:
+                    req.RetVal = ToNativeVal(session, I8(ReadConstPoolBits((int)req.Idx0)));
+                    req.OutHasRet = 1;
+                    break;
+                case (uint)VmOp.LdcR4Pool:
+                    req.RetVal = ToNativeVal(session, new VmValue { Type = VmType.R4, Bits = (int)ReadConstPoolBits((int)req.Idx0) });
+                    req.OutHasRet = 1;
+                    break;
+                case (uint)VmOp.LdcR8Pool:
+                    req.RetVal = ToNativeVal(session, new VmValue { Type = VmType.R8, Bits = ReadConstPoolBits((int)req.Idx0) });
+                    req.OutHasRet = 1;
+                    break;
+                case (uint)VmOp.Throw:
+                {
+                    var v = FromNativeVal(session, ReadNativeValAt(req.IoVals, 0));
+                    if (v.Type != VmType.O) throw Fault();
+                    if (v.Ref == null) throw new NullReferenceException();
+                    if (v.Ref is not Exception ex) throw Fault();
+                    req.OutExHandle = session.Pin(ex);
+                    req.OutStatus = 1;
+                    Marshal.StructureToPtr(req, reqPtr, false);
+                    return 1;
+                }
+                case (uint)VmOp.Ldlen:
+                {
+                    var arr = RequireArray(FromNativeVal(session, ReadNativeValAt(req.IoVals, 0)));
+                    req.RetVal = ToNativeVal(session, I4(arr.Length));
+                    req.OutHasRet = 1;
+                    break;
+                }
+                case (uint)VmOp.Newarr:
+                {
+                    var index = (int)req.Idx0;
+                    var len = ToI4(FromNativeVal(session, ReadNativeValAt(req.IoVals, 0)));
+                    if (len < 0) throw new OverflowException();
+                    Array? arr;
+                    if (!(_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0 && TryNewarrDirect(index, len, out arr)))
+                        arr = Array.CreateInstance(ResolveTypeByIndex(index), len);
+                    req.RetVal = ToNativeVal(session, O(arr!));
+                    req.OutHasRet = 1;
+                    break;
+                }
+                case (uint)VmOp.LdelemI4:
+                case (uint)VmOp.LdelemI8:
+                case (uint)VmOp.LdelemR4:
+                case (uint)VmOp.LdelemR8:
+                case (uint)VmOp.LdelemRef:
+                case (uint)VmOp.LdelemI:
+                {
+                    var tmp = new Frame { Stack = new VmValue[4], Sp = 0 };
+                    Push(ref tmp, FromNativeVal(session, ReadNativeValAt(req.IoVals, 0)));
+                    Push(ref tmp, FromNativeVal(session, ReadNativeValAt(req.IoVals, 1)));
+                    Ldelem(ref tmp);
+                    req.RetVal = ToNativeVal(session, Pop(ref tmp));
+                    req.OutHasRet = 1;
+                    break;
+                }
+                case (uint)VmOp.StelemI4:
+                case (uint)VmOp.StelemI8:
+                case (uint)VmOp.StelemR4:
+                case (uint)VmOp.StelemR8:
+                case (uint)VmOp.StelemRef:
+                case (uint)VmOp.StelemI:
+                {
+                    var tmp = new Frame { Stack = new VmValue[4], Sp = 0 };
+                    Push(ref tmp, FromNativeVal(session, ReadNativeValAt(req.IoVals, 0)));
+                    Push(ref tmp, FromNativeVal(session, ReadNativeValAt(req.IoVals, 1)));
+                    Push(ref tmp, FromNativeVal(session, ReadNativeValAt(req.IoVals, 2)));
+                    Stelem(ref tmp);
+                    break;
+                }
+                case (uint)VmOp.Box:
+                case (uint)VmOp.UnboxAny:
+                case (uint)VmOp.Castclass:
+                case (uint)VmOp.Isinst:
+                {
+                    var index = (int)req.Idx0;
+                    var v = FromNativeVal(session, ReadNativeValAt(req.IoVals, 0));
+                    var tmp = new Frame { Stack = new VmValue[4], Sp = 0 };
+                    if (req.Op == (uint)VmOp.Box)
+                    {
+                        if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
+                        {
+                            var entry = _typeKinds[index];
+                            if ((entry & 0x40) == 0) { req.RetVal = ToNativeVal(session, O(v.Ref!)); req.OutHasRet = 1; break; }
+                            var kind = (byte)(entry & 0x0F);
+                            if (kind != (byte)VmKind.Ref && kind != (byte)VmKind.Struct) { _ = ToClrByKind(v, kind); v = CoerceFloatSlotKind(v, kind); }
+                            if (TryBoxDirect(index, v.Bits, v.Ref, out var boxed)) { req.RetVal = ToNativeVal(session, O(boxed!)); req.OutHasRet = 1; break; }
+                        }
+                        BoxReflectionFallback(index, v, ref tmp);
+                        req.RetVal = ToNativeVal(session, Pop(ref tmp));
+                        req.OutHasRet = 1;
+                    }
+                    else if (req.Op == (uint)VmOp.UnboxAny)
+                    {
+                        if (v.Type != VmType.O) throw Fault();
+                        if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0)
+                        {
+                            var entry = _typeKinds[index];
+                            var kind = (byte)(entry & VmKindValueMask);
+                            if ((entry & 0x40) != 0 && kind != (byte)VmKind.Struct && v.Ref == null) throw new NullReferenceException();
+                            if (TryUnboxAnyDirect(index, v.Ref, out var bits, out var refVal, out var vmType))
+                            {
+                                req.RetVal = ToNativeVal(session, new VmValue { Type = (VmType)vmType, Bits = bits, Ref = refVal! });
+                                req.OutHasRet = 1;
+                                break;
+                            }
+                        }
+                        UnboxAnyReflectionFallback(index, v.Ref, ref tmp);
+                        req.RetVal = ToNativeVal(session, Pop(ref tmp));
+                        req.OutHasRet = 1;
+                    }
+                    else
+                    {
+                        var throwOnFail = req.Op == (uint)VmOp.Castclass;
+                        if (v.Type != VmType.O) throw Fault();
+                        if (_hasStaticMetadata && (_typeKinds[index] & 0x80) != 0)
+                        {
+                            if (throwOnFail ? TryCastclassDirect(index, v.Ref, out var casted) : TryIsinstDirect(index, v.Ref, out casted))
+                            {
+                                req.RetVal = ToNativeVal(session, O(casted!));
+                                req.OutHasRet = 1;
+                                break;
+                            }
+                        }
+                        CastObjReflectionFallback(index, v.Ref, throwOnFail, ref tmp);
+                        req.RetVal = ToNativeVal(session, Pop(ref tmp));
+                        req.OutHasRet = 1;
+                    }
+                    break;
+                }
+                case (uint)VmOp.Initobj:
+                case (uint)VmOp.Ldobj:
+                case (uint)VmOp.Stobj:
+                {
+                    var index = (int)req.Idx0;
+                    var nv0 = ReadNativeValAt(req.IoVals, 0);
+                    var cell = new VmCell(new[] { FromNativeVal(session, nv0) }, 0, (VmKind)(nv0.Kind & VmKindValueMask));
+                    var tmp = new Frame { Stack = new VmValue[4], Sp = 0 };
+                    if (req.Op == (uint)VmOp.Initobj)
+                    {
+                        if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
+                        {
+                            var entry = _typeKinds[index];
+                            if ((entry & 0x40) == 0) cell.Slots[0] = O(null!);
+                            else
+                            {
+                                var kind = (byte)(entry & VmKindValueMask);
+                                if (kind == (byte)VmKind.Struct && TryInitobjDirect(index, out var def)) cell.Slots[0] = O(def!);
+                                else if (kind != (byte)VmKind.Struct) cell.Slots[0] = DefaultCellValue(kind);
+                                else InitobjReflectionFallback(index, cell);
+                            }
+                        }
+                        else InitobjReflectionFallback(index, cell);
+                        WriteNativeValAt(req.IoVals, 0, ToNativeVal(session, cell.Slots[0], nv0.Kind));
+                    }
+                    else if (req.Op == (uint)VmOp.Ldobj)
+                    {
+                        var val = cell.Slots[0];
+                        if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
+                        {
+                            var entry = _typeKinds[index];
+                            var kind = (byte)(entry & VmKindValueMask);
+                            if ((entry & 0x40) == 0 || kind == (byte)VmKind.Struct) Push(ref tmp, val);
+                            else Push(ref tmp, CoerceFloatSlotKind(FromClrKind(ToClrByKind(val, kind), kind), kind));
+                        }
+                        else LdobjReflectionFallback(index, val, ref tmp);
+                        req.RetVal = ToNativeVal(session, Pop(ref tmp));
+                        req.OutHasRet = 1;
+                    }
+                    else
+                    {
+                        var val = FromNativeVal(session, ReadNativeValAt(req.IoVals, 1));
+                        if (_hasStaticMetadata && (_typeKinds[index] & 0x20) != 0)
+                        {
+                            var entry = _typeKinds[index];
+                            var kind = (byte)(entry & VmKindValueMask);
+                            if (kind == (byte)VmKind.Ref || kind == (byte)VmKind.Struct) cell.Slots[0] = val;
+                            else cell.Slots[0] = CoerceFloatSlotKind(FromClrKind(ToClrByKind(val, kind), kind), kind);
+                        }
+                        else StobjReflectionFallback(index, val, cell);
+                        WriteNativeValAt(req.IoVals, 0, ToNativeVal(session, cell.Slots[0], nv0.Kind));
+                    }
+                    break;
+                }
+                case (uint)VmOp.Ldfld:
+                case (uint)VmOp.Ldsfld:
+                case (uint)VmOp.Stfld:
+                case (uint)VmOp.Stsfld:
+                {
+                    var index = (int)req.Idx0;
+                    var isStatic = req.Flags != 0;
+                    var isStore = req.Op == (uint)VmOp.Stfld || req.Op == (uint)VmOp.Stsfld;
+                    var tmp = new Frame { Stack = new VmValue[4], Sp = 0 };
+                    VmCell? recvCell = null;
+                    NativeVmVal recvNv = default;
+                    if (!isStatic)
+                    {
+                        recvNv = ReadNativeValAt(req.IoVals, 0);
+                        if ((recvNv.Kind & VmKindByRefFlag) != 0)
+                        {
+                            recvCell = new VmCell(new[] { FromNativeVal(session, recvNv) }, 0, (VmKind)(recvNv.Kind & VmKindValueMask));
+                            Push(ref tmp, ByRef(recvCell));
+                        }
+                        else
+                        {
+                            Push(ref tmp, FromNativeVal(session, recvNv));
+                        }
+                    }
+                    if (isStore)
+                        Push(ref tmp, FromNativeVal(session, ReadNativeValAt(req.IoVals, isStatic ? 0 : 1)));
+
+                    try
+                    {
+                        if (!isStore)
+                        {
+                            if (_hasStaticMetadata && (uint)index < (uint)_fieldKinds.Length && (_fieldKinds[index] & 0x80) != 0)
+                            {
+                                object? receiver = null;
+                                if (!isStatic)
+                                {
+                                    var rv = Pop(ref tmp);
+                                    receiver = rv.Type == VmType.ByRef ? ToClrRaw(RequireByRef(rv).Slots[0]) : rv.Ref;
+                                    if (receiver == null) throw new NullReferenceException();
+                                }
+                                if (TryReadFieldDirect(index, receiver, out var result))
+                                    Push(ref tmp, FromClrKind(result, (byte)(_fieldKinds[index] & 0x0F)));
+                                else
+                                    LdFldDirectFallback(index, receiver, ref tmp);
+                            }
+                            else
+                            {
+                                LdFldReflectionFallback(index, isStatic, ref tmp);
+                            }
+                            req.RetVal = ToNativeVal(session, Pop(ref tmp));
+                            req.OutHasRet = 1;
+                        }
+                        else
+                        {
+                            if (_hasStaticMetadata && (uint)index < (uint)_fieldKinds.Length && (_fieldKinds[index] & 0x80) != 0)
+                            {
+                                var val = ToClrByKind(Pop(ref tmp), (byte)(_fieldKinds[index] & 0x0F));
+                                object? receiver = null;
+                                VmCell? rc = null;
+                                if (!isStatic)
+                                {
+                                    var rv = Pop(ref tmp);
+                                    if (rv.Type == VmType.ByRef) { rc = RequireByRef(rv); receiver = ToClrRaw(rc.Slots[0]); }
+                                    else receiver = rv.Ref;
+                                    if (receiver == null) throw new NullReferenceException();
+                                }
+                                var origReceiver = receiver;
+                                if (TryWriteFieldDirect(index, ref receiver, val))
+                                {
+                                    if (rc != null && receiver != null && !ReferenceEquals(receiver, origReceiver))
+                                        rc.Slots[0] = O(receiver);
+                                }
+                                else
+                                {
+                                    StFldDirectFallback(index, rc, receiver, val);
+                                }
+                            }
+                            else
+                            {
+                                StFldReflectionFallback(index, isStatic, ref tmp);
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        if (recvCell != null)
+                            WriteNativeValAt(req.IoVals, 0, ToNativeVal(session, recvCell.Slots[0], recvNv.Kind));
+                    }
+                    break;
+                }
+                case (uint)VmOp.Newobj:
+                case (uint)VmOp.Call:
+                case (uint)VmOp.Callvirt:
+                case (uint)VmOp.CallvirtConstrained:
+                {
+                    var index = (int)req.Idx0;
+                    var tmp = new Frame { Stack = new VmValue[Math.Max(4, req.ArgCount + 2)], Sp = 0 };
+                    var cells = new VmCell?[req.ArgCount];
+                    var origNvs = new NativeVmVal[req.ArgCount];
+                    for (var i = 0; i < req.ArgCount; i++)
+                    {
+                        var nv = ReadNativeValAt(req.IoVals, i);
+                        origNvs[i] = nv;
+                        if ((nv.Kind & VmKindByRefFlag) != 0)
+                        {
+                            cells[i] = new VmCell(new[] { FromNativeVal(session, nv) }, 0, (VmKind)(nv.Kind & VmKindValueMask));
+                            Push(ref tmp, ByRef(cells[i]!));
+                        }
+                        else
+                        {
+                            Push(ref tmp, FromNativeVal(session, nv));
+                        }
+                    }
+
+                    try
+                    {
+                        if (req.Op == (uint)VmOp.Newobj)
+                            InvokeNativeNewobj(index, ref tmp);
+                        else if (req.Op == (uint)VmOp.CallvirtConstrained)
+                            InvokeNativeCallConstrained(index, (int)req.Idx1, ref tmp);
+                        else
+                            InvokeNativeCall(index, req.Flags != 0, ref tmp);
+
+                        if (tmp.Sp > 0)
+                        {
+                            req.RetVal = ToNativeVal(session, Pop(ref tmp));
+                            req.OutHasRet = 1;
+                        }
+                    }
+                    finally
+                    {
+                        for (var i = 0; i < req.ArgCount; i++)
+                        {
+                            if (cells[i] != null)
+                                WriteNativeValAt(req.IoVals, i, ToNativeVal(session, cells[i]!.Slots[0], origNvs[i].Kind));
+                        }
+                    }
+                    break;
+                }
+                default:
+                    throw Fault();
+            }
+
+            Marshal.StructureToPtr(req, reqPtr, false);
+            return 0;
+        }
+        catch (VmFaultException)
+        {
+            req.OutStatus = 2;
+            Marshal.StructureToPtr(req, reqPtr, false);
+            return 2;
+        }
+        catch (Exception ex)
+        {
+            req.OutExHandle = session.Pin(ex);
+            req.OutStatus = 1;
+            Marshal.StructureToPtr(req, reqPtr, false);
+            return 1;
+        }
+    }
+
+    static void InvokeNativeNewobj(int index, ref Frame f)
+    {
+        if (_hasStaticMetadata && (uint)index < (uint)_methodFlags.Length && (_methodFlags[index] & 4) != 0)
+        {
+            var flags = _methodFlags[index];
+            var args = PopArgsByKind(ref f, index, out var byRefCells, out var byRefElemKinds);
+            bool dispatched;
+            object? result = null;
+            if (byRefCells != null)
+            {
+                try { dispatched = TryNewobjDirect(index, args, out result); }
+                finally { WriteBackByRefArgs(byRefCells, byRefElemKinds, args); }
+            }
+            else
+            {
+                dispatched = TryNewobjDirect(index, args, out result);
+            }
+            if (dispatched)
+            {
+                Push(ref f, FromClrKind(result, (byte)(flags >> 4)));
+                return;
+            }
+            NewObjDirectFallback(index, args, byRefCells, byRefElemKinds, ref f);
+            return;
+        }
+        NewObjReflectionFallback(index, ref f);
+    }
+
+    static void InvokeNativeCall(int index, bool isVirt, ref Frame f)
+    {
+        if (_hasStaticMetadata && (uint)index < (uint)_methodFlags.Length && (_methodFlags[index] & 2) != 0)
+        {
+            var flags = _methodFlags[index];
+            var args = PopArgsByKind(ref f, index, out var byRefCells, out var byRefElemKinds);
+            object? target = null;
+            VmCell? targetCell = null;
+            var declKind = (byte)(flags >> 4);
+            if ((flags & 1) != 0)
+            {
+                var tv = Pop(ref f);
+                if (tv.Type == VmType.ByRef)
+                {
+                    targetCell = RequireByRef(tv);
+                    var cellVal = targetCell.Slots[targetCell.Index];
+                    target = cellVal.Type == VmType.O ? cellVal.Ref : ToClrByKind(cellVal, declKind);
+                }
+                else if (tv.Type == VmType.O)
+                {
+                    target = tv.Ref;
+                }
+                else
+                {
+                    throw Fault();
+                }
+                if (target == null && declKind != (byte)VmKind.Struct)
+                    throw new NullReferenceException();
+            }
+            bool dispatched;
+            object? result = null;
+            if (targetCell != null || byRefCells != null)
+            {
+                try { dispatched = TryInvokeDirect(index, ref target, args, isVirt, out result); }
+                finally
+                {
+                    if (targetCell != null && declKind == (byte)VmKind.Struct && target != null)
+                        targetCell.Slots[targetCell.Index] = O(target);
+                    WriteBackByRefArgs(byRefCells, byRefElemKinds, args);
+                }
+            }
+            else
+            {
+                dispatched = TryInvokeDirect(index, ref target, args, isVirt, out result);
+            }
+            if (dispatched)
+            {
+                var retKind = _methodRetKinds[index];
+                if (retKind != (byte)VmKind.Void)
+                    Push(ref f, FromClrKind(result, retKind));
+                return;
+            }
+            CallDirectFallback(index, targetCell, target, args, byRefCells, byRefElemKinds, ref f);
+            return;
+        }
+        CallReflectionFallback(index, ref f);
+    }
+
+    static void InvokeNativeCallConstrained(int methodIndex, int typeIndex, ref Frame f)
+    {
+        if (_hasStaticMetadata && (uint)methodIndex < (uint)_methodFlags.Length && (uint)typeIndex < (uint)_typeKinds.Length)
+        {
+            var flags = _methodFlags[methodIndex];
+            var typeEntry = _typeKinds[typeIndex];
+            if ((flags & 2) != 0 && (typeEntry & 0x20) != 0)
+            {
+                var args = PopArgsByKind(ref f, methodIndex, out var byRefCells, out var byRefElemKinds);
+                var ptr = RequireByRef(Pop(ref f));
+                var val = ptr.Slots[ptr.Index];
+                object? target;
+                var isValueType = (typeEntry & 0x40) != 0;
+                var typeKind = (byte)(typeEntry & VmKindValueMask);
+                if (!isValueType)
+                {
+                    if (val.Type != VmType.O) throw Fault();
+                    target = val.Ref;
+                    if (target == null) throw new NullReferenceException();
+                }
+                else
+                {
+                    if (typeKind == (byte)VmKind.Struct)
+                    {
+                        if (val.Type != VmType.O) throw Fault();
+                    }
+                    else
+                    {
+                        _ = ToClrByKind(val, typeKind);
+                        val = CoerceFloatSlotKind(val, typeKind);
+                    }
+                    if (!TryBoxDirect(typeIndex, val.Bits, val.Ref, out target))
+                    {
+                        CallConstrainedDirectFallback(methodIndex, typeIndex, ptr, val, args, byRefCells, byRefElemKinds, ref f);
+                        return;
+                    }
+                }
+                var writeBackTarget = isValueType && typeKind == (byte)VmKind.Struct;
+                bool dispatched;
+                object? result = null;
+                if (writeBackTarget || byRefCells != null)
+                {
+                    try { dispatched = TryInvokeDirect(methodIndex, ref target, args, isVirt: true, out result); }
+                    finally
+                    {
+                        if (writeBackTarget && target != null)
+                            ptr.Slots[ptr.Index] = O(target);
+                        WriteBackByRefArgs(byRefCells, byRefElemKinds, args);
+                    }
+                }
+                else
+                {
+                    dispatched = TryInvokeDirect(methodIndex, ref target, args, isVirt: true, out result);
+                }
+                if (dispatched)
+                {
+                    var retKind = _methodRetKinds[methodIndex];
+                    if (retKind != (byte)VmKind.Void)
+                        Push(ref f, FromClrKind(result, retKind));
+                    return;
+                }
+                CallConstrainedDirectFallback(methodIndex, typeIndex, ptr, val, args, byRefCells, byRefElemKinds, ref f);
+                return;
+            }
+        }
+        CallConstrainedReflectionFallback(methodIndex, typeIndex, ref f);
+    }
 }

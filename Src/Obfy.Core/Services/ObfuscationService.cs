@@ -384,7 +384,8 @@ public class ObfuscationService : IObfuscationService
                     out deferredRuntime,
                     methodEncryptionParams: context.MethodEncryptionParams,
                     hostDigestMarker: context.AntiTamperHostDigestMarker,
-                    runtimeExcludeStems: runtimeExcludeStems);
+                    runtimeExcludeStems: runtimeExcludeStems,
+                    nativeVmPayload: context.NativeVmPayload);
                 _logger.LogInformation("Packed output written");
             }
             catch (Exception ex) when (ex is not OperationCanceledException)

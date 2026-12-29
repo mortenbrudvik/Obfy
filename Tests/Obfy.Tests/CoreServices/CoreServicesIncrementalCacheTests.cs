@@ -574,7 +574,7 @@ public class CoreServicesIncrementalCacheTests : IDisposable
         // maxMethods warning. Those are exactly the texts that must not reach the cache file.
         var input = CoreServicesTestSupport.CompileLibrary(_dir, "Lib",
             "public class Gizmo { " +
-            "public int UnicornTryMethod(int x) { try { return x / (x - 1); } catch (System.DivideByZeroException) when (x >= 0) { return -1; } } " +
+            "public int UnicornTryMethod(int x) { System.Span<int> s = stackalloc int[1]; s[0] = x; return s[0] + 1; } " +
             "public int PlainOne(int x) => x * 3 + 1; " +
             "public int PlainTwo(int x) => x * 5 + 2; }");
         var output = Path.Combine(_dir, "Lib.obfuscated.dll");

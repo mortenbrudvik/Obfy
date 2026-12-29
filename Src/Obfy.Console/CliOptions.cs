@@ -36,6 +36,8 @@ internal sealed record CliOptions(
     Option<bool> InternalizeOption,
     Option<string?> WatermarkIdOption,
     Option<bool> VirtualizeOption,
+    Option<bool> NativeVmOption,
+    Option<bool> PolymorphicHostOption,
     Option<bool> IncrementalOption,
     Option<DirectoryInfo?> PrivatePdbOption,
     Option<bool> AnalyzeOption)
@@ -163,6 +165,14 @@ internal sealed record CliOptions(
         VirtualizeOption: new Option<bool>("--virtualize")
         {
             Description = "Enable Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch (supports catch/finally/fault/filter EH, reference-type .ctor, Nullable<T>, IntPtr/UIntPtr, direct open generics, and rolling keystream; skips ref struct, byref returns, and compound open generics)"
+        },
+        NativeVmOption: new Option<bool>("--native-vm")
+        {
+            Description = "Host the VM interpreter core inside Obfy.NativeHost (enables virtualization.enabled, virtualization.nativeVm, and packing.polymorphicKeySchedule; requires native packing)"
+        },
+        PolymorphicHostOption: new Option<bool>("--polymorphic-host")
+        {
+            Description = "Enable per-build randomized 64-byte key-schedule bytecode in Obfy.NativeHost (packing.polymorphicKeySchedule; requires native packing)"
         },
         IncrementalOption: new Option<bool>("--incremental")
         {

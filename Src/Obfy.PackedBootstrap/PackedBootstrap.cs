@@ -17,6 +17,7 @@ namespace Obfy.Runtime;
 public static class PackedBootstrap
 {
     private const string HostDigestAppContextKey = "Obfy.PackedHostDigest";
+    private const string NativeVmExecAppContextKey = "Obfy.NativeVmExec";
     private const int HostDigestLength = 32;
     private const int MethodCryptEnvelopeSize = 60;
     private static int _resolvingHooked;
@@ -24,6 +25,12 @@ public static class PackedBootstrap
 
     [UnmanagedCallersOnly(EntryPoint = "ObfyPackedWarmup")]
     public static int ObfyPackedWarmup() => 0;
+
+    [UnmanagedCallersOnly(EntryPoint = "ObfyPackedSetNativeVm")]
+    public static void ObfyPackedSetNativeVm(IntPtr execFnPtr)
+    {
+        AppContext.SetData(NativeVmExecAppContextKey, execFnPtr);
+    }
 
     [UnmanagedCallersOnly(EntryPoint = "ObfyPackedSetArgs")]
     public static void ObfyPackedSetArgs(int argc, IntPtr argv)

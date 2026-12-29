@@ -18,8 +18,12 @@ extern "C" {
 #define OBFY_FLAG_JIT_HOOK (1u << 3)
 #define OBFY_FLAG_SELF_CONTAINED (1u << 4)
 #define OBFY_FLAG_SINGLE_FILE_BUNDLE (1u << 5)
+#define OBFY_FLAG_POLY_KDF (1u << 6)
+#define OBFY_FLAG_NATIVE_VM (1u << 7)
 #define OBFY_FLAG_REQUIRED (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG)
-#define OBFY_FLAG_ALL_VALID (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG | OBFY_FLAG_ANTI_DEBUG | OBFY_FLAG_JIT_HOOK | OBFY_FLAG_SELF_CONTAINED | OBFY_FLAG_SINGLE_FILE_BUNDLE)
+#define OBFY_FLAG_ALL_VALID (OBFY_FLAG_AES_GCM | OBFY_FLAG_VERIFY_RUNTIMECONFIG | OBFY_FLAG_ANTI_DEBUG | OBFY_FLAG_JIT_HOOK | OBFY_FLAG_SELF_CONTAINED | OBFY_FLAG_SINGLE_FILE_BUNDLE | OBFY_FLAG_POLY_KDF | OBFY_FLAG_NATIVE_VM)
+#define OBFY_POLY_KDF_SIZE 64u
+#define OBFY_POLY_KDF_OPS 16u
 #define OBFY_JIT_TABLE_MAGIC 0x31544A4Fu /* "OJT1" LE */
 #define OBFY_JIT_TABLE_VERSION 1u
 #define OBFY_BUNDLE_REF_MAGIC 0x3152424Fu /* "OBR1" LE */
@@ -39,6 +43,7 @@ extern "C" {
 #define OBFY_TAG_SIZE 16u
 #define OBFY_BOOTSTRAP_HEADER_SIZE (OBFY_NONCE_SIZE + OBFY_TAG_SIZE)
 #define OBFY_AAD_SIZE 132u
+#define OBFY_MAX_AAD_SIZE (OBFY_AAD_SIZE + OBFY_POLY_KDF_SIZE)
 #define OBFY_HASH_CHUNK_SIZE 16384u
 #define OBFY_OVERLAY_MAGIC "OBP1"
 /* ASCII "OBPYOVL1" as little-endian uint64. Use only once (to initialize ObfyOverlayOffset). */
@@ -137,6 +142,14 @@ int obfy_validate_overlay_header(
     const ObfyOverlayHeader *hdr,
     uint64_t file_size,
     uint64_t overlay_offset);
+
+void obfy_derive_key_poly(
+    const uint8_t key_share_a[OBFY_KEY_SIZE],
+    const uint8_t key_share_b[OBFY_KEY_SIZE],
+    const uint8_t nonce[OBFY_NONCE_SIZE],
+    const uint8_t binding_hash[OBFY_HASH_SIZE],
+    const uint8_t program[OBFY_POLY_KDF_SIZE],
+    uint8_t out_key[OBFY_KEY_SIZE]);
 
 int jit_table_magic_valid(uint32_t magic);
 int obfy_jit_compare_entries(const void *lhs, const void *rhs);

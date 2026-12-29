@@ -15,6 +15,7 @@
 #include <coreclr_delegates.h>
 #include <hostfxr.h>
 #include "host_core.h"
+#include "vm_core.h"
 #include "host.generated.h"
 
 #ifndef NT_SUCCESS
@@ -25,6 +26,9 @@
 
 /* ASCII "OBPYOVL1" as little-endian uint64. Must appear once in the image. */
 volatile uint64_t ObfyOverlayOffset = OBFY_SENTINEL;
+
+typedef void (CORECLR_DELEGATE_CALLTYPE *obfy_set_native_vm_fn)(
+    void *exec_fn_ptr);
 
 typedef int (CORECLR_DELEGATE_CALLTYPE *obfy_run_fn)(
     void *payload,
@@ -499,6 +503,14 @@ static int install_jit_hook(get_function_pointer_fn get_fn, const wchar_t *type_
     obfy_secure_zero(get_jit_name, sizeof(get_jit_name));
     if (get_jit == NULL)
         return 0;
+
+    if ((g_host_flags & OBFY_FLAG_ANTI_DEBUG) != 0u &&
+        (uintptr_t)get_jit >= text_start &&
+        (uintptr_t)get_jit < text_end &&
+        is_suspicious_prologue((const uint8_t *)get_jit, (size_t)(text_end - (uintptr_t)get_jit)))
+    {
+        return 0;
+    }
 
     jit = get_jit();
     if (jit == NULL)
@@ -2064,15 +2076,34 @@ static int load_and_run(
         0x4EDCu, 0x506Eu, 0x51E3u, 0x5287u, 0x5427u, 0x5591u, 0x570Au, 0x5889u, 0x5A3Eu, 0x5BB0u,
         0x5D1Fu, 0x5EB3u, 0x6051u
     };
+    static const uint16_t enc_set_native_vm_name[21] = {
+        0x5B6Eu, 0x5CD6u, 0x5E21u, 0x5FA3u, 0x613Du, 0x6361u, 0x64F0u, 0x664Du, 0x67DCu, 0x6928u,
+        0x6A8Cu, 0x6C17u, 0x6E71u, 0x6FD6u, 0x714Au, 0x72CAu, 0x7438u, 0x7592u, 0x7712u, 0x795Cu,
+        0x7AF0u
+    };
     wchar_t bootstrap_name[10];
     wchar_t type_name[51];
     wchar_t method_name[14];
+    wchar_t set_native_vm_name[22];
 
     sanitize_environment(flags);
 
+    if ((flags & OBFY_FLAG_NATIVE_VM) != 0u)
+    {
+        uint8_t *after_vm = NULL;
+        uint32_t after_vm_len = 0u;
+        if (pe_len <= 0 || !obfy_vm_parse_and_load(pe_ptr, (uint32_t)pe_len, flags, &after_vm, &after_vm_len))
+        {
+            invalid_payload();
+            goto cleanup;
+        }
+        pe_ptr = after_vm;
+        pe_len = (int32_t)after_vm_len;
+    }
+
 #if defined(_M_X64) || defined(_M_ARM64)
     if ((flags & OBFY_FLAG_JIT_HOOK) != 0u &&
-        !parse_jit_table(plain, (uint32_t)plain_len, &pe_ptr, &pe_len))
+        !parse_jit_table(pe_ptr, (uint32_t)pe_len, &pe_ptr, &pe_len))
     {
         invalid_payload();
         goto cleanup;
@@ -2298,6 +2329,22 @@ static int load_and_run(
         goto cleanup;
     }
 
+    if ((flags & OBFY_FLAG_ANTI_DEBUG) != 0u)
+    {
+        uintptr_t fxr_start = 0u, fxr_end = 0u;
+        if (get_module_text_bounds(hostfxr, &fxr_start, &fxr_end))
+        {
+            if (((uintptr_t)init_fn >= fxr_start && (uintptr_t)init_fn < fxr_end &&
+                 is_suspicious_prologue((const uint8_t *)init_fn, (size_t)(fxr_end - (uintptr_t)init_fn))) ||
+                ((uintptr_t)get_delegate_fn >= fxr_start && (uintptr_t)get_delegate_fn < fxr_end &&
+                 is_suspicious_prologue((const uint8_t *)get_delegate_fn, (size_t)(fxr_end - (uintptr_t)get_delegate_fn))))
+            {
+                invalid_payload();
+                goto cleanup;
+            }
+        }
+    }
+
     params.size = sizeof(params);
     params.host_path = host_path;
     params.dotnet_root = (flags & OBFY_FLAG_SELF_CONTAINED) != 0u ? dotnet_root : NULL;
@@ -2418,6 +2465,26 @@ static int load_and_run(
         goto cleanup;
     }
 #endif
+    if ((flags & OBFY_FLAG_NATIVE_VM) != 0u && obfy_vm_is_loaded())
+    {
+        obfy_set_native_vm_fn set_vm_fn = NULL;
+        obfy_decode_wstr(set_native_vm_name, enc_set_native_vm_name, 21u, 0x5B21u, 0x0193u);
+        rc = get_fn(
+            type_name,
+            set_native_vm_name,
+            UNMANAGEDCALLERSONLY_METHOD,
+            NULL,
+            NULL,
+            (void **)&set_vm_fn);
+        obfy_secure_zero(set_native_vm_name, sizeof(set_native_vm_name));
+        if (rc != 0 || set_vm_fn == NULL)
+        {
+            obfy_secure_zero(type_name, sizeof(type_name));
+            host_failed_enc(enc_err_bootstrap_missing, sizeof(enc_err_bootstrap_missing), 0x13u, 0x2Du);
+            goto cleanup;
+        }
+        set_vm_fn((void *)obfy_vm_execute);
+    }
     obfy_secure_zero(type_name, sizeof(type_name));
 
     result = (int32_t)run(pe_ptr, pe_len, host_digest, (int)OBFY_HASH_SIZE);
@@ -2425,6 +2492,7 @@ static int load_and_run(
     exit_code = (int)result;
 
 cleanup:
+    obfy_vm_unload();
 #if defined(_M_X64) || defined(_M_ARM64)
     cleanup_jit_hook();
 #endif
@@ -2463,7 +2531,9 @@ int wmain(int argc, wchar_t **argv)
     uint8_t key[OBFY_KEY_SIZE];
     uint8_t nonce[OBFY_NONCE_SIZE];
     uint8_t tag[OBFY_TAG_SIZE];
-    uint8_t aad[OBFY_AAD_SIZE];
+    uint8_t aad[OBFY_MAX_AAD_SIZE];
+    size_t aad_len = OBFY_AAD_SIZE;
+    uint32_t extra_hdr_size = 0u;
     uint8_t binding_hash[OBFY_HASH_SIZE];
     uint8_t expected_cfg_sha256[OBFY_HASH_SIZE];
     size_t i;
@@ -2555,10 +2625,24 @@ int wmain(int argc, wchar_t **argv)
         return invalid_payload();
     }
 
+    if ((saved_flags & OBFY_FLAG_POLY_KDF) != 0u)
+    {
+        extra_hdr_size = OBFY_POLY_KDF_SIZE;
+        aad_len = OBFY_AAD_SIZE + OBFY_POLY_KDF_SIZE;
+        if (!read_exact(file, aad + OBFY_AAD_SIZE, OBFY_POLY_KDF_SIZE))
+        {
+            SecureZeroMemory(aad, sizeof(aad));
+            SecureZeroMemory(&hdr, sizeof(hdr));
+            CloseHandle(file);
+            return invalid_payload();
+        }
+    }
+
     payload_len = hdr.payload_length;
     cipher = (uint8_t *)HeapAlloc(GetProcessHeap(), 0, payload_len);
     if (!cipher)
     {
+        SecureZeroMemory(aad, sizeof(aad));
         SecureZeroMemory(&hdr, sizeof(hdr));
         CloseHandle(file);
         return invalid_payload();
@@ -2566,6 +2650,7 @@ int wmain(int argc, wchar_t **argv)
 
     if (!read_exact(file, cipher, payload_len))
     {
+        SecureZeroMemory(aad, sizeof(aad));
         SecureZeroMemory(cipher, payload_len);
         HeapFree(GetProcessHeap(), 0, cipher);
         SecureZeroMemory(&hdr, sizeof(hdr));
@@ -2575,6 +2660,7 @@ int wmain(int argc, wchar_t **argv)
 
     if (!compute_host_binding_hash(file, overlay_offset, binding_hash))
     {
+        SecureZeroMemory(aad, sizeof(aad));
         SecureZeroMemory(binding_hash, sizeof(binding_hash));
         SecureZeroMemory(cipher, payload_len);
         HeapFree(GetProcessHeap(), 0, cipher);
@@ -2592,16 +2678,29 @@ int wmain(int argc, wchar_t **argv)
     memcpy(nonce, hdr.nonce, OBFY_NONCE_SIZE);
     memcpy(tag, hdr.tag, OBFY_TAG_SIZE);
     memcpy(expected_cfg_sha256, hdr.runtimeconfig_sha256, OBFY_HASH_SIZE);
-    for (i = 0; i < OBFY_KEY_SIZE; i++)
+    if ((saved_flags & OBFY_FLAG_POLY_KDF) != 0u)
     {
-        key[i] = (uint8_t)(hdr.key_share_a[i] ^
-                           hdr.key_share_b[i] ^
-                           nonce[i % OBFY_NONCE_SIZE] ^
-                           binding_hash[i]);
+        obfy_derive_key_poly(
+            hdr.key_share_a,
+            hdr.key_share_b,
+            nonce,
+            binding_hash,
+            aad + OBFY_AAD_SIZE,
+            key);
+    }
+    else
+    {
+        for (i = 0; i < OBFY_KEY_SIZE; i++)
+        {
+            key[i] = (uint8_t)(hdr.key_share_a[i] ^
+                               hdr.key_share_b[i] ^
+                               nonce[i % OBFY_NONCE_SIZE] ^
+                               binding_hash[i]);
+        }
     }
     SecureZeroMemory(&hdr, sizeof(hdr));
 
-    decrypted = decrypt_aes256_gcm(key, nonce, aad, OBFY_AAD_SIZE, tag, cipher, payload_len, &plain, &plain_len);
+    decrypted = decrypt_aes256_gcm(key, nonce, aad, (ULONG)aad_len, tag, cipher, payload_len, &plain, &plain_len);
     SecureZeroMemory(key, sizeof(key));
     SecureZeroMemory(nonce, sizeof(nonce));
     SecureZeroMemory(tag, sizeof(tag));
@@ -2635,7 +2734,7 @@ int wmain(int argc, wchar_t **argv)
         if ((saved_flags & OBFY_FLAG_SINGLE_FILE_BUNDLE) != 0u)
         {
             ObfyBundleRefHeader bundle_ref;
-            uint64_t bundle_offset = overlay_offset + OBFY_HEADER_SIZE + (uint64_t)payload_len;
+            uint64_t bundle_offset = overlay_offset + OBFY_HEADER_SIZE + (uint64_t)extra_hdr_size + (uint64_t)payload_len;
             int bundle_ok = 0;
 
             if (obfy_parse_bundle_ref(plain, plain_len, &bundle_ref, &payload_ptr, &payload_rem) &&

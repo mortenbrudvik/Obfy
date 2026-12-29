@@ -972,10 +972,12 @@ public class ClosedSetProcessorTests
                 }
                 public static int UnicornTryCatchLib(int x)
                 {
-                    try { return x / (x - 1); }
-                    catch (DivideByZeroException) when (x >= 0) { Console.WriteLine("lib-div-zero"); return -1; }
+                    if (x < 0) throw new InvalidOperationException("lib-boom");
+                    Span<int> buf = stackalloc int[1];
+                    buf[0] = x;
+                    return buf[0] + 1;
                 }
-                public static T UnicornGenericLib<T>(T value) => value;
+                public static int UnicornGenericLib<T>(System.Collections.Generic.List<T> items) => items.Count;
             }
             """;
         const string appSource = """
@@ -993,10 +995,12 @@ public class ClosedSetProcessorTests
                     AppHelper.Format(Greeter.Hello()) + ":" + Greeter.Compute(3) + ":" + SiblingHelper.Offset();
                 public static int UnicornTryCatchApp(int x)
                 {
-                    try { return x + 42; }
-                    catch (Exception) when (x >= 0) { Console.WriteLine("app-catch-err"); return 0; }
+                    if (x < 0) throw new InvalidOperationException("app-boom");
+                    Span<int> buf = stackalloc int[1];
+                    buf[0] = x + 42;
+                    return buf[0];
                 }
-                public static T UnicornGenericApp<T>(T value) => value;
+                public static int UnicornGenericApp<T>(System.Collections.Generic.List<T> items) => items.Count;
             }
             """;
 

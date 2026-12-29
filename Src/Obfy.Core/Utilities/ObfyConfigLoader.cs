@@ -182,11 +182,13 @@ public static class ObfyConfigLoader
             || normalized.ConstantEncryption.Algorithm != preset.ConstantEncryption.Algorithm
             || normalized.ConstantEncryption.EnableMbaExpressions != preset.ConstantEncryption.EnableMbaExpressions
             || normalized.Virtualization.Enabled != preset.Virtualization.Enabled
+            || normalized.Virtualization.NativeVm != preset.Virtualization.NativeVm
             || normalized.Virtualization.TargetMode != preset.Virtualization.TargetMode
             || normalized.Packing.Enabled != preset.Packing.Enabled
             || !string.Equals(normalized.Packing.HostPath, preset.Packing.HostPath, StringComparison.Ordinal)
             || normalized.Packing.SelfContained != preset.Packing.SelfContained
             || normalized.Packing.SingleFileBundle != preset.Packing.SingleFileBundle
+            || normalized.Packing.PolymorphicKeySchedule != preset.Packing.PolymorphicKeySchedule
             || !string.Equals(normalized.Packing.RuntimeRoot, preset.Packing.RuntimeRoot, StringComparison.Ordinal)
             || normalized.Incremental.Enabled != preset.Incremental.Enabled;
     }

@@ -289,11 +289,13 @@ public class ObfySettings
         ConstantEncryption.Algorithm = EncryptionAlgorithm.Xor;
         ConstantEncryption.EnableMbaExpressions = false;
         Virtualization.Enabled = false;
+        Virtualization.NativeVm = false;
         Virtualization.TargetMode = ProtectionTargetMode.All;
         Packing.Enabled = false;
         Packing.HostPath = null;
         Packing.SelfContained = false;
         Packing.SingleFileBundle = false;
+        Packing.PolymorphicKeySchedule = false;
         Packing.RuntimeRoot = null;
         Incremental.Enabled = false;
     }
@@ -1239,6 +1241,14 @@ public class VirtualizationSettings
     public int MaxMethods { get; set; } = 32;
 
     /// <summary>
+    /// When <see langword="true"/> together with native packing (<see cref="PackingSettings.Enabled"/>
+    /// with a native RID), moves the VM bytecode decryption, rolling keystream, opcode dispatch,
+    /// stack arithmetic/branching, and EH state machine into the C11 <c>vm_core</c> interpreter
+    /// inside <c>Obfy.NativeHost</c>, stripping the managed interpreter loop and bytecode from the PE.
+    /// </summary>
+    public bool NativeVm { get; set; }
+
+    /// <summary>
     /// Controls whether virtualization selects all eligible methods or only types/methods decorated with
     /// <c>[ObfyVirtualize]</c> / <c>[ObfyInclude(ObfyFeature.Virtualization)]</c> (or matching an
     /// <c>inclusions.rules</c> selector).
@@ -1249,6 +1259,7 @@ public class VirtualizationSettings
     {
         Enabled = Enabled,
         MaxMethods = MaxMethods,
+        NativeVm = NativeVm,
         TargetMode = TargetMode
     };
 }
@@ -1301,6 +1312,14 @@ public class PackingSettings
     public bool SingleFileBundle { get; set; } = false;
 
     /// <summary>
+    /// When <see langword="true"/> together with native packing, replaces the fixed XOR overlay key
+    /// reconstruction with a per-build randomized 64-byte ARX/S-box key-schedule bytecode program
+    /// authenticated in the AES-256-GCM AAD (<c>OBFY_FLAG_POLY_KDF</c>). Automatically enabled
+    /// when <see cref="VirtualizationSettings.NativeVm"/> is active.
+    /// </summary>
+    public bool PolymorphicKeySchedule { get; set; } = false;
+
+    /// <summary>
     /// Optional path to a self-contained runtime directory (flat publish output or standard
     /// <c>dotnet_root</c> layout with <c>host/fxr</c> and <c>shared</c>). When omitted, Obfy
     /// probes the input assembly's directory and its <c>runtime</c> subdirectory.
@@ -1344,6 +1363,7 @@ public class PackingSettings
         HostPath = HostPath,
         SelfContained = SelfContained,
         SingleFileBundle = SingleFileBundle,
+        PolymorphicKeySchedule = PolymorphicKeySchedule,
         RuntimeRoot = RuntimeRoot
     };
 }

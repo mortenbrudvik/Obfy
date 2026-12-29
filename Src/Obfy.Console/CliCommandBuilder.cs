@@ -50,6 +50,8 @@ internal static class CliCommandBuilder
             options.InternalizeOption,
             options.WatermarkIdOption,
             options.VirtualizeOption,
+            options.NativeVmOption,
+            options.PolymorphicHostOption,
             options.IncrementalOption,
             options.PrivatePdbOption,
             options.AnalyzeOption

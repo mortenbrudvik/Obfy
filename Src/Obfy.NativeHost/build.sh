@@ -166,7 +166,7 @@ if [[ "$RID" == "linux-x64" ]]; then
   cc -std=c11 -O2 -Wall -Wextra -Werror -fvisibility=hidden \
     -DNETHOST_USE_AS_STATIC \
     -I"$NATIVE_DIR" \
-    host_core.c host_posix.c \
+    host_core.c vm_core.c host_posix.c \
     "$NATIVE_DIR/libnethost.a" \
     -ldl -lpthread -lstdc++ -lm \
     -o "$OUT_BIN"
@@ -177,7 +177,7 @@ else
     -Wl,-no_adhoc_codesign \
     -DNETHOST_USE_AS_STATIC \
     -I"$NATIVE_DIR" \
-    host_core.c host_posix.c \
+    host_core.c vm_core.c host_posix.c \
     "$NATIVE_DIR/libnethost.a" \
     -lc++ -framework CoreFoundation \
     -o "$OUT_BIN"

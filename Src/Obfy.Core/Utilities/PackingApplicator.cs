@@ -49,7 +49,8 @@ public static class PackingApplicator
         out NativePacker.SelfContainedRuntimeInfo? deferredRuntime,
         MethodEncryptionBuildParams? methodEncryptionParams = null,
         byte[]? hostDigestMarker = null,
-        IReadOnlyCollection<string>? runtimeExcludeStems = null)
+        IReadOnlyCollection<string>? runtimeExcludeStems = null,
+        NativeVmPayload? nativeVmPayload = null)
     {
         deferredRuntime = null;
         var effectiveMethodCryptParams = methodEncryptionParams ?? methodEncryption?.BuildParams;
@@ -74,7 +75,8 @@ public static class PackingApplicator
                 out deferredRuntime,
                 effectiveMethodCryptParams,
                 hostDigestMarker,
-                runtimeExcludeStems);
+                runtimeExcludeStems,
+                nativeVmPayload);
         }
 
         var reportAssembly = reportedAssemblyPath ?? assemblyPath;

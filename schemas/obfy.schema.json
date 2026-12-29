@@ -431,6 +431,11 @@
           "default": false,
           "description": "When true alongside selfContained, embeds the compressed self-contained .NET runtime directly inside the native executable (authenticated via SHA-256 in the AES-256-GCM overlay) and extracts it on first launch into a local cache instead of staging an adjacent runtime/ directory."
         },
+        "polymorphicKeySchedule": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true alongside native packing, embeds a per-build randomized 64-byte ARX/S-box key-schedule bytecode program (authenticated in AES-256-GCM AAD) so each packed executable derives its overlay key through a distinct schedule."
+        },
         "runtimeRoot": {
           "type": ["string", "null"],
           "default": null,
@@ -440,12 +445,17 @@
     },
     "virtualization": {
       "type": "object",
-      "description": "Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch (supports catch/finally/fault EH, closed generics, custom structs, byref/ref/out, and switch; skips filter EH, open generics, Nullable<T>, IntPtr/UIntPtr, ref struct, byref returns, and constructors). Per-build opcode permutation and encrypted pools; off in every preset. Deterrent, not confidentiality.",
+      "description": "Tier-3 polymorphic IL virtualization across all runtime profiles via reflection-free static IL dispatch (supports catch/finally/fault/filter EH, reference-type .ctor, Nullable<T>, IntPtr/UIntPtr, closed & direct open generics, custom structs, byref/ref/out, switch, and rolling keystream; skips ref struct, byref returns, and compound open generics). Per-build opcode permutation and encrypted pools; off in every preset.",
       "additionalProperties": false,
       "properties": {
         "$comment": { "type": "string" },
         "enabled": { "type": "boolean", "default": false },
         "maxMethods": { "type": "integer", "minimum": 1, "maximum": 256, "default": 32 },
+        "nativeVm": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true alongside native packing, executes the VM bytecode decryption, rolling keystream, opcode dispatch, stack arithmetic/branching, and EH state machine inside Obfy.NativeHost (vm_core.c) and strips the managed interpreter loop and bytecode from the PE."
+        },
         "targetMode": {
           "$ref": "#/$defs/protectionTargetMode",
           "default": "All",

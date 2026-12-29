@@ -51,7 +51,8 @@ public static class VmImporter
         byte[]? seed = null,
         IReadOnlyList<int>? localKindCounts = null,
         IReadOnlyList<byte>? localKinds = null,
-        byte[]? cloneEncodedByCanonical = null)
+        byte[]? cloneEncodedByCanonical = null,
+        bool nativeVm = false)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(code);
@@ -127,7 +128,10 @@ public static class VmImporter
             ? seed
             : DeriveDispatchSeed(opMap, xorKey, starts, idMask);
         var handlerPerm = VmSeed.CreateHandlerPermutation(effectiveSeed);
-        MutateInterpreterDispatch(vmType, effectiveSeed, handlerPerm);
+        if (nativeVm)
+            ReplaceRunWithNativeBridge(vmType);
+        else
+            MutateInterpreterDispatch(vmType, effectiveSeed, handlerPerm);
         ReplaceCctor(
             context, vmType, dest, code, starts, opMap, xorKey, methods, fields, fieldIsStatic, types, returnTypes,
             argumentTypes, argumentCounts, localCounts, maxStacks, opMapMask, xorKeyMask, idMask, effectiveStaticOnly,
@@ -141,7 +145,10 @@ public static class VmImporter
             localKindCounts,
             localKinds,
             effectiveSeed,
-            cloneEncodedByCanonical);
+            cloneEncodedByCanonical,
+            nativeVm);
+        if (!nativeVm)
+            StripNativeVmBridge(vmType);
         RuntimeInjection.Register(context, vmType, RuntimeHelperOptions.Interpreter);
         return vmType;
     }
@@ -817,6 +824,18 @@ public static class VmImporter
         cloned.BaseType = origin.BaseType is null ? null : importer.Import(origin.BaseType);
         foreach (var iface in origin.Interfaces)
             cloned.Interfaces.Add(new InterfaceImplUser(importer.Import(iface.Interface)));
+        foreach (var ca in origin.CustomAttributes)
+        {
+            if (ca.TypeFullName == "System.Runtime.InteropServices.UnmanagedFunctionPointerAttribute" &&
+                ca.Constructor is not null &&
+                importer.Import(ca.Constructor) is ICustomAttributeType importedCtor)
+            {
+                var clonedCa = new CustomAttribute(importedCtor);
+                foreach (var arg in ca.ConstructorArguments)
+                    clonedCa.ConstructorArguments.Add(new CAArgument(importer.Import(arg.Type), arg.Value));
+                cloned.CustomAttributes.Add(clonedCa);
+            }
+        }
 
         foreach (var field in origin.Fields)
         {
@@ -862,8 +881,13 @@ public static class VmImporter
         Dictionary<IDnlibDef, IDnlibDef> map)
     {
         if (origin.Body is null)
+        {
+            // Runtime-implemented delegate methods (.ctor, Invoke, BeginInvoke, EndInvoke) carry no CIL body.
+            if ((origin.ImplAttributes & MethodImplAttributes.Runtime) != 0)
+                return;
             throw new InvalidOperationException(
                 $"Virtualization failed: embedded method '{origin.FullName}' has no body.");
+        }
 
         var body = origin.Body;
         var newBody = new CilBody
@@ -1129,7 +1153,8 @@ public static class VmImporter
         IReadOnlyList<int>? localKindCounts,
         IReadOnlyList<byte>? localKinds,
         byte[] effectiveSeed,
-        byte[]? cloneEncodedByCanonical)
+        byte[]? cloneEncodedByCanonical,
+        bool nativeVm)
     {
         var existing = vmType.FindStaticConstructor();
         if (existing is not null)
@@ -1138,6 +1163,9 @@ public static class VmImporter
         var init = vmType.FindMethod("Init")
             ?? throw new InvalidOperationException(
                 "Virtualization failed: Obfy.Runtime.Vm.Init was not found after import.");
+        var initNative = vmType.FindMethod("InitNative")
+            ?? throw new InvalidOperationException(
+                "Virtualization failed: Obfy.Runtime.Vm.InitNative was not found after import.");
         var initPools = vmType.FindMethod("InitPools")
             ?? throw new InvalidOperationException(
                 "Virtualization failed: Obfy.Runtime.Vm.InitPools was not found after import.");
@@ -1226,20 +1254,33 @@ public static class VmImporter
         var body = new CilBody();
         cctor.Body = body;
 
-        EmitByteArray(body, dest, vmType, code, initArray, "rva_code");
-        EmitIntArray(body, dest, vmType, starts, initArray, "rva_starts");
-        EmitByteArray(body, dest, vmType, maskedOpMap, initArray, "rva_opMap");
-        EmitByteArray(body, dest, vmType, maskedXorKey, initArray, "rva_xorKey");
-        body.Instructions.Add(Instruction.CreateLdcI4(methods.Count));
-        body.Instructions.Add(Instruction.CreateLdcI4(fields.Count));
-        body.Instructions.Add(Instruction.CreateLdcI4(types.Count));
-        EmitIntArray(body, dest, vmType, argumentCounts as int[] ?? argumentCounts.ToArray(), initArray, "rva_argCounts");
-        EmitByteArray(body, dest, vmType, localCounts, initArray, "rva_localCounts");
-        EmitByteArray(body, dest, vmType, maxStacks, initArray, "rva_maxStacks");
-        body.Instructions.Add(Instruction.CreateLdcI4(opMapMask));
-        body.Instructions.Add(Instruction.CreateLdcI4(xorKeyMask));
-        body.Instructions.Add(Instruction.CreateLdcI4(idMask));
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, init));
+        if (nativeVm)
+        {
+            // Native-hosted VM: bytecode, opMap, xorKey, starts, and EH clauses live solely inside the
+            // encrypted ONV1 overlay in Obfy.NativeHost (never embedded in the managed PE).
+            body.Instructions.Add(Instruction.CreateLdcI4(methods.Count));
+            body.Instructions.Add(Instruction.CreateLdcI4(fields.Count));
+            body.Instructions.Add(Instruction.CreateLdcI4(types.Count));
+            EmitIntArray(body, dest, vmType, argumentCounts as int[] ?? argumentCounts.ToArray(), initArray, "rva_argCounts");
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, initNative));
+        }
+        else
+        {
+            EmitByteArray(body, dest, vmType, code, initArray, "rva_code");
+            EmitIntArray(body, dest, vmType, starts, initArray, "rva_starts");
+            EmitByteArray(body, dest, vmType, maskedOpMap, initArray, "rva_opMap");
+            EmitByteArray(body, dest, vmType, maskedXorKey, initArray, "rva_xorKey");
+            body.Instructions.Add(Instruction.CreateLdcI4(methods.Count));
+            body.Instructions.Add(Instruction.CreateLdcI4(fields.Count));
+            body.Instructions.Add(Instruction.CreateLdcI4(types.Count));
+            EmitIntArray(body, dest, vmType, argumentCounts as int[] ?? argumentCounts.ToArray(), initArray, "rva_argCounts");
+            EmitByteArray(body, dest, vmType, localCounts, initArray, "rva_localCounts");
+            EmitByteArray(body, dest, vmType, maxStacks, initArray, "rva_maxStacks");
+            body.Instructions.Add(Instruction.CreateLdcI4(opMapMask));
+            body.Instructions.Add(Instruction.CreateLdcI4(xorKeyMask));
+            body.Instructions.Add(Instruction.CreateLdcI4(idMask));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, init));
+        }
 
         var (staticMetaMask, staticMetaIntMask) = VmSeed.CreateStaticMetaMasks(effectiveSeed);
         EmitByteArray(body, dest, vmType, VmSeed.MaskStaticMetaBytes(metadata.ReturnKinds, staticMetaMask, 0), initArray, "rva_retKinds");
@@ -1269,17 +1310,23 @@ public static class VmImporter
         body.Instructions.Add(Instruction.CreateLdcI4(poolKeyMask));
         body.Instructions.Add(Instruction.Create(OpCodes.Call, initPools));
 
-        EmitIntArray(body, dest, vmType, ehStarts, initArray, "rva_ehStarts");
-        EmitIntArray(body, dest, vmType, ehTable, initArray, "rva_ehTable");
-        body.Instructions.Add(Instruction.Create(OpCodes.Call, initEh));
+        if (!nativeVm)
+        {
+            EmitIntArray(body, dest, vmType, ehStarts, initArray, "rva_ehStarts");
+            EmitIntArray(body, dest, vmType, ehTable, initArray, "rva_ehTable");
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, initEh));
+        }
 
         if (bridgeUnmask is not null && bridgeSecret is not null)
         {
-            var xorKeyField = vmType.FindField("_xorKey")
-                ?? throw new InvalidOperationException(
-                    "Virtualization failed: Obfy.Runtime.Vm._xorKey was not found after import.");
-            body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, xorKeyField));
-            body.Instructions.Add(Instruction.Create(OpCodes.Call, bridgeUnmask));
+            if (!nativeVm)
+            {
+                var xorKeyField = vmType.FindField("_xorKey")
+                    ?? throw new InvalidOperationException(
+                        "Virtualization failed: Obfy.Runtime.Vm._xorKey was not found after import.");
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, xorKeyField));
+                body.Instructions.Add(Instruction.Create(OpCodes.Call, bridgeUnmask));
+            }
 
             var poolKeyField = vmType.FindField("_poolKey")
                 ?? throw new InvalidOperationException(
@@ -1291,6 +1338,24 @@ public static class VmImporter
         body.Instructions.Add(Instruction.Create(OpCodes.Ret));
         body.UpdateInstructionOffsets();
         vmType.Methods.Add(cctor);
+    }
+
+    private static void ReplaceRunWithNativeBridge(TypeDef vmType)
+    {
+        var run = vmType.FindMethod("Run")
+            ?? throw new InvalidOperationException(
+                "Virtualization failed: Obfy.Runtime.Vm.Run was not found after import.");
+        var runNative = vmType.FindMethod("RunNative")
+            ?? throw new InvalidOperationException(
+                "Virtualization failed: Obfy.Runtime.Vm.RunNative was not found after import.");
+
+        var body = new CilBody { MaxStack = 4 };
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_0));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ldarg_1));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, runNative));
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+        body.UpdateInstructionOffsets();
+        run.Body = body;
     }
 
     private static void EmitByteArray(
@@ -1380,6 +1445,14 @@ public static class VmImporter
         "LdFldReflectionLegacy",
         "StFldDirectFallback",
         "FixNativeUIntArgs",
+        "InitNative",
+        "InitNativeVm",
+        "RunNative",
+        "NativeBridgeCallback",
+        "DecodeNativeVmKey",
+        "InvokeNativeNewobj",
+        "InvokeNativeCall",
+        "InvokeNativeCallConstrained",
         "StFldReflectionFallback",
         "StFldReflectionLegacy",
         "StFldWithResolvedReflectionField",
@@ -1433,6 +1506,62 @@ public static class VmImporter
         }
 
         return null;
+    }
+
+    private static readonly string[] NativeVmBridgeMethodNames =
+    [
+        "InitNative",
+        "InitNativeVm",
+        "RunNative",
+        "NativeBridgeCallback",
+        "DecodeNativeVmKey",
+        "FromNativeVal",
+        "ToNativeVal",
+        "ReadNativeValAt",
+        "WriteNativeValAt",
+        "InvokeNativeNewobj",
+        "InvokeNativeCall",
+        "InvokeNativeCallConstrained"
+    ];
+
+    private static readonly string[] NativeVmBridgeFieldNames =
+    [
+        "_nativeExec",
+        "_nativeBridgeKeepAlive",
+        "_nativeBridgePtr"
+    ];
+
+    private static readonly string[] NativeVmBridgeNestedTypeNames =
+    [
+        "NativeVmExecDelegate",
+        "NativeVmBridgeDelegate",
+        "NativeVmVal",
+        "NativeVmBridgeReq",
+        "NativeSession"
+    ];
+
+    private static void StripNativeVmBridge(TypeDef vmType)
+    {
+        foreach (var name in NativeVmBridgeMethodNames)
+        {
+            var m = vmType.FindMethod(name);
+            if (m is not null)
+                vmType.Methods.Remove(m);
+        }
+
+        foreach (var name in NativeVmBridgeFieldNames)
+        {
+            var f = vmType.FindField(name);
+            if (f is not null)
+                vmType.Fields.Remove(f);
+        }
+
+        for (var i = vmType.NestedTypes.Count - 1; i >= 0; i--)
+        {
+            var n = vmType.NestedTypes[i].Name?.String;
+            if (n is not null && (Array.IndexOf(NativeVmBridgeNestedTypeNames, n) >= 0 || n == "<>O"))
+                vmType.NestedTypes.RemoveAt(i);
+        }
     }
 
     private static void StripReflectionFallbacks(TypeDef vmType)
@@ -2771,7 +2900,7 @@ public static class VmImporter
         if (VmStaticDispatchRules.IsUIntPtrSig(sig))
         {
             var intPtrRef = sig.Module?.CorLibTypes.IntPtr.ToTypeDefOrRef()
-                ?? new TypeRefUser(null, "System", "IntPtr", sig.DefinitionAssembly as IResolutionScope);
+                ?? throw new InvalidOperationException("Virtualization failed: missing CorLib IntPtr type.");
             body.Instructions.Add(Instruction.Create(OpCodes.Unbox_Any, intPtrRef));
             body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));
         }

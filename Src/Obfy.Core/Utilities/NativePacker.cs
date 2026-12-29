@@ -55,8 +55,12 @@ public static class NativePacker
         public const uint FlagJitHook = 1u << 3;
         public const uint FlagSelfContained = 1u << 4;
         public const uint FlagSingleFileBundle = 1u << 5;
+        public const uint FlagPolyKdf = 1u << 6;
+        public const uint FlagNativeVm = 1u << 7;
         public const uint FlagRequired = FlagAesGcm | FlagVerifyRuntimeConfig;
-        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug | FlagJitHook | FlagSelfContained | FlagSingleFileBundle;
+        public const uint FlagAllValid = FlagAesGcm | FlagVerifyRuntimeConfig | FlagAntiDebug | FlagJitHook | FlagSelfContained | FlagSingleFileBundle | FlagPolyKdf | FlagNativeVm;
+        public const int PolyKdfSize = 64;
+        public const int PolyKdfOps = 16;
         public const int NonceSize = 12;
         public const int KeySize = 32;
         public const int HashSize = 32;
@@ -260,8 +264,9 @@ public static class NativePacker
             return false;
         }
 
+        var extraHdr = (flags & OverlayHeader.FlagPolyKdf) != 0 ? OverlayHeader.PolyKdfSize : 0;
         var remaining = fileLength - filePos - headerSize;
-        return remaining >= payloadLength;
+        return remaining >= extraHdr + (long)payloadLength;
     }
 
     /// <summary>
@@ -413,7 +418,8 @@ public static class NativePacker
         out SelfContainedRuntimeInfo? deferredRuntime,
         MethodEncryptionBuildParams? methodEncryptionParams = null,
         byte[]? hostDigestMarker = null,
-        IReadOnlyCollection<string>? runtimeExcludeStems = null)
+        IReadOnlyCollection<string>? runtimeExcludeStems = null,
+        NativeVmPayload? nativeVmPayload = null)
     {
         deferredRuntime = null;
         var rid = NormalizeRid(settings?.Packing?.Rid);
@@ -422,6 +428,8 @@ public static class NativePacker
         var singleFileBundle = selfContained && settings?.Packing?.SingleFileBundle == true;
         var runtimeRoot = settings?.Packing?.RuntimeRoot;
         var isJitHook = methodEncryption is { IsJitHook: true };
+        var hasNativeVm = nativeVmPayload is not null;
+        var usePolyKdf = hasNativeVm || settings?.Packing?.PolymorphicKeySchedule == true;
         var effectiveMethodCryptParams = methodEncryptionParams ?? methodEncryption?.BuildParams;
         try
         {
@@ -453,6 +461,7 @@ public static class NativePacker
             var runtimeConfigPath = RuntimeConfigPathFor(targetPath);
             var runtimeConfigTemp = runtimeConfigPath + ".obfytmp";
             byte[]? combinedPlaintext = null;
+            byte[]? nativeVmWrappedPlaintext = null;
             byte[]? bundleWrappedPlaintext = null;
             ulong bundleLength = 0UL;
             byte[]? bundleSha256 = null;
@@ -508,7 +517,9 @@ public static class NativePacker
                             (settings?.Protection?.AntiDebug == true ? OverlayHeader.FlagAntiDebug : 0u) |
                             (isJitHook ? OverlayHeader.FlagJitHook : 0u) |
                             (selfContained ? OverlayHeader.FlagSelfContained : 0u) |
-                            (singleFileBundle ? OverlayHeader.FlagSingleFileBundle : 0u);
+                            (singleFileBundle ? OverlayHeader.FlagSingleFileBundle : 0u) |
+                            (usePolyKdf ? OverlayHeader.FlagPolyKdf : 0u) |
+                            (hasNativeVm ? OverlayHeader.FlagNativeVm : 0u);
 
                 byte[] header;
                 byte[] ciphertext;
@@ -529,6 +540,16 @@ public static class NativePacker
                     {
                         combinedPlaintext = BuildMethodCryptEnvelopePayload(managed, effectiveMethodCryptParams);
                         overlayPlaintext = combinedPlaintext;
+                    }
+
+                    if (hasNativeVm)
+                    {
+                        var vmBlob = nativeVmPayload!.Serialize();
+                        nativeVmWrappedPlaintext = new byte[checked(vmBlob.Length + overlayPlaintext.Length)];
+                        Buffer.BlockCopy(vmBlob, 0, nativeVmWrappedPlaintext, 0, vmBlob.Length);
+                        Buffer.BlockCopy(overlayPlaintext, 0, nativeVmWrappedPlaintext, vmBlob.Length, overlayPlaintext.Length);
+                        CryptographicOperations.ZeroMemory(vmBlob);
+                        overlayPlaintext = nativeVmWrappedPlaintext;
                     }
 
                     if (singleFileBundle)
@@ -609,6 +630,8 @@ public static class NativePacker
                 TryDelete(bundleTempPath);
                 if (bundleWrappedPlaintext is not null)
                     CryptographicOperations.ZeroMemory(bundleWrappedPlaintext);
+                if (nativeVmWrappedPlaintext is not null)
+                    CryptographicOperations.ZeroMemory(nativeVmWrappedPlaintext);
                 if (combinedPlaintext is not null)
                     CryptographicOperations.ZeroMemory(combinedPlaintext);
                 CryptographicOperations.ZeroMemory(managed);
@@ -1479,27 +1502,176 @@ public static class NativePacker
         var nonce = RandomNumberGenerator.GetBytes(OverlayHeader.NonceSize);
         var shareA = RandomNumberGenerator.GetBytes(OverlayHeader.KeySize);
         var shareB = new byte[OverlayHeader.KeySize];
+        var usePolyKdf = (flags & OverlayHeader.FlagPolyKdf) != 0;
+        byte[]? polyProgram = null;
         try
         {
-            for (var i = 0; i < OverlayHeader.KeySize; i++)
-                shareB[i] = (byte)(key[i] ^ shareA[i] ^ nonce[i % OverlayHeader.NonceSize] ^ bindingHash[i]);
+            if (usePolyKdf)
+            {
+                polyProgram = RandomNumberGenerator.GetBytes(OverlayHeader.PolyKdfSize);
+                var mask = EvaluatePolyKdfMask(shareA, nonce, bindingHash, polyProgram);
+                try
+                {
+                    for (var i = 0; i < OverlayHeader.KeySize; i++)
+                        shareB[i] = (byte)(key[i] ^ mask[i]);
+                }
+                finally
+                {
+                    CryptographicOperations.ZeroMemory(mask);
+                }
+            }
+            else
+            {
+                for (var i = 0; i < OverlayHeader.KeySize; i++)
+                    shareB[i] = (byte)(key[i] ^ shareA[i] ^ nonce[i % OverlayHeader.NonceSize] ^ bindingHash[i]);
+            }
 
             ciphertext = new byte[plaintext.Length];
-            header = BuildHeader((uint)ciphertext.Length, nonce, shareA, shareB, tfmMajor, runtimeConfigSha256, flags);
+            var baseHeader = BuildHeader((uint)ciphertext.Length, nonce, shareA, shareB, tfmMajor, runtimeConfigSha256, flags);
 
-            using var aes = new AesGcm(key, OverlayHeader.TagSize);
-            aes.Encrypt(
-                nonce,
-                plaintext,
-                ciphertext,
-                header.AsSpan(OverlayHeader.TagOffset, OverlayHeader.TagSize),
-                header.AsSpan(0, OverlayHeader.AadSize));
+            if (usePolyKdf)
+            {
+                var aad = new byte[OverlayHeader.AadSize + OverlayHeader.PolyKdfSize];
+                Buffer.BlockCopy(baseHeader, 0, aad, 0, OverlayHeader.AadSize);
+                Buffer.BlockCopy(polyProgram!, 0, aad, OverlayHeader.AadSize, OverlayHeader.PolyKdfSize);
+
+                using var aes = new AesGcm(key, OverlayHeader.TagSize);
+                aes.Encrypt(
+                    nonce,
+                    plaintext,
+                    ciphertext,
+                    baseHeader.AsSpan(OverlayHeader.TagOffset, OverlayHeader.TagSize),
+                    aad);
+
+                header = new byte[OverlayHeader.Size + OverlayHeader.PolyKdfSize];
+                Buffer.BlockCopy(baseHeader, 0, header, 0, OverlayHeader.Size);
+                Buffer.BlockCopy(polyProgram!, 0, header, OverlayHeader.Size, OverlayHeader.PolyKdfSize);
+            }
+            else
+            {
+                header = baseHeader;
+                using var aes = new AesGcm(key, OverlayHeader.TagSize);
+                aes.Encrypt(
+                    nonce,
+                    plaintext,
+                    ciphertext,
+                    header.AsSpan(OverlayHeader.TagOffset, OverlayHeader.TagSize),
+                    header.AsSpan(0, OverlayHeader.AadSize));
+            }
         }
         finally
         {
             CryptographicOperations.ZeroMemory(key);
             CryptographicOperations.ZeroMemory(shareA);
             CryptographicOperations.ZeroMemory(shareB);
+            if (polyProgram is not null)
+                CryptographicOperations.ZeroMemory(polyProgram);
+        }
+    }
+
+    internal static byte[] EvaluatePolyKdfMask(
+        ReadOnlySpan<byte> shareA,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> bindingHash,
+        ReadOnlySpan<byte> program)
+    {
+        if (shareA.Length != OverlayHeader.KeySize)
+            throw new ArgumentException($"shareA must be {OverlayHeader.KeySize} bytes.", nameof(shareA));
+        if (nonce.Length != OverlayHeader.NonceSize)
+            throw new ArgumentException($"nonce must be {OverlayHeader.NonceSize} bytes.", nameof(nonce));
+        if (bindingHash.Length != OverlayHeader.HashSize)
+            throw new ArgumentException($"bindingHash must be {OverlayHeader.HashSize} bytes.", nameof(bindingHash));
+        if (program.Length != OverlayHeader.PolyKdfSize)
+            throw new ArgumentException($"program must be {OverlayHeader.PolyKdfSize} bytes.", nameof(program));
+
+        Span<byte> seedBytes = stackalloc byte[OverlayHeader.KeySize];
+        for (var i = 0; i < OverlayHeader.KeySize; i++)
+            seedBytes[i] = (byte)(shareA[i] ^ nonce[i % OverlayHeader.NonceSize] ^ bindingHash[i]);
+
+        Span<uint> state = stackalloc uint[8];
+        for (var i = 0; i < 8; i++)
+            state[i] = BinaryPrimitives.ReadUInt32LittleEndian(seedBytes.Slice(i * 4, 4));
+
+        for (var i = 0; i < OverlayHeader.PolyKdfOps; i++)
+        {
+            var op = program[i * 4 + 0] & 7;
+            var d = program[i * 4 + 1] & 7;
+            var s = program[i * 4 + 2] & 7;
+            var imm = program[i * 4 + 3];
+            unchecked
+            {
+                switch (op)
+                {
+                    case 0:
+                        state[d] = state[d] + state[s] + ((uint)imm * 0x9E3779B9u);
+                        break;
+                    case 1:
+                        state[d] = state[d] - state[s] - ((uint)imm * 0x85EBCA6Bu);
+                        break;
+                    case 2:
+                        state[d] ^= System.Numerics.BitOperations.RotateLeft(state[s], (imm & 31) | 1);
+                        break;
+                    case 3:
+                        state[d] = System.Numerics.BitOperations.RotateLeft(state[d], (imm & 31) | 1) ^ imm;
+                        break;
+                    case 4:
+                        state[d] *= (((uint)(imm | 1) * 0x01000193u) | 1u);
+                        break;
+                    case 5:
+                        state[d] ^= (state[s] >> ((imm & 15) + 1)) ^ (state[d] << ((imm & 7) + 1));
+                        break;
+                    case 6:
+                    {
+                        var v = state[d];
+                        static byte SboxByte(byte x, byte k)
+                        {
+                            var a = (byte)(x * 0xB5 + 0x63);
+                            return (byte)(((a << 3) | (a >> 5)) ^ k);
+                        }
+
+                        var b0 = SboxByte((byte)(v & 0xFFu), imm);
+                        var b1 = SboxByte((byte)((v >> 8) & 0xFFu), imm);
+                        var b2 = SboxByte((byte)((v >> 16) & 0xFFu), imm);
+                        var b3 = SboxByte((byte)((v >> 24) & 0xFFu), imm);
+                        state[d] = (uint)b0 | ((uint)b1 << 8) | ((uint)b2 << 16) | ((uint)b3 << 24);
+                        break;
+                    }
+                    default:
+                        state[d] = (state[d] + System.Numerics.BitOperations.RotateLeft(state[s], 13)) ^ 0x517CC1B7u ^ ((uint)imm << 24);
+                        break;
+                }
+            }
+        }
+
+        Span<byte> hashIn = stackalloc byte[OverlayHeader.KeySize + OverlayHeader.NonceSize];
+        for (var i = 0; i < 8; i++)
+            BinaryPrimitives.WriteUInt32LittleEndian(hashIn.Slice(i * 4, 4), state[i]);
+        nonce.CopyTo(hashIn.Slice(OverlayHeader.KeySize, OverlayHeader.NonceSize));
+
+        var mask = SHA256.HashData(hashIn);
+        CryptographicOperations.ZeroMemory(seedBytes);
+        CryptographicOperations.ZeroMemory(hashIn);
+        return mask;
+    }
+
+    internal static byte[] DeriveKeyPoly(
+        ReadOnlySpan<byte> shareA,
+        ReadOnlySpan<byte> shareB,
+        ReadOnlySpan<byte> nonce,
+        ReadOnlySpan<byte> bindingHash,
+        ReadOnlySpan<byte> program)
+    {
+        var mask = EvaluatePolyKdfMask(shareA, nonce, bindingHash, program);
+        var key = new byte[OverlayHeader.KeySize];
+        try
+        {
+            for (var i = 0; i < OverlayHeader.KeySize; i++)
+                key[i] = (byte)(shareB[i] ^ mask[i]);
+            return key;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(mask);
         }
     }
 
@@ -1532,9 +1704,18 @@ public static class NativePacker
         if (!bindingHash.IsEmpty && bindingHash.Length != OverlayHeader.HashSize)
             throw new ArgumentException($"Binding hash must be {OverlayHeader.HashSize} bytes.", nameof(bindingHash));
 
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(header[OverlayHeader.FlagsOffset..]);
         var nonce = header.Slice(OverlayHeader.NonceOffset, OverlayHeader.NonceSize);
         var shareA = header.Slice(OverlayHeader.KeyShareAOffset, OverlayHeader.KeySize);
         var shareB = header.Slice(OverlayHeader.KeyShareBOffset, OverlayHeader.KeySize);
+        if ((flags & OverlayHeader.FlagPolyKdf) != 0)
+        {
+            if (header.Length < OverlayHeader.Size + OverlayHeader.PolyKdfSize)
+                throw new ArgumentException("Header with FlagPolyKdf must include the 64-byte key-schedule program.", nameof(header));
+            var effBinding = bindingHash.IsEmpty ? new byte[OverlayHeader.HashSize] : bindingHash;
+            return DeriveKeyPoly(shareA, shareB, nonce, effBinding, header.Slice(OverlayHeader.Size, OverlayHeader.PolyKdfSize));
+        }
+
         var key = new byte[OverlayHeader.KeySize];
         var hasBinding = !bindingHash.IsEmpty;
         for (var i = 0; i < OverlayHeader.KeySize; i++)

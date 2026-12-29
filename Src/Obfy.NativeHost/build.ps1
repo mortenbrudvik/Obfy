@@ -286,6 +286,7 @@ $res = Join-Path $here "host.res"
 $implib = Join-Path $here "host.lib"
 $obj = Join-Path $here "host.obj"
 $coreObj = Join-Path $here "host_core.obj"
+$vmObj = Join-Path $here "vm_core.obj"
 $exp = Join-Path $here "host.exp"
 
 $targetRids = if ($Rid -eq 'all') { @('win-x64', 'win-arm64') } else { @($Rid) }
@@ -312,7 +313,7 @@ foreach ($targetRid in $targetRids) {
 
         $compile = @(
             "cl.exe /nologo /O2 /Brepro /W3 /WX /MT /DUNICODE /D_UNICODE /I `"$native`"",
-            "host.c host_core.c /Fe:`"$stagedExe`"",
+            "host.c host_core.c vm_core.c /Fe:`"$stagedExe`"",
             "/link /Brepro /DEBUG:NONE /INCREMENTAL:NO /SUBSYSTEM:CONSOLE /IMPLIB:`"$implib`"",
             "`"$res`" bcrypt.lib advapi32.lib user32.lib `"$nethostLib`""
         ) -join " "
@@ -330,7 +331,7 @@ foreach ($targetRid in $targetRids) {
         Write-Host "Built $exe (pack $($pack.Name), static libnethost)"
     }
     finally {
-        foreach ($artifact in @($stagedExe, $bootstrapBin, $generatedHeader, $rc, $res, $implib, $obj, $coreObj, $exp)) {
+        foreach ($artifact in @($stagedExe, $bootstrapBin, $generatedHeader, $rc, $res, $implib, $obj, $coreObj, $vmObj, $exp)) {
             if (Test-Path -LiteralPath $artifact) {
                 Remove-Item -LiteralPath $artifact -Force -ErrorAction SilentlyContinue
             }

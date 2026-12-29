@@ -54,6 +54,8 @@ internal static class CliExecutionRunner
         var internalize = parseResult.GetValue(options.InternalizeOption);
         var watermarkId = parseResult.GetValue(options.WatermarkIdOption);
         var virtualize = parseResult.GetValue(options.VirtualizeOption);
+        var nativeVm = parseResult.GetValue(options.NativeVmOption);
+        var polymorphicHost = parseResult.GetValue(options.PolymorphicHostOption);
         var incremental = parseResult.GetValue(options.IncrementalOption);
         var privatePdb = parseResult.GetValue(options.PrivatePdbOption);
         var analyze = parseResult.GetValue(options.AnalyzeOption);
@@ -73,6 +75,17 @@ internal static class CliExecutionRunner
                 onWarning: message => CliConsoleRenderer.WriteWarning(config?.FullName, message),
                 cancellationToken: cancellationToken,
                 privatePdbDirectory: privatePdb).ConfigureAwait(false);
+
+            if (nativeVm)
+            {
+                settings.Virtualization.Enabled = true;
+                settings.Virtualization.NativeVm = true;
+                settings.Packing.PolymorphicKeySchedule = true;
+            }
+            if (polymorphicHost)
+            {
+                settings.Packing.PolymorphicKeySchedule = true;
+            }
 
             if (analyze)
             {

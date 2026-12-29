@@ -174,6 +174,29 @@ public static class RuntimeProfileGating
                 "Single-file native bundle (packing.singleFileBundle) requires self-contained native packing (packing.enabled=true, packing.selfContained=true, native RID); disabling packing.singleFileBundle.");
         }
 
+        if (settings.Packing.PolymorphicKeySchedule &&
+            (!AllowsPeMutation(settings.RuntimeProfile) || !settings.Packing.Enabled || !settings.Packing.IsNative))
+        {
+            settings.Packing.PolymorphicKeySchedule = false;
+            warnings.Add(
+                "Polymorphic native key schedule (packing.polymorphicKeySchedule) requires native packing (packing.enabled=true with a native RID); disabling packing.polymorphicKeySchedule.");
+        }
+
+        if (settings.Virtualization.NativeVm)
+        {
+            if (!settings.Virtualization.Enabled)
+            {
+                warnings.Add(
+                    "virtualization.nativeVm is ignored unless virtualization.enabled is true.");
+            }
+            else if (!AllowsPeMutation(settings.RuntimeProfile) || !settings.Packing.Enabled || !settings.Packing.IsNative)
+            {
+                settings.Virtualization.NativeVm = false;
+                warnings.Add(
+                    "Native-hosted VM (virtualization.nativeVm) requires Default runtime profile and native packing (packing.enabled=true with a native RID); falling back to managed Tier-3 VM.");
+            }
+        }
+
         if (settings.RuntimeProfile == RuntimeProfile.BlazorWasm)
         {
             if (settings.StringEncryption.Enabled &&

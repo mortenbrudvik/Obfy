@@ -50,10 +50,12 @@ internal static class CliCommandBuilder
             options.InternalizeOption,
             options.WatermarkIdOption,
             options.VirtualizeOption,
-            options.IncrementalOption
+            options.IncrementalOption,
+            options.PrivatePdbOption
         };
 
         rootCommand.Subcommands.Add(CreateConfigCommand());
+        rootCommand.Subcommands.Add(CliDecodeTraceHandler.CreateCommand());
         rootCommand.SetAction((parseResult, cancellationToken) =>
             CliExecutionRunner.HandleRootCommandAsync(parseResult, options, cancellationToken));
 

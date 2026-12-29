@@ -1,9 +1,11 @@
 import type {
   AboutInfo,
   AppInfo,
+  DecodeTraceResult,
   ExportResult,
   InputSnapshot,
   LogSnapshot,
+  PickDecodeMapResult,
   PreviewResult,
   ResultsSnapshot,
   RunSnapshot,
@@ -102,6 +104,9 @@ export const api = {
       call<SymbolsPage>("results", "symbols", { text, parentId, offset, limit }),
     exportMap: () => call<ExportResult>("results", "exportMap", {}, forUser),
     exportReport: () => call<ExportResult>("results", "exportReport", {}, forUser),
+    decodeTrace: (stackTrace: string, mapPath?: string | null) =>
+      call<DecodeTraceResult>("results", "decodeTrace", { stackTrace, mapPath: mapPath ?? null }),
+    pickDecodeMap: () => call<PickDecodeMapResult>("results", "pickDecodeMap", {}, forUser),
   },
 
   preview: {

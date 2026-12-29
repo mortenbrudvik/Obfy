@@ -73,6 +73,12 @@ public class ObfuscationResult
     public string? PackedLauncherPath { get; private init; }
 
     /// <summary>
+    /// Path of the remapped private Portable PDB written when <see cref="MetadataSettings.EmitPrivatePdb"/>
+    /// is enabled and a sibling input PDB was present.
+    /// </summary>
+    public string? PrivatePdbPath { get; private init; }
+
+    /// <summary>
     /// True when no run produced this result: the incremental cache found the output of an earlier run for the same
     /// Obfy build, input and settings and reused it. <see cref="Statistics"/> are then the numbers of the run that
     /// wrote the output. <see cref="SymbolMap"/>, <see cref="SkippedItems"/> and <see cref="ProcessingTimes"/> are
@@ -99,7 +105,8 @@ public class ObfuscationResult
         List<string>? warnings = null,
         string? packedLauncherPath = null,
         bool fromCache = false,
-        IReadOnlyList<string>? inputPaths = null)
+        IReadOnlyList<string>? inputPaths = null,
+        string? privatePdbPath = null)
     {
         return new ObfuscationResult
         {
@@ -114,6 +121,7 @@ public class ObfuscationResult
             SymbolMap = symbolMap ?? new(),
             Warnings = warnings ?? new(),
             PackedLauncherPath = packedLauncherPath,
+            PrivatePdbPath = privatePdbPath,
             FromCache = fromCache
         };
     }

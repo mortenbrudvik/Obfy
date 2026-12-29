@@ -53,6 +53,8 @@ public static class IpcNames
         public const string ResultsSymbols = "symbols";
         public const string ResultsExportMap = "exportMap";
         public const string ResultsExportReport = "exportReport";
+        public const string ResultsDecodeTrace = "decodeTrace";
+        public const string ResultsPickDecodeMap = "pickDecodeMap";
         public const string PreviewGet = "get";
         public const string RunGet = "get";
         public const string RunStart = "start";

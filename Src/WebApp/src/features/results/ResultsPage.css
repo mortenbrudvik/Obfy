@@ -43,6 +43,13 @@ button.tnode:hover { background: var(--hover); }
 .tree ul ul { margin-left: 22px; border-left: 1px solid var(--hair); }
 .more-symbols { margin: 4px 8px; }
 
+/* ---- Decode trace ---- */
+.decode-tab { display: flex; flex-direction: column; gap: 10px; }
+.decodebar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.decodebar .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.decode-input { width: 100%; font-family: var(--font-mono); font-size: 12.5px; resize: vertical; min-height: 120px; }
+.decode-output { white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* ---- Preview ---- */
 .previewbar { flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; }
 .previewlabel { font-weight: 600; color: var(--strong); }

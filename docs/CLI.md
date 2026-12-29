@@ -8,6 +8,7 @@ Install the CLI as a .NET tool (`dotnet tool install --global Obfy`) or via the 
 
 ```
 obfy <input>... [options]
+obfy decode-trace --map <path>... [options]
 obfy config generate [options]
 obfy config wizard [options]
 ```
@@ -58,6 +59,7 @@ obfy <input>... [options]
 | `--merge` | | Merge all input assemblies into one before obfuscating. A config with `assemblyMerge.enabled: true` does the same without the flag (with a single loose input it is ignored with a warning; `--merge` with a single input is an error) | Off |
 | `--internalize` | | When merging: make merged types internal. `--internalize false` keeps them public. Only applied when typed: without it, `assemblyMerge.internalize` from the `-c` file is used, and `true` when there is no file | On (when merging) |
 | `--map <file>` | | Output symbol mapping to file. The path must not be a file the run reads or writes (see [Map and report paths](#map-and-report-paths)) | None |
+| `--private-pdb <dir>` | | Emit remapped private Portable PDBs (`<AssemblyName>.pdb`) into `<dir>` when a sibling input `.pdb` is present, keeping only a filename-only CodeView record in the public PE | None |
 | `--report <file>` | | Generate an obfuscation report (HTML or JSON based on extension). A multi-file run includes every successful file. The same rule as `--map` applies to the path | None |
 | `--dry-run` | | Analyze only, don't write output | Off |
 | `--verbose` | `-v` | Enable verbose output | Off |
@@ -74,6 +76,26 @@ obfy <input>... [options]
 - **Packing & runtime:** `packing.enabled`, `packing.rid` (`win-x64` | `win-arm64` | `linux-x64` | `osx-arm64` | `portable`), `packing.hostPath`, `packing.selfContained`, `packing.runtimeRoot`, `signing`, `runtimeProfile`, `dependencyEmbedding`, `inclusions`, `virtualization.maxMethods`, and cache behavior (`--virtualize` and `--incremental` only toggle enabled on). There is no `--pack` flag.
 
 **Packing output & sidecars:** `packing.enabled` defaults to `win-x64`, replacing the obfuscated PE with a native CLR-host stub and `{name}.runtimeconfig.json`. Other native RIDs (`win-arm64`, `linux-x64`, `osx-arm64`) emit native hosts for that target; POSIX targets (`linux-x64`, `osx-arm64`) produce **extensionless** binaries (cross-packing from Windows logs a `chmod +x` reminder). Setting `packing.selfContained: true` configures the native host to resolve a bundled .NET runtime strictly from app-local locations (app directory or `runtime/` subfolder) and fail closed rather than using a machine-wide runtime. Set `packing.rid` to `portable` for the compressed, AES-256-GCM encrypted, 5-stage self-obfuscated managed `{name}.launcher.exe` sidecar. Closed-set / solution / `obfy A.dll B.dll` packs each entry-point output.
+
+### decode-trace
+
+De-obfuscate a .NET stack trace using one or more Obfy symbol maps (flat JSON maps, JSON obfuscation reports containing `symbolMap`, or a directory of map files) and optional remapped private Portable PDBs.
+
+```bash
+obfy decode-trace --map <path>... [options]
+```
+
+**Options:**
+
+| Option | Alias | Description | Default |
+|--------|-------|-------------|---------|
+| `--map <path>` | `-m` | One or more symbol map JSON files, JSON reports, or directories of `.json` maps (required) | None |
+| `--input <file>` | `-i` | Stack trace file to decode (reads from stdin when omitted) | Stdin |
+| `--pdb <file>` | | Optional private Portable PDB file(s) for IL-offset (`token 0x06xxxxxx IL_xxxx`) source file/line enrichment | None |
+| `--format <fmt>` | `-f` | Output format: `text` or `json` | `text` |
+| `--output <file>` | `-o` | Write decoded output to file instead of stdout | Stdout |
+
+Resolves renamed namespaces, types (including nested `+` and generic types), exception headers, `overloadInduction` method signatures (by parameter type and arity, flagging unresolved ties as `[ambiguous: ...]`), property/event accessors, and compiler-generated `async`/iterator state-machine frames.
 
 ### config generate
 

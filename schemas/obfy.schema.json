@@ -233,6 +233,16 @@
           "type": "boolean",
           "default": false,
           "description": "Strip compiler-generated NullableAttribute and NullableContextAttribute annotations."
+        },
+        "emitPrivatePdb": {
+          "type": "boolean",
+          "default": false,
+          "description": "Emit a remapped private Portable PDB matching the obfuscated assembly's final tokens and IL offsets when a sibling input .pdb is present."
+        },
+        "privatePdbDirectory": {
+          "type": ["string", "null"],
+          "default": null,
+          "description": "Optional separate directory for remapped private Portable PDBs (<AssemblyName>.pdb). When omitted, writes <AssemblyName>.private.pdb alongside the output."
         }
       }
     },

@@ -28,6 +28,10 @@ public class ObfuscationModule : Module
             .As<ISourceProcessor>()
             .SingleInstance();
 
+        builder.RegisterType<StackTraceDecoder>()
+            .As<IStackTraceDecoder>()
+            .SingleInstance();
+
         // Register utilities
         builder.RegisterType<NameGenerator>()
             .As<INameGenerator>()

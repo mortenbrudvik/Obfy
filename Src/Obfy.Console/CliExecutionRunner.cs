@@ -55,6 +55,7 @@ internal static class CliExecutionRunner
         var watermarkId = parseResult.GetValue(options.WatermarkIdOption);
         var virtualize = parseResult.GetValue(options.VirtualizeOption);
         var incremental = parseResult.GetValue(options.IncrementalOption);
+        var privatePdb = parseResult.GetValue(options.PrivatePdbOption);
 
         try
         {
@@ -69,7 +70,8 @@ internal static class CliExecutionRunner
                 antiDump, referenceProxy, encryptConstants, noControlFlow, encryptMethods, proxyExternal,
                 watermarkId, virtualize, incremental,
                 onWarning: message => CliConsoleRenderer.WriteWarning(config?.FullName, message),
-                cancellationToken: cancellationToken).ConfigureAwait(false);
+                cancellationToken: cancellationToken,
+                privatePdbDirectory: privatePdb).ConfigureAwait(false);
 
             // --merge turns merging on; assemblyMerge.enabled in a -c file does the same. --internalize only
             // overrides assemblyMerge.internalize when it was typed: its default must not overwrite the config.

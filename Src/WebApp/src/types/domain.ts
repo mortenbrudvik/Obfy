@@ -223,6 +223,22 @@ export interface ExportResult {
   path: string | null;
 }
 
+/** Answers `results.decodeTrace` (DecodeTraceResponse). */
+export interface DecodeTraceResult {
+  decodedText: string;
+  totalFrames: number;
+  resolvedFrames: number;
+  ambiguousFrames: number;
+  unmappedFrames: number;
+  mapSource: string;
+}
+
+/** Answers `results.pickDecodeMap` (PickDecodeMapResponse). */
+export interface PickDecodeMapResult {
+  picked: boolean;
+  path: string | null;
+}
+
 // ---- Log and preview (Obfy.App/Models/LogLine.cs, ResultsSnapshot.cs). ----
 
 export type LogLevel = "Debug" | "Info" | "Warning" | "Error" | "Success";

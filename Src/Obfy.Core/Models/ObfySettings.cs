@@ -279,6 +279,8 @@ public class ObfySettings
         Metadata.StripParameterNames = false;
         Metadata.PruneUnusedMetadata = false;
         Metadata.StripNullabilityAttributes = false;
+        Metadata.EmitPrivatePdb = false;
+        Metadata.PrivatePdbDirectory = null;
         ResourceEncryption.Enabled = resourceEncryption;
         ConstantEncryption.Enabled = constantEncryption;
         ConstantEncryption.Algorithm = EncryptionAlgorithm.Xor;
@@ -953,6 +955,20 @@ public class MetadataSettings
     /// </summary>
     public bool StripNullabilityAttributes { get; set; } = false;
 
+    /// <summary>
+    /// Whether to emit a remapped private Portable PDB matching the obfuscated assembly's final
+    /// tokens and IL offsets when a sibling input <c>.pdb</c> is present. Keeps only a filename-only
+    /// CodeView entry (never local machine paths) in the public PE for private symbol-server matching.
+    /// </summary>
+    public bool EmitPrivatePdb { get; set; } = false;
+
+    /// <summary>
+    /// Optional separate directory where remapped private Portable PDBs are written as
+    /// <c>&lt;AssemblyName&gt;.pdb</c>. When null or whitespace, private PDBs are written next to the
+    /// output assembly as <c>&lt;AssemblyName&gt;.private.pdb</c> so the CLR does not load them automatically.
+    /// </summary>
+    public string? PrivatePdbDirectory { get; set; }
+
     public MetadataSettings Clone() => new()
     {
         RemoveDebugInfo = RemoveDebugInfo,
@@ -961,7 +977,9 @@ public class MetadataSettings
         StripAssemblyMetadata = StripAssemblyMetadata,
         StripParameterNames = StripParameterNames,
         PruneUnusedMetadata = PruneUnusedMetadata,
-        StripNullabilityAttributes = StripNullabilityAttributes
+        StripNullabilityAttributes = StripNullabilityAttributes,
+        EmitPrivatePdb = EmitPrivatePdb,
+        PrivatePdbDirectory = PrivatePdbDirectory
     };
 }
 

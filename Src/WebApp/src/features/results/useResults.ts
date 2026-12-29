@@ -4,7 +4,7 @@ import { usePushedState } from "../../hooks/usePushedState";
 import { api, events } from "../../interop/api";
 import { useOptionalAppState } from "../../state/appStateContext";
 import { strings } from "../../strings";
-import type { ExportResult, PreviewResult, ResultsSnapshot, SymbolsPage } from "../../types/domain";
+import type { DecodeTraceResult, ExportResult, PickDecodeMapResult, PreviewResult, ResultsSnapshot, SymbolsPage } from "../../types/domain";
 
 export interface UseResults {
   /** The host's view of the results; null until the first read answers. */
@@ -25,6 +25,8 @@ export interface UseResults {
   querySymbols: (text: string | null, parentId: string | null, offset: number, limit: number) => Promise<SymbolsPage>;
   /** Decompiles one output assembly. Rejects when the host refuses the path. */
   getPreview: (path: string) => Promise<PreviewResult>;
+  decodeTrace: (stackTrace: string, mapPath?: string | null) => Promise<DecodeTraceResult>;
+  pickDecodeMap: () => Promise<PickDecodeMapResult>;
   exportMap: () => Promise<void>;
   exportReport: () => Promise<void>;
 }
@@ -52,6 +54,11 @@ export function useResults(): UseResults {
     [],
   );
   const getPreview = useCallback((path: string) => api.preview.get(path), []);
+  const decodeTrace = useCallback(
+    (stackTrace: string, mapPath?: string | null) => api.results.decodeTrace(stackTrace, mapPath),
+    [],
+  );
+  const pickDecodeMap = useCallback(() => api.results.pickDecodeMap(), []);
 
   return {
     results,
@@ -61,6 +68,8 @@ export function useResults(): UseResults {
     exportedTo,
     querySymbols,
     getPreview,
+    decodeTrace,
+    pickDecodeMap,
     exportMap: async () => void (await exportFile(() => api.results.exportMap())),
     exportReport: async () => void (await exportFile(() => api.results.exportReport())),
   };

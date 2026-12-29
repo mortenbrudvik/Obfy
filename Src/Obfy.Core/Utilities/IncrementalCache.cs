@@ -85,6 +85,12 @@ public static class IncrementalCache
         AppendPackingHost(hasher, preparedSettings);
         AppendSelfContainedRuntimeRoot(hasher, inputPath, preparedSettings);
         AppendEmbeddedDependencies(hasher, inputPath, preparedSettings);
+        if (preparedSettings.Metadata.EmitPrivatePdb)
+        {
+            var siblingPdb = Path.ChangeExtension(inputPath, ".pdb");
+            if (File.Exists(siblingPdb))
+                AppendFile(hasher, siblingPdb);
+        }
         return Convert.ToHexString(hasher.GetHashAndReset());
     }
 

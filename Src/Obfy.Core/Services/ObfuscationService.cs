@@ -257,7 +257,8 @@ public class ObfuscationService : IObfuscationService
                     skippedItems: context.SkippedItems.ToList(),
                     symbolMap: new Dictionary<string, string>(context.SymbolMap),
                     warnings: context.Warnings.ToList(),
-                    packedLauncherPath: saveOutcome.PackedPath),
+                    packedLauncherPath: saveOutcome.PackedPath,
+                    privatePdbPath: context.PrivatePdbPath),
                 saveOutcome.PackingWarnings);
         }
         finally

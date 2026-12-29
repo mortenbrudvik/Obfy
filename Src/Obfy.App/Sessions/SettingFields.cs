@@ -220,6 +220,7 @@ internal static class SettingFields
         Bool("metadataRemoval", "stripParameterNames", false, s => s.Metadata.StripParameterNames, (s, v) => s.Metadata.StripParameterNames = v),
         Bool("metadataRemoval", "pruneUnusedMetadata", false, s => s.Metadata.PruneUnusedMetadata, (s, v) => s.Metadata.PruneUnusedMetadata = v),
         Bool("metadataRemoval", "stripNullabilityAttributes", false, s => s.Metadata.StripNullabilityAttributes, (s, v) => s.Metadata.StripNullabilityAttributes = v),
+        Bool("metadataRemoval", "emitPrivatePdb", false, s => s.Metadata.EmitPrivatePdb, (s, v) => s.Metadata.EmitPrivatePdb = v),
 
         // Independent of the level: presets do not own these, so editing them never makes the level Custom.
         // (packing.enabled and incremental.enabled below are the exception: governed, see SettingField.LevelIndependent.)

@@ -90,6 +90,12 @@ public class PipelineContext
     public WebcilMetadata? WebcilMetadata { get; set; }
 
     /// <summary>
+    /// Path of the remapped private Portable PDB written during save when
+    /// <see cref="MetadataSettings.EmitPrivatePdb"/> is enabled and a sibling input PDB was present.
+    /// </summary>
+    public string? PrivatePdbPath { get; set; }
+
+    /// <summary>
     /// Injected <c>Obfy.Runtime</c> helper types and their flatten/rename/encrypt policy.
     /// Lookups walk <see cref="TypeDef.DeclaringType"/>. Unregistered <c>Obfy.Runtime</c> types
     /// (including nested types of helpers) do not flatten or encrypt IL. Mutate only through

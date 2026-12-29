@@ -69,6 +69,8 @@ public class ApiRegistrationsTests
         { "results", "symbols", typeof(QuerySymbolsRequest) },
         { "results", "exportMap", typeof(ExportMapRequest) },
         { "results", "exportReport", typeof(ExportReportRequest) },
+        { "results", "decodeTrace", typeof(DecodeTraceRequest) },
+        { "results", "pickDecodeMap", typeof(PickDecodeMapRequest) },
 
         { "preview", "get", typeof(GetPreviewRequest) },
 

@@ -514,7 +514,7 @@
       ],
       "switch": {
         "on": ["removeDebugInfo", "removeAttributes"],
-        "off": ["removeDebugInfo", "removeAttributes", "stripDocumentation", "stripAssemblyMetadata", "stripParameterNames", "pruneUnusedMetadata", "stripNullabilityAttributes"]
+        "off": ["removeDebugInfo", "removeAttributes", "stripDocumentation", "stripAssemblyMetadata", "stripParameterNames", "pruneUnusedMetadata", "stripNullabilityAttributes", "emitPrivatePdb"]
       },
       "guideTopic": "techniques",
       "options": [
@@ -524,7 +524,8 @@
         { "key": "stripDocumentation", "type": "check", "label": "Remove documentation", "help": "Drops the XML documentation." },
         { "key": "stripAssemblyMetadata", "type": "check", "label": "Remove assembly metadata", "help": "Drops informational assembly attributes such as company, product, copyright, description and informational version." },
         { "key": "stripParameterNames", "type": "check", "label": "Remove parameter names", "help": "Clears parameter names on non-public, non-virtual methods while keeping public API and interface signatures intact." },
-        { "key": "pruneUnusedMetadata", "type": "check", "label": "Prune unused metadata", "help": "Conservatively removes unreachable private and internal types and methods after tracing entry points, public APIs, attributes, and call graphs." }
+        { "key": "pruneUnusedMetadata", "type": "check", "label": "Prune unused metadata", "help": "Conservatively removes unreachable private and internal types and methods after tracing entry points, public APIs, attributes, and call graphs." },
+        { "key": "emitPrivatePdb", "type": "check", "label": "Emit remapped private PDB", "help": "Writes a private Portable PDB (<Assembly>.private.pdb) remapped to the obfuscated tokens and IL offsets when a sibling input .pdb is present, while keeping only the filename (never local paths) in the public PE." }
       ]
     },
 

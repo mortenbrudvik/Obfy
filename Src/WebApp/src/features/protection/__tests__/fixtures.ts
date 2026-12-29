@@ -44,7 +44,7 @@ const options: Record<string, Record<string, unknown>> = {
   },
   metadataRemoval: {
     removeDebugInfo: true, removeAttributes: true, stripDocumentation: true, stripAssemblyMetadata: false,
-    stripParameterNames: false, pruneUnusedMetadata: false, stripNullabilityAttributes: false,
+    stripParameterNames: false, pruneUnusedMetadata: false, stripNullabilityAttributes: false, emitPrivatePdb: false,
   },
   assemblyMerge: { internalize: true },
   signing: { keyFile: "", passwordEnvironmentVariable: "" },

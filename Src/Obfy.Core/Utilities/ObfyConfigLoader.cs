@@ -172,6 +172,8 @@ public static class ObfyConfigLoader
             || normalized.Metadata.StripParameterNames != preset.Metadata.StripParameterNames
             || normalized.Metadata.PruneUnusedMetadata != preset.Metadata.PruneUnusedMetadata
             || normalized.Metadata.StripNullabilityAttributes != preset.Metadata.StripNullabilityAttributes
+            || normalized.Metadata.EmitPrivatePdb != preset.Metadata.EmitPrivatePdb
+            || !string.Equals(normalized.Metadata.PrivatePdbDirectory, preset.Metadata.PrivatePdbDirectory, StringComparison.Ordinal)
             || normalized.ResourceEncryption.Enabled != preset.ResourceEncryption.Enabled
             || normalized.ConstantEncryption.Enabled != preset.ConstantEncryption.Enabled
             || normalized.ConstantEncryption.Algorithm != preset.ConstantEncryption.Algorithm

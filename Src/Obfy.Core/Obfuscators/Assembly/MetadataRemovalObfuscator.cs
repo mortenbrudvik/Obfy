@@ -52,7 +52,7 @@ public class MetadataRemovalObfuscator : IObfuscator
         {
             if (settings.RemoveDebugInfo)
             {
-                stats.MetadataItemsRemoved += RemoveDebugInfo(module);
+                stats.MetadataItemsRemoved += RemoveDebugInfo(module, keepPdbForPrivateEmission: settings.EmitPrivatePdb);
             }
 
             if (settings.RemoveAttributes || settings.StripNullabilityAttributes)
@@ -108,7 +108,7 @@ public class MetadataRemovalObfuscator : IObfuscator
         }
     }
 
-    private int RemoveDebugInfo(ModuleDef module)
+    private int RemoveDebugInfo(ModuleDef module, bool keepPdbForPrivateEmission)
     {
         var count = 0;
 
@@ -116,6 +116,12 @@ public class MetadataRemovalObfuscator : IObfuscator
         count += RemoveDebuggableAttributes(module.CustomAttributes);
         if (module.Assembly != null)
             count += RemoveDebuggableAttributes(module.Assembly.CustomAttributes);
+
+        if (keepPdbForPrivateEmission)
+        {
+            _logger.LogDebug("Removed debug attributes ({Count}); preserving in-memory PDB state for private Portable PDB emission", count);
+            return count;
+        }
 
         // Remove debug symbols from methods
         foreach (var type in module.GetTypes())

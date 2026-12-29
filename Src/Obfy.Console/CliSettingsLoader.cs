@@ -34,7 +34,8 @@ internal static class CliSettingsLoader
         bool virtualize = false,
         bool incremental = false,
         Action<string>? onWarning = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        DirectoryInfo? privatePdbDirectory = null)
     {
         ObfySettings settings;
 
@@ -77,7 +78,7 @@ internal static class CliSettingsLoader
             || encryptResources || preservePublic || antiTamper || antiDecompiler
             || noStringEncrypt || noRename
             || antiDump || referenceProxy || encryptConstants || noControlFlow || encryptMethods || proxyExternal
-            || watermarkRequested || virtualize || incremental;
+            || watermarkRequested || virtualize || incremental || privatePdbDirectory is not null;
 
         if (stringEncrypt) settings.StringEncryption.Enabled = true;
         if (noStringEncrypt) settings.StringEncryption.Enabled = false;
@@ -107,6 +108,11 @@ internal static class CliSettingsLoader
         }
         if (virtualize) settings.Virtualization.Enabled = true;
         if (incremental) settings.Incremental.Enabled = true;
+        if (privatePdbDirectory is not null)
+        {
+            settings.Metadata.EmitPrivatePdb = true;
+            settings.Metadata.PrivatePdbDirectory = privatePdbDirectory.FullName;
+        }
 
         if (anyOverride)
             settings.Level = ObfuscationLevel.Custom;

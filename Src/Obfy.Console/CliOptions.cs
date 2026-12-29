@@ -36,7 +36,8 @@ internal sealed record CliOptions(
     Option<bool> InternalizeOption,
     Option<string?> WatermarkIdOption,
     Option<bool> VirtualizeOption,
-    Option<bool> IncrementalOption)
+    Option<bool> IncrementalOption,
+    Option<DirectoryInfo?> PrivatePdbOption)
 {
     public static CliOptions Create() => new(
         InputArgument: new Argument<FileInfo[]>("input")
@@ -165,5 +166,9 @@ internal sealed record CliOptions(
         IncrementalOption: new Option<bool>("--incremental")
         {
             Description = "Skip re-obfuscation when input and settings are unchanged"
+        },
+        PrivatePdbOption: new Option<DirectoryInfo?>("--private-pdb")
+        {
+            Description = "Emit remapped private Portable PDBs into the specified directory (requires sibling input .pdb)"
         });
 }

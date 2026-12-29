@@ -61,7 +61,35 @@ public class AssemblyProcessor : IAssemblyProcessor
             throw new InvalidOperationException("File is a WebAssembly module but not a .NET Webcil container.");
         }
 
-        var module = ModuleDefMD.Load(bytes, moduleContext);
+        byte[]? inputPdbBytes = null;
+        var missingSiblingPdbWarning = false;
+        if (settings.Metadata.EmitPrivatePdb && webcilMetadata is null)
+        {
+            var siblingPdb = Path.ChangeExtension(fullPath, ".pdb");
+            if (File.Exists(siblingPdb))
+            {
+                inputPdbBytes = await File.ReadAllBytesAsync(siblingPdb, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                missingSiblingPdbWarning = true;
+            }
+        }
+
+        ModuleDefMD module;
+        if (inputPdbBytes is not null)
+        {
+            var creationOptions = new ModuleCreationOptions(moduleContext)
+            {
+                TryToLoadPdbFromDisk = false,
+                PdbFileOrData = inputPdbBytes
+            };
+            module = ModuleDefMD.Load(bytes, creationOptions);
+        }
+        else
+        {
+            module = ModuleDefMD.Load(bytes, moduleContext);
+        }
         module.Location = fullPath;
 
         if (webcilMetadata is not null)
@@ -81,6 +109,11 @@ public class AssemblyProcessor : IAssemblyProcessor
         var context = PipelineContext.ForAssembly(module, settings);
         context.InputPath = path;
         context.WebcilMetadata = webcilMetadata;
+        if (missingSiblingPdbWarning)
+        {
+            context.Warnings.Add(
+                $"Private PDB emission is enabled, but no sibling .pdb was found next to '{Path.GetFileName(fullPath)}'; skipping private PDB output.");
+        }
 
         return context;
     }
@@ -273,7 +306,21 @@ public class AssemblyProcessor : IAssemblyProcessor
             writerOptions.ShareMethodBodies = false;
         }
 
-        if (context.Settings.Metadata.RemoveDebugInfo)
+        var emitPrivatePdb = context.Settings.Metadata.EmitPrivatePdb &&
+                             webcilMetadata is null &&
+                             context.Module.PdbState is not null;
+        string? privatePdbPath = null;
+        MemoryStream? privatePdbStream = null;
+        if (emitPrivatePdb)
+        {
+            privatePdbPath = ResolvePrivatePdbPath(targetPath, context.Settings.Metadata.PrivatePdbDirectory);
+            privatePdbStream = new MemoryStream();
+            writerOptions.WritePdb = true;
+            writerOptions.PdbStream = privatePdbStream;
+            // Store only the filename (never a full local directory path) in the PE CodeView entry.
+            writerOptions.PdbFileName = Path.GetFileName(privatePdbPath);
+        }
+        else if (context.Settings.Metadata.RemoveDebugInfo)
         {
             writerOptions.WritePdb = false;
         }
@@ -326,6 +373,13 @@ public class AssemblyProcessor : IAssemblyProcessor
             }
 
             ReplaceTarget(tempPath, targetPath, targetExisted);
+
+            if (privatePdbStream is not null && privatePdbPath is not null)
+            {
+                WritePrivatePdbAtomically(privatePdbStream.ToArray(), privatePdbPath);
+                context.PrivatePdbPath = privatePdbPath;
+                _logger.LogInformation("Private remapped Portable PDB written to {PdbPath}", privatePdbPath);
+            }
         }
         catch (Exception ex) when (targetExisted && ex is not OperationCanceledException)
         {
@@ -334,6 +388,7 @@ public class AssemblyProcessor : IAssemblyProcessor
         }
         finally
         {
+            privatePdbStream?.Dispose();
             DeleteTempFile(tempPath);
         }
 
@@ -416,6 +471,37 @@ public class AssemblyProcessor : IAssemblyProcessor
             & ~MetadataFlags.PreserveMemberRefRids
             & ~MetadataFlags.PreserveMethodSpecRids)
         | MetadataFlags.PreserveExtraSignatureData;
+
+    private static string ResolvePrivatePdbPath(string targetPath, string? privatePdbDirectory)
+    {
+        var stem = Path.GetFileNameWithoutExtension(targetPath);
+        if (!string.IsNullOrWhiteSpace(privatePdbDirectory))
+            return Path.Combine(Path.GetFullPath(privatePdbDirectory.Trim()), stem + ".pdb");
+
+        var targetDir = Path.GetDirectoryName(Path.GetFullPath(targetPath)) ?? string.Empty;
+        return Path.Combine(targetDir, stem + ".private.pdb");
+    }
+
+    private void WritePrivatePdbAtomically(byte[] pdbBytes, string destinationPath)
+    {
+        var dir = Path.GetDirectoryName(destinationPath);
+        if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+            Directory.CreateDirectory(dir);
+
+        var existed = File.Exists(destinationPath);
+        var tempPdb = Path.Combine(
+            dir ?? string.Empty,
+            $"{Path.GetFileName(destinationPath)}.obfy-{Guid.NewGuid():N}.tmp");
+        try
+        {
+            File.WriteAllBytes(tempPdb, pdbBytes);
+            ReplaceTarget(tempPdb, destinationPath, existed);
+        }
+        finally
+        {
+            DeleteTempFile(tempPdb);
+        }
+    }
 
     private static void ReplaceTarget(string tempPath, string targetPath, bool targetExisted)
     {

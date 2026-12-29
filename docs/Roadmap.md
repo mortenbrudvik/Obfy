@@ -189,6 +189,23 @@ PF-11, PF-17, PF-16, UF-03 are implemented.
 
 ---
 
+### Next: Top-3 Commercial Competitiveness (`COMP-01` – `COMP-08`)
+
+Gap analysis against the top commercial .NET obfuscators (**.NET Reactor**, **Babel Ultimate**, **Eazfuscator.NET**, **Dotfuscator Enterprise**, **SmartAssembly**, **ArmDot**). Top 5 (`COMP-01`–`COMP-05`) are prioritized `P1` as the highest-ROI path into the top 3; `COMP-06`–`COMP-08` are `P2` enterprise/ecosystem follow-ups.
+
+| ID | Feature | Priority | Effort | Value | Status |
+|----|---------|----------|--------|-------|--------|
+| COMP-01 | Stack-trace de-obfuscator (`obfy decode-trace` CLI + Desktop UI + SDK, `overloadInduction`/async/generic disambiguation) & remapped private Portable PDBs | P1 | Medium | Very High | ✅ Done |
+| COMP-02 | `Obfy.Attributes` NuGet package (stripped at obfuscation time: `[ObfyVirtualize]`, `[ObfyNativeOffload]`, `[ObfyEncryptMethod]`, `[ObfyKeep]`, etc.) & metadata-aware selector rules (attribute, base type, interface, visibility) | P1 | Medium | Very High | Open |
+| COMP-03 | Framework auto-exclusion intelligence (EF Core, ASP.NET Core/SignalR, gRPC/Protobuf, MessagePack, MediatR, LINQ expression trees, Avalonia AXAML) & pre-flight Reflection Risk Analyzer | P1 | Medium-High | Very High | Open |
+| COMP-04 | Native-hosted VM interpreter core (`vm_core.c` in `Obfy.NativeHost` across all 4 RIDs) & polymorphic per-build native host (randomized key-schedule bytecode + anti-hook prologue checks) | P1 | Very High | Very High | Open |
+| COMP-05 | VM coverage expansion (`.ctor`, `Nullable<T>`, `nint`/`nuint`, open generics, `async`/`await` state machines, `filter` EH, rolling per-instruction keystream) & generic method IL encryption | P1 | High | Very High | Open |
+| COMP-06 | Application-aware RASP check callbacks (custom user handlers on debug/tamper detection) & opt-in shelf-life/expiration checks | P2 | Medium | Medium | Open |
+| COMP-07 | Deterministic reproducible-build mode (`--seed` / `reproducible: true`) & solution-wide `.sln`/`.slnx` `[InternalsVisibleTo]` closure + merged symbol maps | P2 | Medium | Medium | Open |
+| COMP-08 | Enterprise distribution & trust: EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), published `Obfy.MSBuild`/`Obfy.Attributes` on NuGet, VS Code `.vsix` on Marketplace, official GitHub Action, and real Unity/MAUI iOS+Android CI | P2 | Medium | High | Open |
+
+---
+
 ## Why this order
 
 | Tempting item | Why it waits |
@@ -257,5 +274,5 @@ When shipping a phase, update:
 
 ---
 
-*Last updated: December 2026 (`v2.1.0` shipped)*
-*Based on: Competitive Analysis + `OBF-001`..`OBF-045` (45/45) + `AUD-001`..`AUD-018` (18/18) + UI backlog (59/59)*
+*Last updated: December 2026 (`v2.1.0` shipped; `COMP-01`–`COMP-08` added)*
+*Based on: Competitive Analysis + `OBF-001`..`OBF-045` (45/45) + `AUD-001`..`AUD-018` (18/18) + UI backlog (59/59) + Top-3 Competitive Gap Analysis (`COMP-01`..`COMP-08`)*

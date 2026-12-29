@@ -192,6 +192,7 @@ describe("TechniqueDetail", () => {
       "metadataRemoval.stripParameterNames": false,
       "metadataRemoval.pruneUnusedMetadata": false,
       "metadataRemoval.stripNullabilityAttributes": false,
+      "metadataRemoval.emitPrivatePdb": false,
     });
   });
 

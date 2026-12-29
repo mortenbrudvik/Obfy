@@ -144,7 +144,9 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
     "stripAssemblyMetadata": false,
     "stripParameterNames": false,
     "pruneUnusedMetadata": false,
-    "stripNullabilityAttributes": false
+    "stripNullabilityAttributes": false,
+    "emitPrivatePdb": false,
+    "privatePdbDirectory": null
   },
 
   "assemblyMerge": {
@@ -447,6 +449,8 @@ Thresholds prevent encrypting ubiquitous values like 0, 1, and -1 which appear f
 | `stripParameterNames` | bool | `false` | Clear `ParamDef.Name` metadata on non-public, non-virtual methods. |
 | `pruneUnusedMetadata` | bool | `false` | Conservatively prune unreachable internal/private types and methods. |
 | `stripNullabilityAttributes` | bool | `false` | Strip compiler-generated `NullableAttribute` and `NullableContextAttribute` annotations (split out from `removeAttributes`). |
+| `emitPrivatePdb` | bool | `false` | Emit a remapped private Portable PDB matching the obfuscated assembly's final `MethodDef` tokens and IL offsets when a sibling input `.pdb` is present. Strips `DebuggableAttribute` and stores only the filename (never local paths) in the public PE's CodeView record for private symbol-server matching. |
+| `privatePdbDirectory` | string? | `null` | Optional separate directory where private PDBs are written as `<AssemblyName>.pdb`. When omitted, writes `<AssemblyName>.private.pdb` next to the output assembly so the CLR does not load it automatically. |
 
 ### assemblyMerge
 

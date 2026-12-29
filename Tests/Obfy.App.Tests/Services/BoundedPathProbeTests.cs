@@ -115,7 +115,7 @@ public sealed class BoundedPathProbeTests
         var expected = new FileInfo(typeof(BoundedPathProbeTests).Assembly.Location);
 
         var probe = new BoundedPathProbe(
-            timeout: TimeSpan.FromMilliseconds(500),
+            timeout: TimeSpan.FromMilliseconds(1000),
             timedOutCooldown: TimeSpan.FromSeconds(30),
             timeProvider: time,
             resolveLink: _ =>

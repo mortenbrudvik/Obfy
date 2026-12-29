@@ -725,7 +725,7 @@ public sealed class StackTraceDecoder : IStackTraceDecoder
         private readonly Dictionary<string, string> _obfTypeToOrig = new(StringComparer.Ordinal);
         private readonly Dictionary<string, string> _obfSimpleTypeToOrig = new(StringComparer.Ordinal);
         private readonly HashSet<string> _ambiguousSimpleTypes = new(StringComparer.Ordinal);
-        private readonly Dictionary<(string ObfType, string ObfMethod), List<MethodCandidate>> _methods = new();
+        private readonly Dictionary<(string ObfType, string ObfMethod), List<MethodCandidate>> _reverseMethods = new();
 
         public static ReverseSymbolIndex Build(IReadOnlyDictionary<string, string> symbolMap)
         {
@@ -884,10 +884,10 @@ public sealed class StackTraceDecoder : IStackTraceDecoder
             void Insert(string typeKey)
             {
                 var k = (typeKey, obfMethodName);
-                if (!_methods.TryGetValue(k, out var list))
+                if (!_reverseMethods.TryGetValue(k, out var list))
                 {
                     list = new List<MethodCandidate>();
-                    _methods[k] = list;
+                    _reverseMethods[k] = list;
                 }
                 list.Add(candidate);
             }
@@ -899,16 +899,16 @@ public sealed class StackTraceDecoder : IStackTraceDecoder
 
         public List<MethodCandidate> FindMethods(string obfTypeBase, string obfMethodName)
         {
-            if (_methods.TryGetValue((obfTypeBase, obfMethodName), out var direct))
+            if (_reverseMethods.TryGetValue((obfTypeBase, obfMethodName), out var direct))
                 return direct;
 
             var normalized = obfTypeBase.Replace('/', '+');
-            if (_methods.TryGetValue((normalized, obfMethodName), out var plus))
+            if (_reverseMethods.TryGetValue((normalized, obfMethodName), out var plus))
                 return plus;
 
             // Strip generic arity mismatch fallback if needed (e.g. Type`1 vs Type).
             var tick = normalized.IndexOf('`');
-            if (tick > 0 && _methods.TryGetValue((normalized[..tick], obfMethodName), out var noTick))
+            if (tick > 0 && _reverseMethods.TryGetValue((normalized[..tick], obfMethodName), out var noTick))
                 return noTick;
 
             return [];

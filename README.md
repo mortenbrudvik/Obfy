@@ -309,7 +309,7 @@ Check out the [examples](examples/) folder:
 | [Testing](docs/Testing.md) | Test projects and how to add tests |
 | [Testing roadmap](docs/Testing-Roadmap.md) | Scenario coverage plan (WPF solutions, CI, platforms) |
 | [Roadmap](docs/Roadmap.md) | Feature roadmap and backlog |
-| [Commercial Comparison (Interactive)](docs/Commercial-Comparison.html) | Interactive HTML scoreboard (15/15 tied #1; 24/24 #1), 38-row feature matrix & 5-year TCO calculator |
+| [Commercial Comparison (Interactive)](docs/Commercial-Comparison.html) | Interactive HTML scoreboard (15/15 tied #1; 24/24 #1), 39-row feature matrix & 5-year TCO calculator |
 | [Competitive Analysis](docs/Competitive-Analysis.md) | Detailed comparison with commercial & open-source .NET obfuscators |
 | [GitHub Action](docs/GitHub-Action.md) | Reusable composite GitHub Action (`action.yml`) reference and workflow examples |
 

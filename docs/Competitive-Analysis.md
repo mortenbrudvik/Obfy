@@ -1,8 +1,8 @@
 # Competitive Analysis: Obfy vs Professional .NET Obfuscators
 
-Reviewed **29 December 2026** (updated through `main`: **v2.1.0** + `COMP-01`–`COMP-07` + `Obfy.VisualStudio` VSIX + `Obfy.Rider` plugin + `com.obfy.unity` Unity UPM + official `action.yml` GitHub Action). The historical **v2.0.0** tag baseline (9.0 / 15) is retained alongside current `main` scores (**15.0 / 15 — tied #1 with .NET Reactor**) so progress is transparent. Commercial vendor prices and repository statistics retain their December 2026 sampling dates.
+Reviewed **30 December 2026** (updated through **`v2.2.0`**: `COMP-01`–`COMP-07` + `Obfy.VisualStudio` VSIX + `Obfy.Rider` plugin + `com.obfy.unity` Unity UPM + official `action.yml` GitHub Action + automated multi-artifact `release.yml` & `Sign-Authenticode.ps1`). The historical **v2.0.0** tag baseline (9.0 / 15) is retained alongside **`v2.2.0`** scores (**15.0 / 15 — tied #1 with .NET Reactor**) so progress is transparent. Commercial vendor prices and repository statistics retain their December 2026 sampling dates.
 
-> **Interactive report:** Open [`docs/Commercial-Comparison.html`](Commercial-Comparison.html) in a browser for an interactive dark/light comparison with toggleable 15-pt / 24-pt scoreboards, a searchable 38-row feature matrix, and a 5-year team TCO calculator.
+> **Interactive report:** Open [`docs/Commercial-Comparison.html`](Commercial-Comparison.html) in a browser for an interactive dark/light comparison with toggleable 15-pt / 24-pt scoreboards, a searchable 39-row feature matrix, and a 5-year team TCO calculator.
 
 ## How to read this document
 
@@ -27,7 +27,7 @@ GitHub stars and last-push dates were rechecked on 4 December 2026 via the GitHu
 
 Obfy combines a dnlib assembly pipeline, a 6-pass `.csproj`-aware Roslyn source pipeline, a 4-RID native CLR host (`Obfy.NativeHost`), a native-hosted C11 VM interpreter (`vm_core.c`), first-class MSBuild/Visual Studio/VS Code/Unity UPM integrations, and a WebView2 desktop app under the MIT license.
 
-**On current `main` (`v2.1.0` + `COMP-01`–`COMP-07` + `Obfy.VisualStudio` + `Obfy.Rider` + `com.obfy.unity` + `action.yml`), Obfy ranks first among six open-source entries (14 / 14) and ties for #1 (15.0 / 15) with .NET Reactor among seven tools on the original commercial rubric** — ahead of Babel Ultimate (13.0), Eazfuscator.NET (12.0), Dotfuscator Pro (9.0), SmartAssembly Pro (9.0), and ArmDot (9.0). On the extended 24-point 2026 rubric in [`docs/Commercial-Comparison.html`](Commercial-Comparison.html), Obfy leads outright at **24.0 / 24 (#1)**. The historical **v2.0.0** baseline was **9.0 / 15** (tied for #4). See the [scoring tables](#rankings) for the full breakdown.
+**On `v2.2.0` (`COMP-01`–`COMP-07` + `Obfy.VisualStudio` + `Obfy.Rider` + `com.obfy.unity` + `action.yml` + `release.yml`), Obfy ranks first among six open-source entries (14 / 14) and ties for #1 (15.0 / 15) with .NET Reactor among seven tools on the original commercial rubric** — ahead of Babel Ultimate (13.0), Eazfuscator.NET (12.0), Dotfuscator Pro (9.0), SmartAssembly Pro (9.0), and ArmDot (9.0). On the extended 24-point 2026 rubric in [`docs/Commercial-Comparison.html`](Commercial-Comparison.html), Obfy leads outright at **24.0 / 24 (#1)**. The historical **v2.0.0** baseline was **9.0 / 15** (tied for #4). See the [scoring tables](#rankings) for the full breakdown.
 
 - **Open source.** Obfy covers all 14 scored protection rows plus Roslyn source mode, Visual Studio VSIX, VS Code extension, MSBuild `PackageReference`, and Unity UPM (`com.obfy.unity`). Obfuscar retains a larger community footprint.
 - **Commercial.** .NET Reactor leads the 15-pt rubric (15 / 15) with Rider integration and a built-in HWID licensing SDK. Obfy still intentionally omits built-in HWID DRM licensing, hosted crash-reporting SaaS (SmartAssembly's niche), and a JetBrains Rider plugin (`DX-04`).
@@ -71,7 +71,7 @@ A documented Yes earns one point. Partial, experimental, implicit, indirect (“
 
 | Rank | Tool | Core / 6 | Advanced / 3 | Platforms / 3 | Integration / 3 | Total / 15 |
 |---:|---|---:|---:|---:|---:|---:|
-| **1** | **Obfy (`main` / `COMP-07` + VS, Rider & Unity)** | **6** | **3** | **3** | **3** | **15.0** |
+| **1** | **Obfy `v2.2.0`** | **6** | **3** | **3** | **3** | **15.0** |
 | 1 | .NET Reactor | 6 | 3 | 3 | 3 | 15.0 |
 | 3 | Babel Ultimate | 6 | 3 | 2 | 2 | 13.0 |
 | 4 | Eazfuscator.NET | 5.5 | 1 | 2.5 | 3 | 12.0 |

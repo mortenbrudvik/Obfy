@@ -23,8 +23,10 @@ Complete JSON configuration schema for Obfy.
   "runtimeProfile": "Default",
   "signing": { "enabled": false, "keyFile": null, "passwordEnvironmentVariable": null },
   "incremental": { "enabled": false },
-  "packing": { "enabled": false, "rid": "win-x64", "hostPath": null, "selfContained": false, "runtimeRoot": null },
-  "virtualization": { "enabled": false, "maxMethods": 32 },
+  "packing": { "enabled": false, "rid": "win-x64", "hostPath": null, "selfContained": false, "singleFileBundle": false, "polymorphicKeySchedule": false, "runtimeRoot": null },
+  "virtualization": { "enabled": false, "maxMethods": 32, "nativeVm": false, "targetMode": "All" },
+  "reproducible": false,
+  "seed": null,
   "postBuildEnabled": false
 }
 ```
@@ -35,7 +37,7 @@ In the CLI a `-c` file is authoritative: `level` in the file is not re-applied a
 
 The desktop app handles a loaded file the same way in effect. When you open a configuration (Ctrl+L, or drop the `.json` file on the window) and the file's level-controlled settings are exactly what its `level` preset sets, the level card stays selected. When they are not (for example `"level": "standard"` with `controlFlow` also on), the app shows and runs the configuration as Custom, so a run uses the switches in the file and not the preset. The file on disk is not rewritten. The level-controlled settings are the protection switches, control flow mode and intensity, the constant encryption algorithm, the options that remove debug information and attributes, external call proxying, and virtualization, packing and the incremental cache (a preset turns those three off). Choosing the level card again applies the preset.
 
-**Non-reproducible output:** Configuration files make the *settings* repeatable, not the output bytes. Control flow, symbol name generation (including per-run salted hashing in `Hash` mode), encryption keys/IVs, and native packer keys use fresh randomness on every run, and no `seed` option is provided. Use [`incremental`](#incremental) (`--incremental`) to skip rebuilding unchanged single-assembly or merged inputs.
+**Determinism & reproducible output:** By default, configuration files make the *settings* repeatable while every run draws fresh cryptographic randomness (control flow, symbol names including salted `Hash` mode, encryption keys/IVs, and native packer keys). To emit **byte-for-byte reproducible outputs**, set `"reproducible": true` (auto-seeding from input SHA-256 fingerprints) and/or `"seed": "<string>"` (implies `reproducible: true`). All passes, native key schedules, MVIDs, zeroed COFF timestamps, and ordinally sorted symbol maps then draw from `ObfyRandom`'s isolated SHA-256-CTR stream. Alternatively, use [`incremental`](#incremental) (`--incremental`) to skip rebuilding unchanged single-assembly or merged inputs.
 
 ## Complete Schema
 
@@ -101,7 +103,8 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
     "renameEntryPoint": false,
     "renameInternalVirtuals": false,
     "rewriteXaml": false,
-    "autoDetectFrameworks": true
+    "autoDetectFrameworks": true,
+    "preserveInternalsVisibleTo": true
   },
 
   "protection": {
@@ -115,7 +118,9 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
     "jitHookMethodEncryption": false,
     "antiMetadataAnalysis": false,
     "nativeOffload": false,
-    "nativeOffloadAbi": "All",
+    "nativeOffloadAbi": "All | Win64 | SysVAmd64 | Arm64",
+    "nativeOffloadTargetMode": "All | AttributedOnly",
+    "methodEncryptionTargetMode": "All | AttributedOnly",
     "antiTamper": {
       "enabled": false,
       "checkEntryPoint": true,
@@ -129,6 +134,18 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
       "addDecoyAttributes": true,
       "junkTypeCount": 5,
       "junkMethodsPerType": 3
+    },
+    "rasp": {
+      "debugCallback": null,
+      "tamperCallback": null,
+      "expirationCallback": null,
+      "expirationWarningCallback": null,
+      "suppressDefaultAction": false,
+      "expirationDateUtc": null,
+      "expirationWarningDays": 0,
+      "checkExpirationAtEntryPoint": true,
+      "checkExpirationAtModuleInitializer": true,
+      "checkClockRollback": true
     }
   },
 
@@ -147,7 +164,8 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
     "pruneUnusedMetadata": false,
     "stripNullabilityAttributes": false,
     "emitPrivatePdb": false,
-    "privatePdbDirectory": null
+    "privatePdbDirectory": null,
+    "stripObfyAttributes": true
   },
 
   "assemblyMerge": {
@@ -161,7 +179,8 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
   "inclusions": {
     "namespaces": [],
     "types": [],
-    "methods": []
+    "methods": [],
+    "rules": []
   },
 
   "exclusions": {
@@ -176,7 +195,8 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
       "JsonPropertyAttribute",
       "XmlElementAttribute",
       "XmlAttributeAttribute"
-    ]
+    ],
+    "rules": []
   },
 
   "watermark": {
@@ -201,14 +221,20 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
     "rid": "win-x64 | win-arm64 | linux-x64 | osx-arm64 | portable",
     "hostPath": null,
     "selfContained": false,
+    "singleFileBundle": false,
+    "polymorphicKeySchedule": false,
     "runtimeRoot": null
   },
 
   "virtualization": {
     "enabled": false,
-    "maxMethods": 32
+    "maxMethods": 32,
+    "nativeVm": false,
+    "targetMode": "All | AttributedOnly"
   },
 
+  "reproducible": false,
+  "seed": null,
   "postBuildEnabled": false
 }
 ```
@@ -392,7 +418,9 @@ Thresholds prevent encrypting ubiquitous values like 0, 1, and -1 which appear f
 | `overloadInduction` | bool | `false` | Reuse obfuscated method names across methods with distinct parameter signatures within the same type. |
 | `renameEntryPoint` | bool | `false` | Rename the assembly entry point method and its declaring type when not excluded or preserved by `preservePublicApi`. |
 | `renameInternalVirtuals` | bool | `false` | Cohesively rename internal virtual, override, and interface method families with no external or unresolved base/interface links. |
-| `rewriteXaml` | bool | `false` | Rewrite compiled WPF BAML (`*.g.resources`), embedded `.xaml` resources, `[XmlnsDefinition]`, and matching DP/`EventManager`/INPC/`[CallerMemberName]` IL string literals to follow renamed symbols. Disabled on `UnityIl2Cpp`/`BlazorWasm`; warns about `.xbf` on `NativeAot`. |
+| `rewriteXaml` | bool | `false` | Rewrite compiled WPF BAML (`*.g.resources`), embedded `.xaml` resources, WinUI/UWP `.xbf` v2 binary resources (`XbfDocument`), `[XmlnsDefinition]`, and matching DP/`EventManager`/INPC/`[CallerMemberName]` IL string literals to follow renamed symbols. Disabled on `UnityIl2Cpp`/`BlazorWasm`. |
+| `autoDetectFrameworks` | bool | `true` | Automatically detect EF Core, ASP.NET Core MVC/Web API, SignalR, Serialization/RPC (MessagePack, MemoryPack, ProtoBuf, gRPC, DataContract, XmlSerializer), MediatR, AutoMapper, Orleans, LINQ expression-tree `ldtoken` bindings, and Avalonia UI, applying rename-only preservation to framework-bound names. |
+| `preserveInternalsVisibleTo` | bool | `true` | Preserve friend-visible `internal`/`protected internal`/`private protected` types and members when `[assembly: InternalsVisibleTo]` targets an assembly outside the current obfuscation set. In-set friends in a closed set are rewritten cohesively so internals remain renamable. |
 
 **Naming Modes:**
 
@@ -409,15 +437,17 @@ Thresholds prevent encrypting ubiquitous values like 0, 1, and -1 which appear f
 |----------|------|---------|-------------|
 | `antiDebug` | bool | `false` | Inject targeted cross-platform debugger/profiler/startup-hook detection (500ms deep-probe throttle). Native P/Invoke checks omitted on `NativeAot` / `UnityIl2Cpp` / `BlazorWasm`. |
 | `antiDebugStealth` | bool | `false` | When `antiDebug` is true, replace immediate `Exit`/`FailFast` calls with delayed stealth tainting (`_tainted` + delayed `InvalidOperationException`) and silent `<AntiTamper>.CorruptBridge` key corruption when `antiTamper` is active. |
-| `antiDump` | bool | `false` | Wipe PE headers in memory at load and atomically patch `dbghelp!MiniDumpWriteDump` and already-loaded `dbgcore!MiniDumpWriteDump` (Windows x86/x64/ARM64). External dumpers are unaffected. Gated off `NativeAot` / `UnityIl2Cpp` / `BlazorWasm`. |
+| `antiDump` | bool | `false` | Wipe PE headers in memory at load, atomically patch `dbghelp!MiniDumpWriteDump` and already-loaded `dbgcore!MiniDumpWriteDump` (Windows x86/x64/ARM64), and apply Windows process DACL hardening (`advapi32!SetSecurityInfo`) & `SetErrorMode` (blocking non-elevated external `OpenProcess(PROCESS_VM_READ)` dumpers; elevated `SeDebugPrivilege`/kernel dumpers remain outside user-mode). Gated off `NativeAot` / `UnityIl2Cpp` / `BlazorWasm`. |
 | `referenceProxy` | bool | `false` | Hide in-module call targets and `newobj` allocations behind masked `_ftn`/`_fm` pointer tables, factories, arg permutation/dummy `int` args, and `.cctor`-safe internal user-type dispersal. |
 | `proxyExternalCalls` | bool | `false` | Also proxy selected out-of-module calls. Ignored unless `referenceProxy` is true. |
-| `methodEncryption` | bool | `false` | v2 CSPRNG ARX stream cipher over method IL and encrypted RVA table with memory scrubbing (Windows; `Default` profile only). |
+| `methodEncryption` | bool | `false` | v2 CSPRNG ARX stream cipher over method IL (including generic types and generic methods) and encrypted RVA table with memory scrubbing (Windows `VirtualProtect`, or all 4 native RIDs via `jitHookMethodEncryption`; `Default` profile only). |
 | `lazyMethodEncryption` | bool | `false` | When `methodEncryption` is true, decrypt each type's methods lazily in its `.cctor` instead of all at module load. Falls back to module-init on libraries. |
-| `jitHookMethodEncryption` | bool | `false` | When `methodEncryption` is true and native `win-x64` packing is enabled, keep method IL encrypted in memory and decrypt on demand inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay). Supersedes `lazyMethodEncryption`; falls back to managed `methodEncryption` otherwise. |
+| `jitHookMethodEncryption` | bool | `false` | When `methodEncryption` is true and native packing is enabled (`win-x64`, `win-arm64`, `linux-x64`, or `osx-arm64`), keep method IL encrypted in memory and decrypt on demand inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay). Supersedes `lazyMethodEncryption`; falls back to managed `methodEncryption` otherwise. |
 | `antiMetadataAnalysis` | bool | `false` | Scrub DOS stub and COFF/linker fingerprints, randomize PE section names (preserving `.rsrc`), scrub BSJB padding, and inject a decoy non-standard CLI metadata stream. `Default` profile only (skipped for Webcil). |
-| `nativeOffload` | bool | `false` | Experimental opt-in pre-JIT native offloading for eligible pure static primitive integer/`bool`/`char`/`nint` leaf methods using encrypted Win64/SysV AMD64 blobs mapped into strict `W^X` memory. `Default` x64 profile only. |
-| `nativeOffloadAbi` | string | `"All"` | Target native x64 ABI(s) when `nativeOffload` is true: `"All"` (both Win64 and SysV AMD64), `"Win64"` (Windows x64 only; omits SysV code and libc P/Invokes), or `"SysVAmd64"` (Linux/macOS x64 only; omits Win64 code and kernel32 P/Invokes). |
+| `nativeOffload` | bool | `false` | Experimental opt-in pre-JIT native offloading for eligible pure static primitive integer/`bool`/`char`/`nint`/scalar `float`/`double` leaf methods using encrypted Win64, SysV AMD64, and/or ARM64 (AAPCS64) blobs mapped into strict `W^X` memory. `Default` profile only. |
+| `nativeOffloadAbi` | enum | `"All"` | Target native ABI(s) when `nativeOffload` is true: `"All"` (Win64 + SysV AMD64 + ARM64), `"Win64"`, `"SysVAmd64"`, or `"Arm64"`. Single-ABI targeting omits unused code blobs, hashes, and P/Invokes. |
+| `nativeOffloadTargetMode` | enum | `"All"` | Selects all eligible leaf methods (`"All"`) or only methods/types marked with `[ObfyNativeOffload]` / `[ObfyInclude(ObfyFeature.NativeOffload)]` or matching `inclusions.rules` (`"AttributedOnly"`). |
+| `methodEncryptionTargetMode` | enum | `"All"` | Selects all eligible methods (`"All"`) or only methods/types marked with `[ObfyEncryptMethod]` / `[ObfyInclude(ObfyFeature.MethodEncryption)]` or matching `inclusions.rules` (`"AttributedOnly"`). |
 
 **antiTamper Settings:**
 
@@ -438,6 +468,21 @@ Thresholds prevent encrypting ubiquitous values like 0, 1, and -1 which appear f
 | `antiDecompiler.addDecoyAttributes` | bool | `true` | Inject pinned `ConfusedByAttribute` / `DotfuscatorAttribute` (name-based detector bait; does not block de4dot) |
 | `antiDecompiler.junkTypeCount` | int | `5` | Number of junk types to inject (1-50) |
 | `antiDecompiler.junkMethodsPerType` | int | `3` | Junk methods per type (1-20) |
+
+**rasp Settings (Application-Aware RASP Callbacks & Shelf-Life Expiration):**
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `rasp.debugCallback` | string \| null | `null` | Optional static callback (`Namespace.Type.Method` or `Type.Method`) invoked on anti-debug detection. Overrides `[ObfyRaspCallback(ObfyRaspEvent.Debug)]`. Ignored unless `antiDebug` is true. |
+| `rasp.tamperCallback` | string \| null | `null` | Optional static callback invoked on anti-tamper detection (on-disk, host digest, and in-memory IL paths). Overrides `[ObfyRaspCallback(ObfyRaspEvent.Tamper)]`. Ignored unless `antiTamper.enabled` is true. |
+| `rasp.expirationCallback` | string \| null | `null` | Optional static callback invoked when `expirationDateUtc` has passed or a 24h clock rollback is detected. Overrides `[ObfyRaspCallback(ObfyRaspEvent.Expiration)]`. |
+| `rasp.expirationWarningCallback` | string \| null | `null` | Optional static callback (`void()` or `void(int daysRemaining)`) invoked once per process when within `expirationWarningDays` of `expirationDateUtc`. |
+| `rasp.suppressDefaultAction` | bool | `false` | When `true` and a `void` RASP callback is configured, suppress default termination/exception after the callback returns. Callbacks returning `bool` control suppression per call (`true` = suppress). |
+| `rasp.expirationDateUtc` | string \| null | `null` | Optional ISO-8601 UTC expiration date or timestamp (e.g. `"2027-01-31"` or `"2027-01-31T23:59:59Z"`). Enables opt-in `ShelfLife` checks across all 4 runtime profiles (`Default`, `NativeAot`, `UnityIl2Cpp`, `BlazorWasm`). |
+| `rasp.expirationWarningDays` | int | `0` | Number of days (0–365) before `expirationDateUtc` during which `expirationWarningCallback` fires without blocking execution. |
+| `rasp.checkExpirationAtEntryPoint` | bool | `true` | Inject shelf-life expiration check at the assembly entry point when `expirationDateUtc` is set. |
+| `rasp.checkExpirationAtModuleInitializer` | bool | `true` | Inject shelf-life expiration check at `<Module>.cctor` when `expirationDateUtc` is set. |
+| `rasp.checkClockRollback` | bool | `true` | Treat system clocks rolled back more than 24 hours before the obfuscation build timestamp as expired (automatically omitted with a warning when `reproducible` / `seed` is active). |
 
 ### metadata
 
@@ -519,6 +564,32 @@ Empty lists mean no allow-list. When any list is non-empty, only matching namesp
 - `XmlElementAttribute`
 - `XmlAttributeAttribute`
 
+**Metadata-Aware Selector Rules (`inclusions.rules` / `exclusions.rules`):**
+
+Each rule matches when all specified (non-null) predicates hold (`hasAttribute`, `inheritsFrom`, `implements`, `visibility`, `namespace`, `type`, `member`, `returnType`). An empty `features` array applies to all passes; specifying feature names (e.g. `["renaming", "pruning"]`, `["virtualization"]`, `["nativeoffload"]`) scopes the rule to those passes only:
+
+```json
+{
+  "exclusions": {
+    "rules": [
+      {
+        "implements": "MyApp.IPlugin",
+        "visibility": "Public",
+        "features": ["renaming", "pruning"]
+      }
+    ]
+  },
+  "inclusions": {
+    "rules": [
+      {
+        "hasAttribute": "MyApp.CriticalLogicAttribute",
+        "features": ["virtualization"]
+      }
+    ]
+  }
+}
+```
+
 ### watermark
 
 | Property | Type | Default | Description |
@@ -536,7 +607,7 @@ Opt-in; not flipped by level presets. CLI: `--watermark-id`. The desktop app has
 | `Default` | All protections as configured |
 | `NativeAot` | Disables `unmanagedStrings`, `methodEncryption`, `jitHookMethodEncryption`, `antiDump`, `antiMetadataAnalysis`, `nativeOffload`, `antiTamper`, `dependencyEmbedding`, and `packing` (incl. `selfContained`). `virtualization` stays **on** using reflection-free static IL dispatch; `antiDebug` stays **on** without native P/Invoke. Warns if `rewriteXaml` is enabled (`.xbf` not rewritten). |
 | `UnityIl2Cpp` | Same PE/runtime gating as `NativeAot`, plus disables `rewriteXaml` with a warning. Emits/merges `link.xml` (`UnityLinkXmlGenerator`) for injected helpers; Unity wizard also excludes `UnityEngine`, `UnityEngine.*`, `Unity`, and `Unity.*`. |
-| `BlazorWasm` | Same gating as `UnityIl2Cpp` (no `AppDomain.AssemblyResolve`, `VirtualProtect`, or native P/Invoke); `virtualization` stays **on** using reflection-free static IL dispatch. Native Webcil (`.wasm`) container read/write is built in. |
+| `BlazorWasm` | Same gating as `UnityIl2Cpp` (no `AppDomain.AssemblyResolve`, `VirtualProtect`, or native P/Invoke); automatically downgrades `Aes256` to `Xor` (with warning) and emits compacted `#~` tables for browser-wasm compatibility. `virtualization` stays **on** using reflection-free static IL dispatch. Native Webcil (`.wasm`) container read/write is built in. |
 
 `RuntimeProfileGating.Apply` disables the gated options on the working clone at run time and logs a warning for each while keeping stored configuration values intact.
 
@@ -570,8 +641,10 @@ The cache applies to a single assembly or a merge only. Closed-set (several asse
 |----------|------|---------|-------------|
 | `enabled` | bool | `false` | Replace eligible methods with a bytecode interpreter stub. Enable with `--virtualize`. |
 | `maxMethods` | int | `32` | Maximum methods to virtualize (1–256). Out of range fails the run (does not clamp). |
+| `nativeVm` | bool | `false` | When `true` alongside native packing (`Default` profile + native `rid`), executes the 125-opcode VM interpreter core inside `Obfy.NativeHost` (`vm_core.c`) and strips the managed interpreter loop and bytecode/EH tables from the PE into an AES-256-GCM `ONV1` overlay. Enable with `--native-vm`. |
+| `targetMode` | enum | `"All"` | Selects all eligible methods up to `maxMethods` (`"All"`) or only methods/types marked with `[ObfyVirtualize]` / `[ObfyInclude(ObfyFeature.Virtualization)]` or matching `inclusions.rules` (`"AttributedOnly"`). |
 
-Uses **reflection-free static IL dispatch across all 4 runtime profiles** (`Default`, `NativeAot`, `UnityIl2Cpp`, `BlazorWasm`, restricting targets to statically dispatchable members on AOT/Unity/Blazor). Tier-2 adds `catch`/`finally`/`fault` EH, encrypted constant/string/member pools, superoperators, and `OBF-016` key binding; Tier-3 adds polymorphic Approach-B `Switch` handler permutation + 12 seeded decoy traps, `switch`, closed generics, custom structs (copy-on-write), and `byref` (`ref`/`out`) parameters/locals (`newobj` calls inside virtualized bodies are supported). Skips constructors (`.ctor`, `VmSkipReasons.Constructor`), `Nullable<T>`, `IntPtr`/`UIntPtr`, `ref struct`/byreflike (`Span<T>`), open generics, `byref` returns, and `filter` EH clauses. Off in every preset. Deterrent, not confidentiality.
+Uses **reflection-free static IL dispatch across all 4 runtime profiles** (`Default`, `NativeAot`, `UnityIl2Cpp`, `BlazorWasm`, restricting targets to statically dispatchable members on AOT/Unity/Blazor). Supports 125 VM opcodes, `catch`/`finally`/`fault`/`filter` EH (`catch ... when` + `endfilter`), reference-type instance `.ctor` (with base/this prologue splitting), `Nullable<T>`, `IntPtr`/`UIntPtr` (`nint`/`nuint`), closed & direct open generics (`!0`/`!!0`), custom structs (copy-on-write), `byref` (`ref`/`out`) parameters/locals, `switch`, encrypted pools, fused superoperators, `OBF-016` key binding, Tier-3+ handler cloning/diversification with live-state decoy traps, and a basic-block instruction-dependent rolling bytecode keystream. Skips `.cctor`, `ref struct`/byreflike (`Span<T>`), `byref` returns, and compound open generics. Off in every preset. Deterrent, not confidentiality.
 
 ### packing
 
@@ -581,9 +654,18 @@ Uses **reflection-free static IL dispatch across all 4 runtime profiles** (`Defa
 | `rid` | string | `"win-x64"` | `win-x64`, `win-arm64`, `linux-x64`, or `osx-arm64` emit a native CLR-host stub replacing the PE; `portable` writes the managed `{name}.launcher.exe` beside the PE. Unknown values fail validation. |
 | `hostPath` | string \| null | `null` | Optional path to a custom or pre-built native host binary. Overrides `OBFY_NATIVE_HOST_PATH` and embedded native host resources. |
 | `selfContained` | bool | `false` | Configure the native host to resolve a bundled .NET runtime strictly from app-local locations and fail closed instead of using a machine-wide runtime. Requires a native `rid`. |
+| `singleFileBundle` | bool | `false` | When `true` alongside `selfContained` and a native `rid`, embeds a SHA-256-authenticated, DEFLATE-compressed `OBB1`/`OBR1` .NET runtime archive directly inside the native executable and extracts it once on first launch into a content-addressed local cache instead of staging an adjacent `runtime/` folder. |
+| `polymorphicKeySchedule` | bool | `false` | When `true` alongside native packing, embeds a unique per-build 64-byte randomized 16-instruction ARX/odd-mul/affine-S-box key-schedule bytecode program authenticated in AES-256-GCM AAD (`OBFY_FLAG_POLY_KDF`). Enable via config or `--polymorphic-host`. |
 | `runtimeRoot` | string \| null | `null` | Optional path to a self-contained runtime directory (flat publish output or `dotnet_root` layout with `host/fxr` and `shared`). When omitted, Obfy probes the input directory and its `runtime/` subdirectory. |
 
-See [Packing (multi-RID native host & portable launcher)](#packing-multi-rid-native-host--portable-launcher) below. Config-only.
+See [Packing (multi-RID native host & portable launcher)](#packing-multi-rid-native-host--portable-launcher) below.
+
+### reproducible & seed
+
+| Property | Type | Default | Description |
+|----------|------|---------|-------------|
+| `reproducible` | bool | `false` | Enable deterministic reproducible builds via `ObfyRandom` (SHA-256-CTR stream, deterministic MVIDs, zeroed COFF `TimeDateStamp`, ordinally sorted symbol maps). Auto-seeds from input SHA-256 fingerprints when `seed` is omitted. CLI: `--reproducible`. |
+| `seed` | string \| null | `null` | Optional explicit deterministic seed string (e.g. commit SHA or version). Automatically enables `reproducible`. CLI: `--seed`. |
 
 ## Example Configurations
 
@@ -690,32 +772,32 @@ JSON/XML property attributes are excluded from renaming by default. A provided `
 
 ## Pre-JIT Native Offloading
 
-`protection.nativeOffload` is an experimental opt-in pass (default `false`; **off** in every preset) available on `RuntimeProfile.Default` (x64) only. It compiles eligible pure static primitive integer/`bool`/`char`/`nint` leaf methods (`>= 3` IL instructions, `<= 8` parameters or `<= 7` with `div`/`rem` fault propagation, `<= 4096`-byte stack frame, no EH) ahead of time into position-independent Win64 and SysV AMD64 machine code using a pure-C# compiler (`X64Assembler` + `IlToX64Compiler`). Blobs are stored encrypted in a `HasFieldRVA` buffer (key-bound to `AntiTamper` when active), mapped into strict `W^X` (`RW → RX`) memory at runtime, and invoked through blittable unmanaged `calli` stubs. Gated off `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm` with a warning. Not ARM64; deterrent, not confidentiality. See [Techniques](Techniques.md#pre-jit-native-offloading-nativeoffload).
+`protection.nativeOffload` is an experimental opt-in pass (default `false`; **off** in every preset) available on `RuntimeProfile.Default` only. It compiles eligible pure static primitive integer/`bool`/`char`/`nint`/scalar `float`/`double` leaf methods (`>= 3` IL instructions, `<= 8` parameters or `<= 7` with `div`/`rem` fault propagation, `<= 4096`-byte stack frame, no EH) ahead of time into position-independent **Win64, SysV AMD64, and/or ARM64 (AAPCS64)** machine code using pure-C# compilers (`X64Assembler` + `IlToX64Compiler`, `Arm64Assembler` + `IlToArm64Compiler`, controlled by `protection.nativeOffloadAbi` and `protection.nativeOffloadTargetMode`). Blobs are stored encrypted in a `HasFieldRVA` buffer (key-bound to `AntiTamper` when active) with SHA-256 verification, mapped into strict `W^X` (`RW → RX`) memory at runtime, and invoked through blittable unmanaged `calli` stubs. Gated off `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm` with a warning. Deterrent, not confidentiality. See [Techniques](Techniques.md#pre-jit-native-offloading-nativeoffload).
 
 ## Virtualization (IL interpreter)
 
-`virtualization.enabled` is **off** in every preset. Enable with `--virtualize`, the **Virtualization** switch on the desktop Protection screen, or the config flag. When true, Obfy replaces selected eligible **instance and static** methods with a bytecode interpreter stub using **reflection-free static IL dispatch across all four runtime profiles** (`Default`, `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`).
+`virtualization.enabled` is **off** in every preset. Enable with `--virtualize`, `--native-vm`, the **Virtualization** switch on the desktop Protection screen, or the config flag. When true, Obfy replaces selected eligible **instance, static, generic, and reference-type constructor** methods with a bytecode interpreter stub using **reflection-free static IL dispatch across all four runtime profiles** (`Default`, `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`), or—when `virtualization.nativeVm: true` alongside native packing—offloads the 125-opcode interpreter core and bytecode into `Obfy.NativeHost` (`vm_core.c`, AES-256-GCM `ONV1` overlay).
 
-- **Supported:** instances/statics, `switch`, objects, calls, `callvirt`, fields, `newobj` (inside virtualized method bodies), `ldstr`, `i4`/`i8`/`r4`/`r8` arithmetic, locals/args, comparisons, branches, arrays, `catch`/`finally`/`fault` EH, closed generics (`MethodSpec`/`TypeSpec`), custom structs (copy-on-write value semantics), and `byref` (`ref`/`out`) parameters/locals.
-- **Hardening:** Tier-2 encrypted constant/string/member pools, fused superoperators, and `OBF-016` integrity-bridge binding; Tier-3 polymorphic Approach-B `Switch` handler permutation (`HMACSHA256`) with 12 seeded unreachable decoy traps.
-- **Skipped (original IL is kept):** constructors (`.ctor`, `VmSkipReasons.Constructor`; `newobj` calls inside virtualized bodies are supported), `Nullable<T>`, `IntPtr`/`UIntPtr`, `ref struct` / byreflike (`Span<T>` / `ReadOnlySpan<T>`), open generics, `byref` returns, `filter` EH clauses, inaccessible members, stack/index limits, methods offloaded by `NativeOffload`, and members not statically dispatchable on non-`Default` profiles.
+- **Supported:** instances/statics, reference-type `.ctor` (with base/this prologue splitting), `Nullable<T>`, `IntPtr`/`UIntPtr` (`nint`/`nuint`), `switch`, objects, calls, `callvirt`, `constrained.`, fields, `newobj`, `ldstr`, `i4`/`i8`/`r4`/`r8` arithmetic, locals/args, comparisons, branches, arrays, `catch`/`finally`/`fault`/`filter` EH (`catch ... when` + `endfilter`), closed & direct open generics (`!0`/`!!0`), custom structs (copy-on-write value semantics), and `byref` (`ref`/`out`) parameters/locals.
+- **Hardening:** Encrypted constant/string/member pools, fused superoperators, `OBF-016` integrity-bridge binding, basic-block rolling bytecode keystream (`InitRoll`/`MixRoll`/`SyncRoll`), Tier-3+ polymorphic Approach-B `Switch` handler cloning/diversification with live-state decoy traps, scrambled static dispatch tables, and optional native-hosted C11 execution (`nativeVm`) stripping the managed loop and bytecode from the inner PE.
+- **Skipped (original IL is kept):** static constructors (`.cctor`), `ref struct` / byreflike (`Span<T>` / `ReadOnlySpan<T>`), `byref` returns, compound open generics, inaccessible members, stack/index limits, methods offloaded by `NativeOffload`, and members not statically dispatchable on non-`Default` profiles.
 
-Methods that cannot be encoded stay native and are reported as skipped. A warning is emitted when the feature is on but nothing was encoded, or when `maxMethods` truncates the set. `maxMethods` out of range (not 1–256) fails the run. Not a native packer; deterrent, not confidentiality.
+Methods that cannot be encoded stay native and are reported as skipped. A warning is emitted when the feature is on but nothing was encoded, or when `maxMethods` truncates the set. `maxMethods` out of range (not 1–256) fails the run. Deterrent, not confidentiality.
 
 ## Packing (multi-RID native host & portable launcher)
 
-`packing.enabled` is a delivery option, not a protection level. It is **off** in every preset. Config-only; there is no `--pack` flag.
+`packing.enabled` is a delivery option, not a protection level. It is **off** in every preset. Config-only; there is no `--pack` flag (though `--polymorphic-host` and `--native-vm` enable their respective native-host options).
 
 Supported `packing.rid` values: `win-x64` (default), `win-arm64`, `linux-x64`, `osx-arm64`, and `portable`.
 
 When `enabled` is true and `rid` is a native RID (`win-x64`, `win-arm64`, `linux-x64`, or `osx-arm64`):
 
 - The file at the output path is an unmanaged binary (PE32+, ELF64, or Mach-O 64-bit; no CLR directory). POSIX outputs are extensionless; macOS strips `LC_CODE_SIGNATURE`, extends `__LINKEDIT`, and applies ad-hoc codesign.
-- The obfuscated assembly is **AES-256-GCM** ciphertext inside a **v3 148-byte overlay** (`OBP1`, version 3, AAD-authenticated header) with an encrypted embedded `BOOTSTRAP`, `.runtimeconfig.json` SHA-256 TOCTOU lock, and **host digest forwarding** to `AntiTamper`.
+- The obfuscated assembly is **AES-256-GCM** ciphertext inside a **v3 148-byte overlay** (`OBP1`, version 3, AAD-authenticated header) with an encrypted embedded `BOOTSTRAP`, `.runtimeconfig.json` SHA-256 TOCTOU lock, optional per-build randomized 64-byte key-schedule bytecode (`polymorphicKeySchedule` / `--polymorphic-host`), and **host digest forwarding** to `AntiTamper`.
 - There is no sibling `{name}.launcher.exe` and no second managed PE of the user assembly.
-- A sibling `{name}.runtimeconfig.json` is written. Framework-dependent by default; set `selfContained: true` (with optional `runtimeRoot`) to stage an app-local `dotnet_root` layout that clears `DOTNET_ROOT*`, sets `DOTNET_MULTILEVEL_LOOKUP=0`, and **fails closed** rather than using a machine-wide runtime.
+- A sibling `{name}.runtimeconfig.json` is written. Framework-dependent by default; set `selfContained: true` (with optional `runtimeRoot`) to stage an app-local `dotnet_root` layout that clears `DOTNET_ROOT*`, sets `DOTNET_MULTILEVEL_LOOKUP=0`, and **fails closed** rather than using a machine-wide runtime—or add `singleFileBundle: true` to embed the compressed, SHA-256-authenticated runtime archive (`OBB1`/`OBR1`) directly inside the native executable for single-file distribution with one-time extraction to a local cache.
 - Set `hostPath` to supply a custom or pre-built native host binary (overrides `OBFY_NATIVE_HOST_PATH` and embedded resources).
-- Combine with `protection.jitHookMethodEncryption: true` on `win-x64` to keep method IL encrypted in memory and decrypt per method inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay).
+- Combine with `protection.jitHookMethodEncryption: true` on **any of the 4 native RIDs** (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`) to keep method IL encrypted in memory and decrypt per method inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay), and/or `virtualization.nativeVm: true` to execute the 125-opcode VM interpreter inside `vm_core.c` (`ONV1` overlay).
 
 When `rid` is `portable`:
 

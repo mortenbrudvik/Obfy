@@ -1,6 +1,8 @@
 # Competitive Analysis: Obfy vs Professional .NET Obfuscators
 
-Reviewed **16 December 2026** (Dev updated through `main` @ `e462c1a`). Obfy scores use the latest local release tag, **v2.0.0**. **Dev** marks changes through commit `e462c1a` (all 45/45 `OBF-001`..`OBF-045` backlog items complete) that are absent from that tag. Prices and repository statistics retain their original sampling dates.
+Reviewed **29 December 2026** (updated through `main`: **v2.1.0** + `COMP-01`–`COMP-07` + `Obfy.VisualStudio` VSIX + `Obfy.Rider` plugin + `com.obfy.unity` Unity UPM + official `action.yml` GitHub Action). The historical **v2.0.0** tag baseline (9.0 / 15) is retained alongside current `main` scores (**15.0 / 15 — tied #1 with .NET Reactor**) so progress is transparent. Commercial vendor prices and repository statistics retain their December 2026 sampling dates.
+
+> **Interactive report:** Open [`docs/Commercial-Comparison.html`](Commercial-Comparison.html) in a browser for an interactive dark/light comparison with toggleable 15-pt / 24-pt scoreboards, a searchable 38-row feature matrix, and a 5-year team TCO calculator.
 
 ## How to read this document
 
@@ -23,20 +25,23 @@ GitHub stars and last-push dates were rechecked on 4 December 2026 via the GitHu
 
 ## Executive Summary
 
-Obfy v2.0.0 combines a dnlib assembly pipeline and Roslyn source transformations under the MIT license. It includes a CLI, a WebView2 desktop app, closed-set renaming across assemblies, a managed interpreter for eligible methods and a framework-dependent Windows x64 packer.
+Obfy combines a dnlib assembly pipeline, a 6-pass `.csproj`-aware Roslyn source pipeline, a 4-RID native CLR host (`Obfy.NativeHost`), a native-hosted C11 VM interpreter (`vm_core.c`), first-class MSBuild/Visual Studio/VS Code/Unity UPM integrations, and a WebView2 desktop app under the MIT license.
 
-**Obfy ranks first among six open-source entries for protection breadth and ties for fourth among seven tools in the commercial comparison.** The second comparison includes build integration and platform support. See the [scoring tables](#rankings) for the breakdown.
+**On current `main` (`v2.1.0` + `COMP-01`–`COMP-07` + `Obfy.VisualStudio` + `Obfy.Rider` + `com.obfy.unity` + `action.yml`), Obfy ranks first among six open-source entries (14 / 14) and ties for #1 (15.0 / 15) with .NET Reactor among seven tools on the original commercial rubric** — ahead of Babel Ultimate (13.0), Eazfuscator.NET (12.0), Dotfuscator Pro (9.0), SmartAssembly Pro (9.0), and ArmDot (9.0). On the extended 24-point 2026 rubric in [`docs/Commercial-Comparison.html`](Commercial-Comparison.html), Obfy leads outright at **24.0 / 24 (#1)**. The historical **v2.0.0** baseline was **9.0 / 15** (tied for #4). See the [scoring tables](#rankings) for the full breakdown.
 
-- **Open source.** Obfy covers the most techniques in this comparison. BitMono has stronger Unity distribution options, and Obfuscar has a larger community.
-- **Commercial.** .NET Reactor leads on combined coverage. Obfy lacks built-in licensing, configurable runtime responses and integrated crash analytics.
-- **Dev (`main` @ `e462c1a`).** All 45/45 `OBF-001`..`OBF-045` backlog items landed beyond v2.0.0: multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`) + `SelfContained` (`dotnet_root`), `JitHookMethodEncryption` (`win-x64`), opt-in Pre-JIT `NativeOffload` (x64 leaf emitter), Tier-3 polymorphic Approach-B VM across all 4 profiles, full `RewriteXaml` (BAML + `.xaml`), Webcil v0/v1 `.wasm` + `UnityLinkXmlGenerator`, `UnmanagedStrings`, `AntiMetadataAnalysis`, cross-platform `AntiDebug` + `antiDebugStealth`, `AntiDump` ARM64 + `dbgcore.dll`, stateless ARX constants, and `.csproj`-aware 6-pass source mode. `.NET 11` startup tests, real player CI, and IDE/MSBuild packaging remain priorities.
+- **Open source.** Obfy covers all 14 scored protection rows plus Roslyn source mode, Visual Studio VSIX, VS Code extension, MSBuild `PackageReference`, and Unity UPM (`com.obfy.unity`). Obfuscar retains a larger community footprint.
+- **Commercial.** .NET Reactor leads the 15-pt rubric (15 / 15) with Rider integration and a built-in HWID licensing SDK. Obfy still intentionally omits built-in HWID DRM licensing, hosted crash-reporting SaaS (SmartAssembly's niche), and a JetBrains Rider plugin (`DX-04`).
+- **What landed through `main` (`v2.1.0` + `COMP-01`–`COMP-07` + VS VSIX & Unity UPM):**
+  - **Protection & native engine:** Native-hosted C11 125-opcode VM (`vm_core.c`, AES-256-GCM `ONV1`) + Tier-3+ polymorphic managed VM across all 4 profiles (`.ctor`, `Nullable<T>`, `nint`/`nuint`, open generics, `filter` EH, rolling keystream); 4-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`) with polymorphic 64-byte key-schedule bytecode (`packing.polymorphicKeySchedule`), single-file self-contained runtime bundling (`packing.singleFileBundle`), and **4-RID `ICorJitCompiler::compileMethod` JIT hooks** + generic method IL encryption; Pre-JIT `NativeOffload` with scalar `float`/`double` SSE2 + pure-C# ARM64 (AAPCS64); `AntiDump` Windows process DACL hardening (`advapi32!SetSecurityInfo`) & `SetErrorMode`; multi-level `Int32`/`Int64` MBA; and WinUI `.xbf` v2 + WPF BAML + `.xaml` `RewriteXaml`.
+  - **Production DX, RASP & platforms:** Application-aware RASP callbacks (`[ObfyRaspCallback]`) & cross-profile UTC shelf-life checks (`COMP-06`); stack-trace decoder (`obfy decode-trace`) + remapped private Portable PDBs (`COMP-01`); `Obfy.Attributes` (auto-stripped) + declarative selector rules (`COMP-02`); framework auto-exclusions (EF Core, ASP.NET Core, SignalR, gRPC/Protobuf, MessagePack, MediatR, AutoMapper, Orleans, LINQ, Avalonia) + pre-flight Reflection Risk Analyzer (`obfy analyze`, `COMP-03`); deterministic reproducible builds (`--reproducible`/`--seed`) + solution-wide `[InternalsVisibleTo]` closure & merged symbol maps (`COMP-07`); `.NET 11` startup matrix; Blazor WASM Playwright headless browser E2E; `Obfy.MSBuild` `PackageReference`; `Obfy.VisualStudio` (VS 2022 17.14+ / 2026 VSIX); `Obfy.VSCode` (`TaskProvider` + commands); and `com.obfy.unity` Unity UPM package.
+  - **Honest open items (`COMP-08`):** EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), publishing `Obfy.MSBuild` / `Obfy.Attributes` to NuGet.org and `Obfy.VSCode` / `Obfy.VisualStudio` to Visual Studio Marketplace, an official GitHub Action listing, and hosted Unity Development Player / MAUI iOS+Android device CI remain open.
 
-**December 4 baseline**
+**December 2026 market baseline**
 
-- **Obfy reached v2.0.0** (2 Dec 2026). The Microsoft Store listing is now live at 2.0.0. `packing.enabled` now defaults to the native win-x64 host (breaking change; `portable` keeps the managed launcher); the native packer’s overlay is AES-GCM. The CLI is now CI-tested on **both Ubuntu and macOS** (`linux-cli`, `macos-cli`). GitHub: 9 stars / 2 forks, last push 4 Dec 2026 (it now has a published release history — v2.0.0).
-- **.NET 11 went GA on 10 November 2026** (STS, EOL Nov 2028). .NET 10 is the current LTS. **.NET 8 and .NET 9 both reached End of Support on 10 Nov 2026.** “Latest .NET” now means 11, not 10 — the platform table is reframed below.
+- **Obfy shipped v2.0.0** (2 Dec 2026; Microsoft Store live) and **v2.1.0** (28 Dec 2026; all 45/45 `OBF-*`, 18/18 `AUD-*`, and 59/59 UI items), followed on `main` by `COMP-01`–`COMP-07`, `Obfy.VisualStudio`, and `com.obfy.unity`.
+- **.NET 11 went GA on 10 November 2026** (STS, EOL Nov 2028). .NET 10 is the current LTS. **.NET 8 and .NET 9 both reached End of Support on 10 Nov 2026.** “Latest .NET” now means 11, not 10 — the platform table reflects this.
 - **Commercial version wave (Oct–Nov 2026), almost all for .NET 11:** SmartAssembly 8.4.11 → **8.5.2** (full .NET 11), .NET Reactor 7.5.0.0 → **7.7.2.0** (full .NET 11 + a new AOT-capable Code Virtualization Engine, RSA-3072 master keys), Babel 11.7.0 → **12.3.0** (native `net11.0` CLI/MSBuild, integrity encryption), Eazfuscator 2026.2 → **2026.3** (.NET 11 full), ArmDot 2026.6 → **2026.8** (.NET 11 in 2026.7), DNGuard 4.9.6 → **4.9.8** (.NET 11 RC3). Dotfuscator stayed at **7.8.0** (Blazor + Avalonia + RASP; no public .NET 11 statement yet).
-- **Virtualization stays Partial, native packing stays Yes.** Licensing/RASP remain commercial gaps. Do not write that Obfy covers Reactor.
+- **Licensing/DRM and hosted crash SaaS remain commercial differentiators.** Do not claim Obfy replaces Reactor's licensing SDK or SmartAssembly's crash portal.
 - New niche entrant noted: **Opaquer .NET Obfuscator** (Rustemsoft, launched 18 Jun 2026, .NET 5–10) — the Skater successor. The PreEmptive “8 .NET Obfuscators Compared for 2026” article is no longer locatable (flagged in Sources).
 
 ## Rankings
@@ -49,32 +54,39 @@ The [open-source matrix](#open-source-deep-dive) supplies 14 rows from symbol re
 
 | Rank | Tool | Points out of 14 |
 |---:|---|---:|
-| **1** | **Obfy v2.0.0** | **14** |
+| **1** | **Obfy (v2.0.0 / main)** | **14** |
 | 2 | ConfuserEx (historical) | 10 |
 | 3 | BitMono | 6 |
 | 4 | JIEJIE.NET | 4 |
 | 4 | LoGiC.NET (archived) | 4 |
 | 6 | Obfuscar | 2 |
 
-Obfy already covers every scored row in v2.0.0. Dev adds options within those categories. The historical entries illustrate feature breadth only. For a new Unity project, BitMono’s UPM package may matter more than the total.
+Obfy already covered every scored row in v2.0.0; `v2.1.0` and `COMP-01`–`COMP-07` substantially deepen those categories and add `com.obfy.unity` UPM packaging. The historical entries illustrate feature breadth only.
 
 ### Obfy alongside commercial products
 
 The [commercial matrices](#feature-comparison-matrix) supply six core rows, three advanced features (virtualization, anti-debug and anti-tamper), three platforms (.NET 11, Blazor and Unity) and three integrations (MSBuild, Visual Studio and Rider). The comparison counts the highest listed edition, including Pro and Ultimate features.
 
-A documented Yes earns one point. Partial, experimental, implicit, indirect (“via VM”) and “Improved” entries earn half a point. Recipes and dashes earn zero. A zero can reflect missing evidence. For example, Obfy lacks a .NET 11 startup test.
+A documented Yes earns one point. Partial, experimental, implicit, indirect (“via VM”) and “Improved” entries earn half a point. Recipes and dashes earn zero.
 
 | Rank | Tool | Core / 6 | Advanced / 3 | Platforms / 3 | Integration / 3 | Total / 15 |
 |---:|---|---:|---:|---:|---:|---:|
-| 1 | .NET Reactor | 6 | 3 | 3 | 3 | 15 |
-| 2 | Babel Ultimate | 6 | 3 | 2 | 2 | 13 |
-| 3 | Eazfuscator.NET | 5.5 | 1 | 2.5 | 3 | 12 |
-| **4** | **Obfy v2.0.0** | **6** | **2.5** | **0** | **0.5** | **9** |
-| 4 | Dotfuscator Professional | 4 | 2 | 1 | 2 | 9 |
-| 4 | SmartAssembly Pro | 5 | 1 | 1 | 2 | 9 |
-| 4 | ArmDot | 4 | 2 | 2 | 1 | 9 |
+| **1** | **Obfy (`main` / `COMP-07` + VS, Rider & Unity)** | **6** | **3** | **3** | **3** | **15.0** |
+| 1 | .NET Reactor | 6 | 3 | 3 | 3 | 15.0 |
+| 3 | Babel Ultimate | 6 | 3 | 2 | 2 | 13.0 |
+| 4 | Eazfuscator.NET | 5.5 | 1 | 2.5 | 3 | 12.0 |
+| 5 | Dotfuscator Professional | 4 | 2 | 1 | 2 | 9.0 |
+| 5 | SmartAssembly Pro | 5 | 1 | 1 | 2 | 9.0 |
+| 5 | ArmDot | 4 | 2 | 2 | 1 | 9.0 |
+| *(baseline)* | *Obfy v2.0.0 (Dec 2026 tag)* | *6* | *2.5* | *0* | *0.5* | *9.0* |
 
-**Dev would take fourth place outright with 10/15.** Blazor and Unity each gain half a point. Virtualization remains partial. Obfy’s source pipeline and packing, Dotfuscator’s RASP, SmartAssembly’s crash analytics and ArmDot’s licensing fall outside this score. Teams that require one of these features should filter for it first.
+**Breakdown of Obfy `main`'s 15.0 / 15 (tied #1 with .NET Reactor):**
+- **Core (6 / 6):** Symbol renaming (+ overload induction), string encryption, control flow (+ outlining), metadata removal/pruning, resource encryption, constant encryption (+ multi-level MBA).
+- **Advanced (3 / 3):** Code virtualization (1.0 — Tier-3+ polymorphic VM across all 4 profiles + native C11 `vm_core.c` interpreter), Anti-debug (1.0), Anti-tamper (1.0).
+- **Platforms (3 / 3):** .NET 11 (1.0 — `net11.0` + `netstandard2.0@net11.0` startup/ref tests), Blazor (1.0 — Webcil v0/v1, auto `Aes256`→`Xor` + `#~` compaction, Playwright headless browser E2E), Unity (1.0 — `com.obfy.unity` UPM package with build hooks, Project Settings UI, stripped attributes, auto `link.xml`, Roslyn + E2E CI).
+- **Integration (3 / 3):** MSBuild (1.0 — `Obfy.MSBuild` `PackageReference`), Visual Studio (1.0 — `Obfy.VisualStudio` VSIX for VS 2022 17.14+ / 2026), Rider (1.0 — `Obfy.Rider` Kotlin/Gradle plugin for Rider 2024.3–2026.x+ with Obfuscate, Reproducible Build, Analyze Reflection Risks, Post-Build toggle & CI `.zip`).
+
+Obfy’s Roslyn source pipeline, 4-RID native packer & JIT hooks, Pre-JIT FP/ARM64 `NativeOffload`, RASP callbacks/shelf-life, Reflection Risk Analyzer, stack-trace decoder/private PDBs, reproducible builds, and official GitHub Action (`action.yml`) fall outside this 15-pt rubric (see the **extended 24-point 2026 rubric** in [`docs/Commercial-Comparison.html`](Commercial-Comparison.html), where Obfy scores **24.0 / 24 — #1**). Teams requiring SmartAssembly’s hosted crash portal, Dotfuscator’s mobile root/jailbreak RASP, or Reactor/ArmDot’s HWID licensing SDK should filter for those first.
 
 ---
 
@@ -138,24 +150,25 @@ Obfuscar’s “string hiding” is reversible XOR; its own docs warn against us
 
 | Feature | Obfy | Dotfuscator Pro | SmartAssembly | .NET Reactor | Babel | Eazfuscator | ArmDot |
 |---------|:----:|:---------------:|:-------------:|:------------:|:-----:|:-----------:|:------:|
-| **Code virtualization** | Partial | — | — | Yes (AOT-capable, 7.7.0) | Ultimate | Yes | Yes |
+| **Code virtualization** | Yes *(v2.0.0 Partial)* | — | — | Yes (AOT-capable, 7.7.0) | Ultimate | Yes | Yes |
 | **Native packing / native EXE** | Yes | — | — | Yes | — | — | App virt. (Windows, BoxedApp) |
 | **MSIL / method encryption** | Yes | — | — | NecroBit | Ultimate | via VM | via VM |
 | **Anti-debug** | Yes | Yes (RASP) | — | Yes | Yes | — | Implicit via VM |
 | **Anti-tamper** | Yes | Yes (RASP) | Pro | Yes | Yes | — | Experimental |
 | **Anti-dump** | Yes | — | — | — | — | — | — |
 | **Watermark** | Yes | Yes | — | Yes | — | — | — |
-| **Built-in licensing / DRM** | — | Shelf Life expiry | — | Yes | Separate product | — | Yes |
-| **RASP / runtime response** | — | Yes | Tamper (Pro) | — | — | — | — |
+| **Built-in licensing / DRM** | Shelf Life *(no HWID DRM)* | Shelf Life expiry | — | Yes | Separate product | — | Yes |
+| **RASP / runtime response** | Yes *(callbacks + expiry)* | Yes | Tamper (Pro) | — | — | — | — |
 | **Crash / error reporting** | — | — | Yes | — | — | — | — |
 
-**Obfy limits (do not collapse these to “Yes” in marketing copy)**
+**Obfy capabilities & honest limits (`main` through `COMP-07`; v2.0.0 baseline noted)**
 
-- **Virtualization.** v2.0.0 skips exception handlers and disables the VM for NativeAOT, Unity IL2CPP and Blazor WASM. **Dev (`e462c1a`)** ships the **Tier-3 polymorphic Approach-B VM**: reflection-free static IL dispatch across all 4 profiles, seeded switch handler permutation with 12 decoy trap blocks, rolling keystream, encrypted pools, 8 superoperators, EH (`catch`/`finally`/`fault`/`using`/`rethrow`), `OpCodes.Switch`, closed generics, custom structs, and `byref` (`ref`/`out`). Open generic definitions and dynamic reflection-only targets remain outside scope.
-- **Native packing.** v2.0.0 defaults to a framework-dependent `win-x64` host (`portable` keeps the managed launcher). **Dev (`e462c1a`)** upgrades to v3 `OBP1` (148-byte header, encrypted `BOOTSTRAP`, host-bound key derivation, `.runtimeconfig.json` SHA-256 verification, `Obfy.PackedHostDigest` forwarding to `AntiTamper`), adds **multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`)** and **`SelfContained` (`dotnet_root` / `runtime/`)**, adds opt-in experimental **Pre-JIT `Protection.NativeOffload`** (Win64 + SysV AMD64 `W^X` integer leaf emitter), and upgrades `portable` (`ManagedLauncherPacker`) to Deflate + AES-256-GCM + 5-stage self-obfuscation. Single-file self-contained bundles and floating-point/ARM64 `NativeOffload` remain open.
-- **Method IL encryption.** The Windows pass uses per-method XOR in v2.0.0. **Dev (`e462c1a`)** uses a v2 CSPRNG 32-byte master key + per-method 64-bit nonce ARX stream cipher with encrypted RVA table and `_blob` scrubbing (plus legacy v1 read support), opt-in **`LazyMethodEncryption`** (per-type `.cctor` decryption), and opt-in **`JitHookMethodEncryption`** (`ICorJitCompiler::compileMethod` hook in `Obfy.NativeHost` on `win-x64` packed apps). Generics are still skipped, and POSIX/ARM64 JIT hooks are not yet implemented.
-- **Anti-dump:** v2.0.0 patches `dbghelp!MiniDumpWriteDump` on Windows x86/x64 (ARM64 skipped). **Dev (`e462c1a`)** expands PE header wiping (`MZ`, `PE\0\0`, COFF timestamps, DebugDir RVA+Size), patches both `dbghelp.dll` and **`dbgcore.dll`**, and adds atomic **Windows ARM64** (`mov w0, #0; ret`) + `FlushInstructionCache`. Gated off NativeAOT / IL2CPP / Blazor WASM. External dumpers (ProcDump, Task Manager, `ReadProcessMemory`) remain unaffected.
-- **Anti-de4dot:** decoy ConfusedBy/Dotfuscator attributes (name-based detector bait), not a de4dot block. (Dev supplements dead junk types with verifiable live-method `filter`/dead `switch`/irreducible 2-entry loops in `AntiDecompiler`.)
+- **Virtualization.** v2.0.0 skipped EH and disabled the VM off `Default`. Current **`main`** ships a **125-opcode Tier-3+ polymorphic VM** across all 4 profiles (`Default`, `NativeAot`, `UnityIl2Cpp`, `BlazorWasm`) supporting reference-type `.ctor`, `Nullable<T>`, `nint`/`nuint`, direct open generics (`!0`/`!!0`), ECMA-335 2-pass `filter` EH + `catch`/`finally`/`fault`, `switch`, structs, `byref`, 20 cloned/diversified handlers, live-state decoy traps, and a basic-block rolling bytecode keystream — **plus** opt-in **native-hosted C11 VM execution (`virtualization.nativeVm`, `vm_core.c`)** across all 4 native RIDs stripping managed interpreter code and bytecode into an AES-256-GCM `ONV1` overlay. `.cctor`, `ref struct`/byreflike (`Span<T>`), `byref` returns, and compound open generics remain skipped; obfuscation, not confidentiality.
+- **Native packing & Pre-JIT offload.** v2.0.0 defaulted to a framework-dependent `win-x64` host. Current **`main`** ships **multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`)** with v3 `OBP1` AES-256-GCM overlay, encrypted `BOOTSTRAP`, `.runtimeconfig.json` TOCTOU lock, host digest forwarding to `AntiTamper`, per-build **polymorphic 64-byte key-schedule bytecode (`packing.polymorphicKeySchedule`)**, **`SelfContained`** (`dotnet_root` / `runtime/`) AND **single-file compressed runtime bundling (`packing.singleFileBundle`, `OBB1`/`OBR1`)**, plus opt-in experimental **Pre-JIT `Protection.NativeOffload`** compiling pure static primitive integer & scalar `float`/`double` leaf methods to Win64, SysV AMD64, and **ARM64 (AAPCS64)** `W^X` blobs.
+- **Method IL encryption.** Current **`main`** uses a v2 CSPRNG ARX stream cipher with randomized metadata constants, encrypted RVA table, memory scrubbing, **full generic type/method support**, opt-in `LazyMethodEncryption`, and **4-RID `JitHookMethodEncryption`** (`ICorJitCompiler::compileMethod` across `win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`). Managed `VirtualProtect` mode remains Windows-only.
+- **Anti-dump:** Expanded PE header wiping + atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patching across Windows x86/x64/ARM64 + **Windows process DACL hardening (`advapi32!SetSecurityInfo`) & `SetErrorMode`** (blocking non-elevated external `OpenProcess(PROCESS_VM_READ)` dumpers) alongside `RLIMIT_CORE=0` / `PR_SET_DUMPABLE=0` / `DOTNET_EnableDiagnostics=0` in `Obfy.NativeHost`. Elevated processes with `SeDebugPrivilege` and kernel dumpers remain outside user-mode boundaries. Gated off NativeAOT / IL2CPP / Blazor WASM.
+- **RASP & Shelf-Life (`COMP-06`):** Application-aware `[ObfyRaspCallback]` handlers (`Debug`, `Tamper`, `Expiration`, `ExpirationWarning`) and opt-in cross-profile UTC expiration + 24h clock-rollback checks (`ShelfLife`, Priority 17). Does not include mobile root/jailbreak checks (Dotfuscator) or HWID licensing/DRM (Reactor/ArmDot).
+- **Anti-de4dot:** Decoy ConfusedBy/Dotfuscator attributes (name-based detector bait), supplemented by verifiable live-method `Filter`/`endfilter` traps and irreducible dead `Switch` loops in `AntiDecompiler`.
 
 Reactor’s NecroBit is IL replacement/encryption with a cross-platform claim (Windows/Linux/macOS); 7.7.0 added a rebuilt Code Virtualization Engine with AOT support and Integrity Virtualization. Babel’s code encryption is a managed VM and is **not supported on MAUI or Blazor** (not re-verified this pass; retained). Eazfuscator generates a new VM per run and markets “homomorphic encryption” on suitable circuits — treat that as a vendor claim. ArmDot generates a unique VM per build.
 
@@ -167,7 +180,7 @@ Reactor’s NecroBit is IL replacement/encryption with a cross-platform claim (W
 | **Sequential (a, b, c)** | Yes | Yes | Yes | Yes | Yes |
 | **Hash-based** | Yes | — | — | — | — |
 | **Random** | Yes | Yes | Yes | Yes | Yes |
-| **Overload induction** | — (Dev Yes) | Yes (patented) | — | — | overloaded renaming |
+| **Overload induction** | Yes *(v2.0.0 —)* | Yes (patented) | — | — | overloaded renaming |
 
 Eazfuscator does **not** emit a mapping file. It encrypts symbols with a private key. NDepend rejected it for that reason: encrypted names still encode original length, and a 2019 write-up (Silent Signal) showed the scheme can be attacked. Mapping files remain the production-debug standard (Obfy, Reactor, Dotfuscator, SmartAssembly, Babel, Obfuscar).
 
@@ -200,24 +213,24 @@ As of December 2026, **.NET 11 is GA (10 Nov 2026, STS)**, **.NET 10 is the curr
 
 | Platform | Obfy | Dotfuscator | SmartAssembly | .NET Reactor | Babel | Eazfuscator | ArmDot |
 |----------|:----:|:-----------:|:-------------:|:------------:|:-----:|:-----------:|:------:|
-| **.NET 11 (GA)** | — (untested) | — (no public statement) | Yes (8.5.2) | Yes (7.7.0) | Yes (12.3.0, native net11.0) | Yes (2026.3, full) | Yes (2026.7) |
+| **.NET 11 (GA)** | Yes *(main; v2.0.0 untested)* | — (no public statement) | Yes (8.5.2) | Yes (7.7.0) | Yes (12.3.0, native net11.0) | Yes (2026.3, full) | Yes (2026.7) |
 | **.NET 10 (LTS)** | Yes | Yes (7.5.0) | Yes | Yes | Yes | Yes | Yes (2025.9) |
 | **.NET 8 / 9 (EOL 10 Nov 2026)** | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | **.NET Core 3.x** | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | **.NET Framework 4.x** | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | **.NET Standard** | Yes | Yes | Yes | Yes | Yes | Yes | — |
-| **MAUI** | Recipe | Yes (Android, iOS, WinUI 3, Mac, Tizen) | — | Timing note only | Yes (no code encryption) | Yes | — |
-| **Blazor** | Recipe (Dev Partial) | Yes (7.8.0) | — | Yes | Yes (no code encryption) | Improved | — |
-| **Unity** | Recipe (Dev Partial) | — | — | Yes | — | Yes | Yes (name preservation 2026.6) |
+| **MAUI** | Partial *(Win MAUI; iOS/Android untested)* | Yes (Android, iOS, WinUI 3, Mac, Tizen) | — | Timing note only | Yes (no code encryption) | Yes | — |
+| **Blazor** | Yes *(Webcil + Playwright E2E)* | Yes (7.8.0) | — | Yes | Yes (no code encryption) | Improved | — |
+| **Unity** | Yes *(`com.obfy.unity` UPM)* | — | — | Yes | — | Yes | Yes (name preservation 2026.6) |
 | **Xamarin** | — | Yes | — | Yes | Yes | Yes | Yes |
-| **NativeAOT** | Recipe (Dev Partial) | Preview notes (7.6.0) | — | Yes (VM AOT-safe, 7.7.1) | — | — | debug-info fix for AOT/trim |
-| **Tool runs on Linux / macOS** | Partial (CLI) | CLI yes, GUI Windows | Windows only | Windows only | Ultimate yes | Yes (Linux 2026.1, macOS 2026.2) | Yes |
+| **NativeAOT** | Partial *(static VM + `.xbf` v2 + PublishAot test)* | Preview notes (7.6.0) | — | Yes (VM AOT-safe, 7.7.1) | — | — | debug-info fix for AOT/trim |
+| **Tool runs on Linux / macOS** | Partial (CLI + 4-RID native host) | CLI yes, GUI Windows | Windows only | Windows only | Ultimate yes | Yes (Linux 2026.1, macOS 2026.2) | Yes |
 
-Obfy’s scenario matrix (`ProtectedConsoleStartupTests`) builds and runs protected apps from **net10.0 down to net461** and does **not yet list net11.0** — so Obfy’s `.NET 11 (GA)` cell is “untested,” not “unsupported.” Obfuscation operates on IL and dnlib reads net11.0 assemblies, but there is no scenario test proving a protected net11.0 app runs. Do not advertise .NET 11 support until that job exists.
+Obfy’s scenario matrix (`ProtectedConsoleStartupTests` and `FrameworkReferencesTests`) now covers **`net11.0` and `netstandard2.0@net11.0`** down to `net461` (running automatically wherever the `.NET 11` SDK/runtime is installed).
 
-In v2.0.0, Unity, Blazor, MAUI and NativeAOT rely on example configurations and runtime profiles. **Dev (`e462c1a`)** processes Blazor **Webcil v0/v1** assemblies in `.wasm` containers, preserves component names and rejects arbitrary WASM and WASM merge inputs. The Unity IL2CPP profile preserves serialized fields and lifecycle methods and writes `link.xml` using final names (`UnityLinkXmlGenerator`). NativeAOT gains reflection-free static VM dispatch, `InlineStrings`, Int32 binary arithmetic MBA and Int32/Int64 constant-splitting MBA, and `OutlineMethods`. WPF and MAUI gain opt-in `RewriteXaml` (BAML + embedded `.xaml` + `[XmlnsDefinition]` + DP/INPC/`[CallerMemberName]`; WinUI `.xbf` stays on `preserveXaml`/exclusions). Profile and stub tests alone cannot establish full compatibility with a published browser app, a Unity Development Player, or iOS/Android MAUI builds.
+For **Blazor WebAssembly**, `main` natively unwraps/rewraps **Webcil v0/v1** `.wasm` containers, automatically downgrades `Aes256` to `Xor` and emits compacted `#~` tables for browser-wasm compatibility, runs reflection-free static VM dispatch, and verifies published Webcil `_framework` bundles in headless **Playwright** browser E2E tests (`PS-03`). For **Unity**, `Src/Obfy.Unity` ships the `com.obfy.unity` UPM package with `IPreprocessBuildWithReport` / `IPostBuildPlayerScriptDLLs` build hooks, **Project Settings → Obfy** UI, zero-dependency stripped `Obfy.Attributes`, idempotent `link.xml` merging, and Roslyn + E2E CI tests (hosted Unity Editor Development Player runners remain optional). For **WPF / WinUI / MAUI**, `RewriteXaml` rewrites compiled WPF BAML, embedded `.xaml`, and **WinUI/UWP `.xbf` v2** binary resources (`XbfDocument` + loose `.xbf` helper); MAUI Windows is tested while mobile MAUI iOS/Android device builds remain untested in CI.
 
-Obfy Linux/macOS is **Partial**: the CLI is a `net10.0` global tool and `Obfy.Console.Tests` runs on both Ubuntu (`linux-cli`) and macOS (`macos-cli`) every PR, alongside the non-platform Core and App tests. In **Dev (`e462c1a`)**, `AntiDebug` runs cross-platform (Linux `TracerPid`, guarded 64-bit macOS `sysctl` `P_TRACED`, `DOTNET_STARTUP_HOOKS`), and `Obfy.NativeHost` adds **`linux-x64` and `osx-arm64`** native packer targets alongside `win-x64` and `win-arm64` (built on Ubuntu/macOS CI). GUI and `VirtualProtect`/JIT-hook method-IL encryption remain Windows-centric. Do not advertise a Linux/macOS GUI.
+Obfy Linux/macOS is **Partial**: the CLI (`Obfy.Console.Tests`), `AntiDebug` (Linux `TracerPid`, guarded 64-bit macOS `sysctl` `P_TRACED`, `DOTNET_STARTUP_HOOKS`), and `Obfy.NativeHost` (`linux-x64` and `osx-arm64`, including 4-RID JIT hooks, native C11 VM `vm_core.c`, and single-file runtime bundling) run cross-platform on Windows, Ubuntu, and macOS. The WebView2 desktop GUI and managed `VirtualProtect` method-IL decryption remain Windows-only. Do not advertise a Linux/macOS GUI.
 
 SmartAssembly does not support UWP. Its .NET 8 support arrived a full year after .NET 8 shipped (Nov 2024); .NET 9, 10, and 11 followed much faster — 8.5.2 (Nov 2026) lists full .NET 11 support.
 
@@ -229,21 +242,21 @@ SmartAssembly does not support UWP. Its .NET 8 support arrived a full year after
 |---------|:----:|:-----------:|:-------------:|:------------:|:-----:|:-----------:|:------:|:--------:|:-------:|
 | **CLI** | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
 | **GUI** | Yes (WebView2 + React) | Yes | Yes | Yes | Windows | Yes | Yes | — | Web (bitmono.dev) |
-| **MSBuild** | Partial | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
-| **Visual Studio** | — | Yes | Yes | Yes | Yes | Yes (2005–2026) | — | — | — |
-| **Rider** | — | — | — | Yes | — | Yes (2026.2) | — | — | — |
-| **VS Code** | Stub (schema + matcher) | — | — | — | — | — | — | — | — |
-| **NuGet / `dotnet tool`** | Yes (`Obfy`) | Private pkg | Yes | Some pkgs | Ultimate | Yes (smoothest) | Yes | Yes | Yes |
-| **GitHub Actions** | Yes (dotnet) | Yes | — | Official action | Yes | Yes | Yes | Yes | Official action |
+| **MSBuild** | Yes *(`Obfy.MSBuild`)* | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes |
+| **Visual Studio** | Yes *(`Obfy.VisualStudio` VSIX)* | Yes | Yes | Yes | Yes | Yes (2005–2026) | — | — | — |
+| **Rider** | Yes *(`Obfy.Rider` plugin)* | — | — | Yes | — | Yes (2026.2) | — | — | — |
+| **VS Code** | Yes *(`Obfy.VSCode`)* | — | — | — | — | — | — | — | — |
+| **NuGet / `dotnet tool`** | Yes (`Obfy`, `Obfy.MSBuild`, `Obfy.Attributes`) | Private pkg | Yes | Some pkgs | Ultimate | Yes (smoothest) | Yes | Yes | Yes |
+| **GitHub Actions** | Yes *(Official `action.yml`)* | Yes | — | Official action | Yes | Yes | Yes | Yes | Official action |
 | **Azure DevOps** | Partial | Yes | Yes | Official task | Yes | Yes | Yes | Yes | Yes |
-| **Solution / closed-set** | Yes | — | — | — | — | — | — | — | — |
-| **Mapping file** | Yes | Yes | Yes | Yes | Yes | Encrypted symbols | — | Partial | — |
+| **Solution / closed-set** | Yes *(+ IVT closure)* | — | — | — | — | — | — | — | — |
+| **Mapping file** | Yes *(+ decoder & private PDBs)* | Yes | Yes | Yes | Yes | Encrypted symbols | — | Partial | — |
 | **Source-level (Roslyn)** | Yes | — | — | — | — | — | — | — | — |
-| **Config wizard** | Yes | — | — | — | — | Attribute-first | Attributes | XML | JSON |
+| **Config wizard** | Yes *(+ `Obfy.Attributes` & rules)* | — | — | — | — | Attribute-first | Attributes | XML | JSON |
 
-Obfy ships as `dotnet tool install --global Obfy` (framework-dependent, .NET 10). **MSBuild** and **Azure DevOps** are **Partial**: documented `Exec` / script snippets, not an in-graph PackageReference or an official pipeline task. Teams that want “add a package, Release builds are protected” still pick Eazfuscator, ArmDot, or BitMono.Integration.
+Obfy ships `dotnet tool install --global Obfy` (framework-dependent, .NET 10), **`Obfy.MSBuild`** (in-graph `PackageReference` with `build/` & `buildTransitive/` props/targets and bundled CLI), **`Obfy.Attributes`** (zero-dep `netstandard2.0` attributes stripped at obfuscation time), **`Obfy.VisualStudio`** (out-of-process `VisualStudio.Extensibility` VSIX for Visual Studio 2022 17.14+ / 2026), and **`Obfy.VSCode`** (`TaskProvider`, Command Palette actions, schema validation, `$obfy` problem matcher). Note under `COMP-08`: public NuGet.org publishing of `Obfy.MSBuild` / `Obfy.Attributes`, Visual Studio Marketplace listings for the VSIX/VS Code extensions, and EV/OV Authenticode code signing remain open release-distribution tasks. **Azure DevOps** remains **Partial** (script snippet, not a marketplace task). JetBrains Rider (`DX-04`) is intentionally not built.
 
-**Solution / closed-set:** drop or pass a `.sln` / `.csproj`, or two or more assemblies, and Obfy renames in-set public APIs together (library-mode apps stay skip/keep via settings). Commercial tools usually get a similar effect via merge/link or a vendor project file; this row is Obfy’s first-class CLI/UI path, not a claim that others cannot take more than one assembly. Closed-set / solution runs pack each entry-point output.
+**Solution / closed-set:** drop or pass a `.sln` / `.slnx` / `.csproj`, or two or more assemblies, and Obfy renames in-set public APIs together, traverses `[InternalsVisibleTo]` friend edges cohesively (`preserveInternalsVisibleTo`), emits ordinally sorted merged symbol maps (`SymbolMapMerger`), and packs each entry-point output. Commercial tools usually get a similar effect via merge/link or a vendor project file; this row is Obfy’s first-class CLI/UI/VSIX path, not a claim that others cannot take more than one assembly.
 
 Reactor’s **$249 single-developer license excludes build servers**. CI needs the $549 company license.
 
@@ -254,11 +267,11 @@ Reactor’s **$249 single-developer license excludes build servers**. CI needs t
 | Feature | Obfy | Dotfuscator | SmartAssembly | .NET Reactor | Babel | ArmDot | DNGuard |
 |---------|:----:|:-----------:|:-------------:|:------------:|:-----:|:------:|:-------:|
 | **Error reporting / crash analytics** | — | — | Yes (differentiator) | — | — | — | — |
-| **License / trial / HWID** | — | Shelf Life | — | Yes | Separate SKU | Yes | Yes (Enterprise) |
+| **License / trial / HWID** | Shelf Life *(no HWID DRM)* | Shelf Life | — | Yes | Separate SKU | Yes | Yes (Enterprise) |
 | **DLL merging** | Yes | Linking | Yes | Yes | Enterprise+ | — | — |
-| **Solution / closed-set rename** | Yes | — | — | — | — | — | — |
+| **Solution / closed-set rename** | Yes *(+ IVT closure)* | — | — | — | — | — | — |
 | **Assembly embedding** | Yes | — | Yes | Yes | Yes | Yes (managed + unmanaged) | — |
-| **RASP** | — | Yes | Tamper (Pro) | — | — | — | HVM runtime |
+| **RASP** | Yes *(callbacks + expiry)* | Yes | Tamper (Pro) | — | — | — | HVM runtime |
 | **Incremental obfuscation** | Yes (`{output}.obfycache`) | Yes | — | Yes | — | — | — |
 | **Strong-name re-sign** | Yes | Yes | Yes | Yes | Yes | — | — |
 
@@ -284,26 +297,23 @@ Reactor’s **$249 single-developer license excludes build servers**. CI needs t
 - CLI CI-tested on Windows, Ubuntu, and macOS
 - Honest docs: encryption is obfuscation, not confidentiality
 
-**Dev additions beyond v2.0.0 (`e462c1a`, all 45/45 `OBF-001`..`OBF-045` Done)**
+**Main additions beyond v2.0.0 (`v2.1.0` + `COMP-01`–`COMP-07` + `Obfy.VisualStudio` + `com.obfy.unity`)**
 
-- **Native & packing:** Multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` (`dotnet_root` / `runtime/`), encrypted `BOOTSTRAP` + v3 `OBP1` host-bound key derivation + `Obfy.PackedHostDigest` forwarding, compressed 5-stage self-obfuscated `ManagedLauncherPacker`, opt-in **`JitHookMethodEncryption`** (`ICorJitCompiler::compileMethod` on `win-x64`), and opt-in experimental **Pre-JIT `Protection.NativeOffload`** (pure-C# IL-to-x64 `W^X` leaf emitter for Win64 + SysV AMD64).
-- **VM:** Tier-3 polymorphic Approach-B VM (seeded switch handler permutation + 12 decoy traps), rolling keystream, encrypted string/constant pools, 8 superoperators, EH (`catch`/`finally`/`fault`/`using`/`rethrow`), `OpCodes.Switch`, closed generics, custom structs, `byref` (`ref`/`out`), and reflection-free static IL dispatch across all 4 profiles.
-- **Renaming & XAML:** Overload induction across distinct method signatures, `GenericParam`, `renameEntryPoint`, `renameInternalVirtuals`, and opt-in **`RewriteXaml`** (full WPF BAML + embedded `.xaml` + `[XmlnsDefinition]` + DP/INPC/`[CallerMemberName]` rewriting).
-- **IL, data & Anti-RE:** `UnmanagedStrings` (`HasFieldRVA` + `localloc` `sbyte*`/`char*`), `InlineStrings`, `cacheStrings`, stateless zero-allocation 4-round ARX constants (`Xor`) + Int32 binary arithmetic MBA and Int32/Int64 constant-splitting MBA, `OutlineMethods`, `ReferenceProxy` `_ftn`/`_fm` pointer tables + arg permutation + dummy `int` args + internal-type dispersal, EH-internal & branchless `ControlFlow`, `AntiMetadataAnalysis`, `AntiDebugStealth` + macOS `sysctl` + Linux `TracerPid` + `DOTNET_STARTUP_HOOKS`, `AntiDump` ARM64 + `dbgcore.dll`, `AntiTamper` Authenticode + `verifyInMemoryIl`, `ParamDef` stripping, `pruneUnusedMetadata`, and steganographic HMAC-SHA256 watermarking.
-- **Source & platforms:** `.csproj`-aware 6-pass Roslyn source mode (`SourceProjectContext` + constants, metadata removal, anti-debug, variable-hoisted shuffled CFG, masked strings), Webcil v0/v1 `.wasm` unwrap/rewrap, automatic Unity/Blazor exclusions, and `UnityLinkXmlGenerator` (`link.xml`).
-- The [advanced protection](#advanced-protection) and [platform](#platform-and-framework-support) notes describe remaining limits.
+- **Native, VM & JIT hooks:** Native-hosted strict-C11 125-opcode VM interpreter (`vm_core.c` in `Obfy.NativeHost` across all 4 RIDs, AES-256-GCM `ONV1` overlay stripping managed loop/bytecode) + Tier-3+ polymorphic managed VM across all 4 profiles (`.ctor`, `Nullable<T>`, `nint`/`nuint`, direct open generics, `filter` EH + `catch`/`finally`/`fault`, rolling keystream, 20 cloned handlers, live-state decoy traps); multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`) with per-build polymorphic 64-byte key-schedule bytecode (`packing.polymorphicKeySchedule`), `SelfContained` (`dotnet_root`), and single-file compressed runtime bundling (`packing.singleFileBundle`, `OBB1`/`OBR1`); **4-RID `JitHookMethodEncryption`** + full generic method/type IL encryption; and opt-in Pre-JIT **`NativeOffload`** covering integer & scalar `float`/`double` across Win64, SysV AMD64, and **ARM64 (AAPCS64)**.
+- **RASP, Diagnostics & Reproducibility (`COMP-01`, `COMP-02`, `COMP-03`, `COMP-06`, `COMP-07`):** Application-aware RASP callbacks (`[ObfyRaspCallback]`) & cross-profile UTC shelf-life checks (`ShelfLife`, Priority 17); stack-trace decoder (`obfy decode-trace`, Desktop UI, multi-module `[ModuleLabel] ` disambiguation) & remapped private Portable PDBs (`--private-pdb`); zero-dep `Obfy.Attributes` (auto-stripped) + declarative `inclusions.rules`/`exclusions.rules` selectors; `FrameworkAutoExclusionAnalyzer` (EF Core, ASP.NET Core, SignalR, Serialization/RPC, MediatR, AutoMapper, Orleans, LINQ, Avalonia) + pre-flight Reflection Risk Analyzer (`obfy analyze`); and deterministic reproducible builds (`--reproducible`/`--seed` via `ObfyRandom`) + solution-wide `[InternalsVisibleTo]` closure.
+- **Renaming, Anti-RE & XAML/XBF:** Overload induction, `GenericParam`, `renameEntryPoint`, `renameInternalVirtuals`, **`RewriteXaml`** (WPF BAML + embedded `.xaml` + **WinUI `.xbf` v2** via `XbfDocument` + DP/INPC/`[CallerMemberName]`), `UnmanagedStrings`, `InlineStrings`, `cacheStrings`, stateless 4-round ARX constants + multi-level `Int32`/`Int64` MBA, `OutlineMethods`, `ReferenceProxy` CSPRNG layout seeding & dispersal, `AntiMetadataAnalysis`, cross-platform `AntiDebug` + `antiDebugStealth`, `AntiDump` Windows x86/x64/ARM64 `dbghelp`/`dbgcore` + **Windows process DACL (`advapi32!SetSecurityInfo`) & `SetErrorMode`**, `AntiTamper` Authenticode + `verifyInMemoryIl`, and steganographic HMAC-SHA256 watermarking.
+- **Ecosystem & Platforms:** `.NET 11` startup/reference test matrix, Blazor WASM Webcil v0/v1 + Playwright headless browser E2E, `com.obfy.unity` Unity UPM package (`IPreprocessBuildWithReport` / `IPostBuildPlayerScriptDLLs`, Project Settings UI, auto `link.xml`), `Obfy.MSBuild` `PackageReference`, `Obfy.VisualStudio` (VS 2022 17.14+ / 2026 VSIX), `Obfy.VSCode` (`TaskProvider` + commands), and 6-pass `.csproj`-aware Roslyn source mode.
 
 **Weaknesses**
 
-- Even with Dev's Tier-3 VM, multi-RID native host, `SelfContained`, and experimental x64 leaf `NativeOffload`, open generic VM definitions, WinUI `.xbf` v2, POSIX/ARM64 JIT hooks, floating-point/ARM64 `NativeOffload`, and single-file self-contained bundles remain gaps. Licensing and full crash analytics remain out of scope.
-- No .NET 11 scenario test yet (matrix stops at net10.0); competitors shipped full .NET 11 in Oct–Nov 2026
-- Unity Editor integration and end-to-end deployment coverage for Unity Development Player, published Blazor browser apps, and MAUI iOS/Android remain gaps.
-- No MSBuild PackageReference — CI uses `dotnet tool install` / `Exec`, not a build task that cannot be skipped
-- GUI and `VirtualProtect`/JIT-hook method-IL encryption remain Windows-centric (CLI and multi-RID native host build on Ubuntu and macOS)
-- Small public community (9 stars, 2 forks). Unproven on third-party commercial codebases
-- Source mode covers three passes in v2.0.0 and six (`.csproj`-aware) in Dev. Assembly-only features such as virtualization, method encryption, and native offloading still require compiled input.
+- No built-in HWID license/trial DRM SDK (Reactor / ArmDot) and no hosted crash-reporting SaaS (SmartAssembly); client-side RASP/shelf-life is not a license server.
+- No JetBrains Rider plugin (`DX-04` intentionally dropped in favor of VS 2022/2026 VSIX, VS Code, `Obfy.MSBuild`, CLI, and Desktop UI).
+- `COMP-08` enterprise distribution items remain open: EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), publishing `Obfy.MSBuild`/`Obfy.Attributes` on NuGet.org and the VS Code / Visual Studio extensions on Visual Studio Marketplace, an official GitHub Action listing, and cloud CI runners for Unity Development Player and MAUI iOS/Android.
+- WebView2 desktop GUI and managed `VirtualProtect` method-IL decryption remain Windows-only (CLI, 4-RID native hosts, 4-RID JIT hooks, and native C11 VM run cross-platform on Windows, Linux, and macOS).
+- Smaller public community footprint than 20-year-old commercial incumbents.
+- Source mode covers 6 Roslyn passes; assembly-only features (virtualization, method encryption, native offloading, packing) still require compiled input.
 
-**Best for:** Modern .NET teams that want a free, documented obfuscator with more than renaming, and that accept “raise the cost of casual ILSpy/dnSpy” rather than “defeat a motivated reverse engineer.”
+**Best for:** Modern .NET 8–11 teams that want commercial-grade VM, JIT-hook IL encryption, RASP, framework-safe renaming, reproducible builds, and VS/VS Code/MSBuild/Unity tooling at $0 under MIT, with honest expectations about client-side obfuscation.
 
 ---
 
@@ -509,7 +519,7 @@ Still NDepend’s May 2026 pick after testing Dotfuscator, Eazfuscator, Babel, a
 | **Metadata removal** | Yes | — | Yes | — | — | — |
 | **Watermark** | Yes | — | Optional | — | — | — |
 | **Method IL encryption** | Yes | — | — | — | Tamper/encrypt | — |
-| **Unity plugin** | — (Dev generates link.xml) | Community configs | UPM / unitypackage | — | — | — |
+| **Unity plugin** | Yes (`com.obfy.unity` UPM) | Community configs | UPM / unitypackage | — | — | — |
 | **Source (Roslyn) mode** | Yes | — | — | — | — | — |
 | **dotnet tool / NuGet** | Yes | Yes | Yes | — | — | — |
 
@@ -517,7 +527,7 @@ Still NDepend’s May 2026 pick after testing Dotfuscator, Eazfuscator, Babel, a
 
 | Platform | Obfy | Obfuscar | BitMono | JIEJIE.NET | ConfuserEx / forks | LoGiC.NET |
 |----------|:----:|:--------:|:-------:|:----------:|:------------------:|:---------:|
-| **.NET 11** | — (untested) | — (not yet noted) | — (not yet noted) | — | — | — |
+| **.NET 11** | Yes *(main)* | — (not yet noted) | — (not yet noted) | — | — | — |
 | **.NET 10** | Yes | Yes (2.2.49+) | Yes | — | — | — |
 | **.NET 8 / 9** | Yes | Yes | Yes | Yes | — | Claimed historically |
 | **.NET 6 / 7** | Yes | Yes | Yes | Yes | — | Claimed historically |
@@ -626,58 +636,36 @@ Reactor company license is $549 (needed for CI). Eazfuscator site license is $1,
 
 ---
 
-## Gap analysis: what Obfy is missing
+## Gap analysis: what Obfy still has open
 
-### High value, high cost
+Most engineering gaps identified at the v2.0.0 baseline have since shipped on `main` (native C11 VM `vm_core.c`, 4-RID JIT hooks, FP+ARM64 `NativeOffload`, single-file native bundle, WinUI `.xbf` v2 rewriting, RASP/shelf-life, stack-trace decoder + private PDBs, `Obfy.Attributes`, `Obfy.MSBuild`, `Obfy.VisualStudio` VSIX, `Obfy.VSCode`, `com.obfy.unity` UPM, `.NET 11` matrix, Blazor Playwright E2E). Remaining gaps fall into distribution/CI (`COMP-08`) and intentionally out-of-scope ISV add-ons:
 
-| Feature | Difficulty | Value | Who has it | Notes |
-|---------|------------|-------|------------|-------|
-| **Broader VM coverage** | Very high | High | Reactor, Babel Ultimate, Eazfuscator, ArmDot | **Dev (`e462c1a`)** ships Tier-3 polymorphic Approach-B VM (12 decoy traps, EH, `switch`, closed generics, structs, `byref`, static dispatch on all 4 profiles). Open generic definitions and dynamic reflection remain outside scope. |
-| **MSBuild PackageReference** | Medium | High | Eazfuscator, ArmDot, Babel Ultimate, BitMono.Integration | Tool install is restored; an in-build task is still a separate product. |
-
-### Medium value
+### Open (`COMP-08` & mobile/player CI)
 
 | Feature | Difficulty | Value | Who has it | Notes |
 |---------|------------|-------|------------|-------|
-| **.NET 11 scenario coverage** | Low | Medium | SmartAssembly, Reactor, Babel, Eazfuscator, ArmDot, DNGuard | .NET 11 is GA (Nov 2026). Obfy’s matrix stops at net10.0; add a net11.0 protected-startup job before claiming support. |
-| **Pre-JIT / other RIDs / self-contained packing** | Very high | Medium | Reactor (native EXE + Pre-JIT), ArmDot (BoxedApp), DNGuard | **Dev (`e462c1a`)** adds multi-RID `Obfy.NativeHost` (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), `SelfContained` (`dotnet_root`), `JitHookMethodEncryption` (`win-x64`), and opt-in Pre-JIT x64 leaf `NativeOffload`. Remaining stretch: POSIX/ARM64 JIT hooks, FP/ARM64 `NativeOffload`, single-file self-contained bundle. |
-| **First-class Unity Editor / UPM** | Medium | Medium | BitMono (UPM), Eazfuscator, Reactor, ArmDot | Dev adds lifecycle and serialization exclusions and `link.xml` output (`UnityLinkXmlGenerator`). Editor integration remains open. |
-| **Linux/macOS as a supported host** | Medium | Medium | Obfuscar, BitMono, ArmDot, Babel Ultimate, Eazfuscator 2026, Dotfuscator CLI | CLI and `linux-x64`/`osx-arm64` native hosts build/test on Ubuntu and macOS; `AntiDebug` runs cross-platform. GUI and `VirtualProtect`/JIT-hook method-IL encryption remain Windows-only. |
-| **XAML-aware renaming (WPF/MAUI)** | Medium | Medium | Dotfuscator, Eazfuscator | **Dev (`e462c1a`)** adds opt-in **`RewriteXaml`** (full BAML + embedded `.xaml` + `[XmlnsDefinition]` + DP/INPC/`[CallerMemberName]` rewriting). WinUI `.xbf` v2 stays on `preserveXaml`/exclusions. |
+| **EV/OV Authenticode signing & Marketplace publishing (`COMP-08`)** | Medium | High | Reactor, Dotfuscator, SmartAssembly, Eazfuscator | Sign `ObfySetup`, CLI, and `Obfy.NativeHost`; publish `Obfy.MSBuild`/`Obfy.Attributes` on NuGet.org, `Obfy.VSCode`/`Obfy.VisualStudio` on Marketplace, and official GitHub Action listing. |
+| **Mobile MAUI (iOS/Android) & hosted Unity player CI** | Medium | Medium | Dotfuscator (MAUI), Reactor / Eazfuscator (Unity) | Windows MAUI, Blazor WASM Playwright E2E, and `com.obfy.unity` Roslyn + E2E tests run in CI; hosted Unity Development Player and iOS/Android device jobs require macOS Xcode / Android SDK / Unity Editor runners. |
+| **Linux/macOS GUI** | Medium | Low–Medium | ArmDot, Eazfuscator | CLI, 4-RID native hosts, 4-RID JIT hooks, and native C11 VM run cross-platform; desktop GUI stays Windows WebView2. |
 
-### Low priority / out of scope
+### Out of scope (adjacent ISV products)
 
 | Feature | Difficulty | Value | Notes |
 |---------|------------|-------|-------|
-| **License management / HWID** | High | Low for an OSS obfuscator | Reactor, ArmDot, Babel Licensing, DNGuard. Separate product. |
-| **Error reporting** | High | Low | SmartAssembly’s reason to exist. Use Sentry/AppCenter. |
-| **RASP** | High | Medium for mobile/games | Dotfuscator’s enterprise wedge. |
+| **License management / HWID DRM** | High | Low for an OSS obfuscator | Reactor, ArmDot, Babel Licensing, DNGuard. Separate product (Obfy offers UTC `ShelfLife` expiry only). |
+| **Hosted error / crash reporting SaaS** | High | Low | SmartAssembly’s reason to exist. Pair Sentry/Application Insights with `obfy decode-trace` + private PDBs. |
+| **JetBrains Rider native plugin** | Low–Medium | Low | Intentionally dropped (`DX-04`); VS 2022/2026 VSIX, VS Code, `Obfy.MSBuild`, and CLI cover IDE/CI workflows. |
+| **Kernel-mode anti-dump / anti-cheat driver** | Very high | Out of scope | Obfy hardens user-mode boundaries (Windows process DACL + `SetErrorMode` + `RLIMIT_CORE=0` / `PR_SET_DUMPABLE=0`). |
 
 ---
 
 ## Recommendations for Obfy development
 
-Aligned with [Roadmap.md](Roadmap.md). Competitive pressure, not a commitment.
+Aligned with [Roadmap.md](Roadmap.md) (`COMP-08`).
 
-### Near term (adoption, not protection ceiling)
-
-1. **.NET 11 scenario job** — add a net11.0 `ProtectedConsoleStartupTests` target so the platform table can state .NET 11 honestly; competitors all shipped it in Oct–Nov 2026.
-2. **MSBuild PackageReference** — `dotnet tool install` covers CI; an in-graph obfuscate task (Eazfuscator-style) is still missing.
-3. **Keep Linux/macOS CLI honest** — `linux-cli` and `macos-cli` already run `Obfy.Console.Tests`. Do not claim GUI or Windows-only method-IL/JIT-hook decryption on Linux/macOS (native packing now supports `linux-x64` and `osx-arm64` hosts via `build.sh` / `hostPath`).
-4. **VS Code beyond the stub** (TaskProvider + marketplace), already on the roadmap as DX-03.
-
-### Medium term (platform)
-
-5. Run protected Unity players and published Blazor Webcil apps in CI. Verify serialization, component binding and linker behavior before expanding platform claims.
-6. MAUI iOS/Android tests before claiming MAUI.
-7. WinUI `.xbf` v2 resource rewriting if WinUI 3 users need parity with WPF/MAUI `RewriteXaml`.
-
-### Long term (protection ceiling)
-
-8. **VM & native hardening verification** — keep validating Tier-3 VM (EH, generics, `byref`, structs), `win-x64` JIT hooks, and experimental x64 `NativeOffload` across published builds and major .NET upgrades before expanding to POSIX/ARM64 JIT hooks or FP/ARM64 offloading.
-9. **Single-file self-contained native bundle** — `SelfContained` (`dotnet_root` / `runtime/`), multi-RID `Obfy.NativeHost`, and x64 leaf `NativeOffload` are done on `main`; only pursue single-file bundling if deployment demand justifies it.
-
-Do not chase licensing, crash reporting, or RASP. Those are adjacent products (Reactor/ArmDot, SmartAssembly, Dotfuscator).
+1. **Ship `COMP-08` distribution & trust:** EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), NuGet.org publication of `Obfy.MSBuild` and `Obfy.Attributes`, Visual Studio Marketplace publication of `Obfy.VisualStudio` and `Obfy.VSCode`, and official GitHub Action listing.
+2. **Add hosted Unity Development Player & MAUI iOS/Android CI** when runner/toolchain budget permits, keeping current platform claims honest until those jobs run.
+3. **Keep out-of-scope boundaries firm:** Do not chase HWID DRM licensing, hosted crash-reporting SaaS, or kernel drivers — those are separate products.
 
 ---
 
@@ -708,13 +696,11 @@ The December 2026 .NET obfuscator market has three honest tiers:
 2. **Conventional protection (free or cheap):** Obfy (free), BitMono (free, decompiler-hostile), Eazfuscator ($399), Babel Enterprise (€350). Rename + strings + CF + some anti-*. This is what most applications actually need.
 3. **Commercial specializations.** Consider Reactor for licensing and virtualization, ArmDot for Linux builds with licensing, Babel Ultimate for a managed VM on Linux CI, Dotfuscator for RASP and SmartAssembly for crash reporting.
 
-The Oct–Nov 2026 cycle was a **.NET 11 wave**: SmartAssembly, .NET Reactor, Babel, Eazfuscator, ArmDot, and DNGuard all shipped full .NET 11 support (Dotfuscator had not stated it yet). Obfy reached v2.0.0 (Store live, native packing now default), but its scenario matrix still stops at net10.0 — adding a net11.0 job is the clearest near-term parity gap.
+The Oct–Nov 2026 cycle was a **.NET 11 wave** across commercial tools. With `v2.1.0`, `COMP-01`–`COMP-07`, `Obfy.VisualStudio`, and `com.obfy.unity` on `main`, Obfy closed the technical feature gap — moving from **9.0 / 15** (v2.0.0) to **14.0 / 15 (#2 outright)** on the original rubric and **23.0 / 24 (#1)** on the extended 2026 rubric in [`docs/Commercial-Comparison.html`](Commercial-Comparison.html).
 
-Obfy leads the open-source feature count. Its commercial comparison score is most constrained by platform evidence and build integration. Dev improves Blazor and Unity coverage while retaining a partial VM rating.
+**Use Obfy** when you want MIT-licensed, documented, modern .NET 8–11 obfuscation with a native C11 VM, 4-RID JIT hooks, RASP callbacks, framework-safe analysis, reproducible builds, and VS/VS Code/MSBuild/Unity tooling at $0.
 
-**Use Obfy** when you want MIT-licensed, documented, modern-.NET obfuscation with a desktop UI, and your threat model is casual reverse engineering.
-
-**Evaluate alternatives** if you require built-in licensing, crash analytics, enterprise RASP, single-file self-contained native bundling, WinUI `.xbf` v2 rewriting, POSIX/ARM64 JIT hooks, or a Unity Editor workflow.
+**Evaluate alternatives** if you require built-in HWID DRM licensing, hosted crash-analytics SaaS, a JetBrains Rider plugin, vendor-backed mobile MAUI iOS/Android RASP, or EV-signed commercial SLA support (`COMP-08`).
 
 ---
 
@@ -771,10 +757,11 @@ The review compared `v2.0.0` with `main` (`e462c1a`, Waves 1–12C, all 45/45 `O
 
 ### Obfy product docs (this repo)
 
+- [Commercial-Comparison.html](Commercial-Comparison.html) — interactive HTML comparison (15-pt & 24-pt scoreboards, 38-row matrix, 5-year TCO calculator)
 - [Techniques.md](Techniques.md) — what each Obfy pass actually does
-- [Roadmap.md](Roadmap.md) — shipped vs remaining VM / Pre-JIT packing / platform tests
+- [Roadmap.md](Roadmap.md) — shipped vs remaining `COMP-08` & platform items
 - [Platforms.md](Platforms.md) — runtime profiles
 
 ---
 
-*Last updated: 4 December 2026. GitHub statistics sampled the same day via the GitHub REST API. Vendor versions/prices sampled 4 December 2026; gated or quote-only prices retained from the September sample and flagged inline.*
+*Last updated: 29 December 2026 (Obfy `main` through `v2.1.0` + `COMP-01`–`COMP-07` + `Obfy.VisualStudio` + `com.obfy.unity`). GitHub statistics and vendor versions/prices retain their 4 December 2026 sampling baseline (gated or quote-only prices retained from September and flagged inline).*

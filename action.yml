@@ -1,0 +1,512 @@
+name: 'Obfy .NET Obfuscator'
+description: 'Obfuscate .NET assemblies, solutions, projects, and C# source files or run pre-flight reflection risk analysis with Obfy.'
+author: 'Obfy Contributors'
+
+branding:
+  icon: 'shield'
+  color: 'blue'
+
+inputs:
+  input:
+    description: 'Path(s) to assembly (.dll, .exe, .wasm), .csproj, .sln, .slnx, or .cs source file(s). Accepts newline- or space-separated paths (quote paths containing spaces when multiple paths share a line).'
+    required: true
+  output:
+    description: 'Output file or directory path (--output).'
+    required: false
+  config:
+    description: 'Path to an obfy.json configuration file (--config).'
+    required: false
+  level:
+    description: 'Protection preset level (Minimal, Standard, Aggressive, Custom; Basic and Maximum are accepted as aliases for Minimal and Aggressive).'
+    required: false
+  analyze:
+    description: 'Run obfy analyze pre-flight reflection and framework compatibility analysis instead of obfuscation.'
+    required: false
+    default: 'false'
+  closed-set:
+    description: 'Enable closed-set multi-assembly renaming mode (passes --closed-set when supported by the CLI; Obfy also enables closed-set automatically for solutions, projects, and multi-assembly inputs).'
+    required: false
+    default: 'false'
+  reproducible:
+    description: 'Enable deterministic reproducible builds (--reproducible).'
+    required: false
+    default: 'false'
+  seed:
+    description: 'Explicit deterministic seed value for reproducible builds (--seed; implies --reproducible).'
+    required: false
+  map:
+    description: 'Path to write the symbol map JSON file (--map).'
+    required: false
+  report:
+    description: 'Path to write the obfuscation report (--report) or analysis report (--output in analyze mode).'
+    required: false
+  obfy-version:
+    description: "NuGet version of the Obfy .NET tool to install when cli-path is not set. Use 'latest' for the newest release or 'installed' to use an existing obfy binary on PATH."
+    required: false
+    default: 'latest'
+  cli-path:
+    description: 'Optional path to an existing obfy executable or obfy.dll (invoked via dotnet). Skips NuGet installation when set.'
+    required: false
+  working-directory:
+    description: 'Working directory for resolving relative paths and running Obfy.'
+    required: false
+    default: '.'
+  extra-args:
+    description: 'Additional CLI flags appended verbatim (tokenized respecting quotes, without shell evaluation).'
+    required: false
+
+outputs:
+  exit-code:
+    description: 'Exit code returned by the Obfy CLI.'
+    value: ${{ steps.run-obfy.outputs.exit-code }}
+  map-path:
+    description: 'Resolved absolute path to the generated symbol map JSON file, if created.'
+    value: ${{ steps.run-obfy.outputs.map-path }}
+  report-path:
+    description: 'Resolved absolute path to the generated obfuscation or analysis report file, if created.'
+    value: ${{ steps.run-obfy.outputs.report-path }}
+
+runs:
+  using: 'composite'
+  steps:
+    - id: run-obfy
+      name: Run Obfy
+      shell: pwsh
+      env:
+        INPUT_INPUT: ${{ inputs.input }}
+        INPUT_OUTPUT: ${{ inputs.output }}
+        INPUT_CONFIG: ${{ inputs.config }}
+        INPUT_LEVEL: ${{ inputs.level }}
+        INPUT_ANALYZE: ${{ inputs.analyze }}
+        INPUT_CLOSED_SET: ${{ inputs.closed-set }}
+        INPUT_REPRODUCIBLE: ${{ inputs.reproducible }}
+        INPUT_SEED: ${{ inputs.seed }}
+        INPUT_MAP: ${{ inputs.map }}
+        INPUT_REPORT: ${{ inputs.report }}
+        INPUT_OBFY_VERSION: ${{ inputs.obfy-version }}
+        INPUT_CLI_PATH: ${{ inputs.cli-path }}
+        INPUT_WORKING_DIRECTORY: ${{ inputs.working-directory }}
+        INPUT_EXTRA_ARGS: ${{ inputs.extra-args }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $PSNativeCommandUseErrorActionPreference = $false
+
+        function ConvertTo-ActionBool {
+            param([string]$Value)
+            if ([string]::IsNullOrWhiteSpace($Value)) {
+                return $false
+            }
+            return $Value.Trim().Equals('true', [System.StringComparison]::OrdinalIgnoreCase)
+        }
+
+        function Write-ActionOutputs {
+            param(
+                [int]$ExitCode,
+                [string]$MapPath,
+                [string]$ReportPath
+            )
+            if (-not [string]::IsNullOrEmpty($env:GITHUB_OUTPUT)) {
+                $safeMap = if ($null -eq $MapPath) { '' } else { $MapPath -replace '[\r\n]+', '' }
+                $safeReport = if ($null -eq $ReportPath) { '' } else { $ReportPath -replace '[\r\n]+', '' }
+                $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+                $lines = [string[]]@(
+                    "exit-code=$ExitCode",
+                    "map-path=$safeMap",
+                    "report-path=$safeReport"
+                )
+                [System.IO.File]::AppendAllLines($env:GITHUB_OUTPUT, $lines, $utf8NoBom)
+            }
+        }
+
+        function Split-QuotedTokens {
+            param([string]$Text)
+            $tokens = [System.Collections.Generic.List[string]]::new()
+            if ([string]::IsNullOrWhiteSpace($Text)) {
+                return $tokens
+            }
+
+            $current = [System.Text.StringBuilder]::new()
+            $quote = [char]0
+            $hasToken = $false
+            $length = $Text.Length
+
+            for ($i = 0; $i -lt $length; $i++) {
+                $ch = $Text[$i]
+                if ($quote -ne [char]0) {
+                    if ($ch -eq '\' -and $quote -eq '"' -and ($i + 1) -lt $length -and $Text[$i + 1] -eq '"') {
+                        [void]$current.Append('"')
+                        $i++
+                    }
+                    elseif ($ch -eq $quote) {
+                        $quote = [char]0
+                    }
+                    else {
+                        [void]$current.Append($ch)
+                    }
+                    $hasToken = $true
+                }
+                else {
+                    if ($ch -eq '"' -or $ch -eq "'") {
+                        $quote = $ch
+                        $hasToken = $true
+                    }
+                    elseif ([char]::IsWhiteSpace($ch)) {
+                        if ($hasToken) {
+                            $tokens.Add($current.ToString())
+                            [void]$current.Clear()
+                            $hasToken = $false
+                        }
+                    }
+                    else {
+                        [void]$current.Append($ch)
+                        $hasToken = $true
+                    }
+                }
+            }
+
+            if ($hasToken) {
+                $tokens.Add($current.ToString())
+            }
+
+            return $tokens
+        }
+
+        function Split-InputPaths {
+            param([string]$RawInput)
+            $paths = [System.Collections.Generic.List[string]]::new()
+            if ([string]::IsNullOrWhiteSpace($RawInput)) {
+                return $paths
+            }
+
+            foreach ($rawLine in ($RawInput -split '\r?\n')) {
+                $trimmed = $rawLine.Trim()
+                if ([string]::IsNullOrEmpty($trimmed)) {
+                    continue
+                }
+
+                if (-not ($trimmed.Contains('"') -or $trimmed.Contains("'")) -and (Test-Path -LiteralPath $trimmed)) {
+                    $paths.Add($trimmed)
+                    continue
+                }
+
+                foreach ($token in (Split-QuotedTokens -Text $trimmed)) {
+                    if (-not [string]::IsNullOrWhiteSpace($token)) {
+                        $paths.Add($token)
+                    }
+                }
+            }
+
+            return $paths
+        }
+
+        function Resolve-ObfyLevel {
+            param([string]$RawLevel)
+            if ([string]::IsNullOrWhiteSpace($RawLevel)) {
+                return ''
+            }
+
+            $trimmed = $RawLevel.Trim()
+            switch ($trimmed.ToLowerInvariant()) {
+                'basic' { return 'minimal' }
+                'maximum' { return 'aggressive' }
+                default { return $trimmed }
+            }
+        }
+
+        $initialDir = (Get-Location).Path
+        $rawInput = if ($null -eq $env:INPUT_INPUT) { '' } else { $env:INPUT_INPUT }
+        $output = if ($null -eq $env:INPUT_OUTPUT) { '' } else { $env:INPUT_OUTPUT.Trim() }
+        $config = if ($null -eq $env:INPUT_CONFIG) { '' } else { $env:INPUT_CONFIG.Trim() }
+        $resolvedLevel = Resolve-ObfyLevel -RawLevel $env:INPUT_LEVEL
+        $analyze = ConvertTo-ActionBool -Value $env:INPUT_ANALYZE
+        $closedSet = ConvertTo-ActionBool -Value $env:INPUT_CLOSED_SET
+        $reproducible = ConvertTo-ActionBool -Value $env:INPUT_REPRODUCIBLE
+        $seed = if ($null -eq $env:INPUT_SEED) { '' } else { $env:INPUT_SEED.Trim() }
+        $map = if ($null -eq $env:INPUT_MAP) { '' } else { $env:INPUT_MAP.Trim() }
+        $report = if ($null -eq $env:INPUT_REPORT) { '' } else { $env:INPUT_REPORT.Trim() }
+        $obfyVersion = if ([string]::IsNullOrWhiteSpace($env:INPUT_OBFY_VERSION)) { 'latest' } else { $env:INPUT_OBFY_VERSION.Trim() }
+        $rawCliPath = if ($null -eq $env:INPUT_CLI_PATH) { '' } else { $env:INPUT_CLI_PATH.Trim() }
+        $workDir = if ([string]::IsNullOrWhiteSpace($env:INPUT_WORKING_DIRECTORY)) { '.' } else { $env:INPUT_WORKING_DIRECTORY.Trim() }
+        $rawExtraArgs = if ($null -eq $env:INPUT_EXTRA_ARGS) { '' } else { $env:INPUT_EXTRA_ARGS }
+
+        $resolvedWorkDir = [System.IO.Path]::GetFullPath($workDir, $initialDir)
+        if (-not (Test-Path -LiteralPath $resolvedWorkDir -PathType Container)) {
+            Write-Host "::error::Working directory not found: $resolvedWorkDir"
+            Write-ActionOutputs -ExitCode 1 -MapPath '' -ReportPath ''
+            exit 1
+        }
+
+        $resolvedCliPath = ''
+        if (-not [string]::IsNullOrEmpty($rawCliPath)) {
+            if ([System.IO.Path]::IsPathRooted($rawCliPath)) {
+                $resolvedCliPath = $rawCliPath
+            }
+            else {
+                $fromInitial = [System.IO.Path]::GetFullPath($rawCliPath, $initialDir)
+                $fromWorkDir = [System.IO.Path]::GetFullPath($rawCliPath, $resolvedWorkDir)
+                if (Test-Path -LiteralPath $fromInitial -PathType Leaf) {
+                    $resolvedCliPath = $fromInitial
+                }
+                else {
+                    $resolvedCliPath = $fromWorkDir
+                }
+            }
+        }
+
+        $exitCode = 1
+        $resolvedMapPath = ''
+        $resolvedReportPath = ''
+
+        Push-Location -LiteralPath $resolvedWorkDir
+        try {
+            $inputPaths = Split-InputPaths -RawInput $rawInput
+            if ($inputPaths.Count -eq 0) {
+                Write-Host "::error::Input 'input' must specify at least one file path."
+                Write-ActionOutputs -ExitCode 1 -MapPath '' -ReportPath ''
+                exit 1
+            }
+
+            $toolExe = ''
+            [string[]]$toolPrefix = @()
+
+            if (-not [string]::IsNullOrEmpty($resolvedCliPath)) {
+                if (-not (Test-Path -LiteralPath $resolvedCliPath -PathType Leaf)) {
+                    Write-Host "::error::Specified cli-path was not found: $resolvedCliPath"
+                    Write-ActionOutputs -ExitCode 1 -MapPath '' -ReportPath ''
+                    exit 1
+                }
+
+                if ($resolvedCliPath.EndsWith('.dll', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $toolExe = 'dotnet'
+                    $toolPrefix = @($resolvedCliPath)
+                }
+                else {
+                    $toolExe = $resolvedCliPath
+                    $toolPrefix = @()
+                }
+            }
+            elseif ($obfyVersion.Equals('installed', [System.StringComparison]::OrdinalIgnoreCase)) {
+                $existingCmd = Get-Command -Name 'obfy' -ErrorAction SilentlyContinue
+                if ($null -eq $existingCmd) {
+                    Write-Host "::error::Obfy CLI was not found on PATH while obfy-version is set to 'installed'."
+                    Write-ActionOutputs -ExitCode 1 -MapPath '' -ReportPath ''
+                    exit 1
+                }
+                $toolExe = $existingCmd.Source
+                $toolPrefix = @()
+            }
+            else {
+                $tempRoot = if (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+                    $env:RUNNER_TEMP
+                }
+                else {
+                    [System.IO.Path]::GetTempPath()
+                }
+                $toolDir = Join-Path $tempRoot 'obfy-tool'
+                $exeName = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'obfy.exe' } else { 'obfy' }
+                $installedExe = Join-Path $toolDir $exeName
+                $markerFile = Join-Path $toolDir '.obfy-action-version'
+
+                $alreadyMatches = $false
+                if ((Test-Path -LiteralPath $installedExe -PathType Leaf) -and (Test-Path -LiteralPath $markerFile -PathType Leaf)) {
+                    $cachedVersion = (Get-Content -LiteralPath $markerFile -Raw).Trim()
+                    if (-not $obfyVersion.Equals('latest', [System.StringComparison]::OrdinalIgnoreCase) -and
+                        $cachedVersion.Equals($obfyVersion, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $alreadyMatches = $true
+                    }
+                }
+
+                if (-not $alreadyMatches) {
+                    New-Item -ItemType Directory -Path $toolDir -Force | Out-Null
+                    $toolVerb = if (Test-Path -LiteralPath $installedExe -PathType Leaf) { 'update' } else { 'install' }
+                    $installArgs = [System.Collections.Generic.List[string]]::new()
+                    $installArgs.Add('tool')
+                    $installArgs.Add($toolVerb)
+                    $installArgs.Add('--tool-path')
+                    $installArgs.Add($toolDir)
+                    $installArgs.Add('Obfy')
+                    if (-not $obfyVersion.Equals('latest', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $installArgs.Add('--version')
+                        $installArgs.Add($obfyVersion)
+                    }
+
+                    & dotnet @($installArgs.ToArray())
+                    $installExit = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+                    if ($installExit -ne 0) {
+                        if ($toolVerb -eq 'install' -and (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+                            Write-Host "Obfy tool is already installed at $installedExe; continuing with existing installation."
+                        }
+                        else {
+                            Write-Host "::error::Failed to $toolVerb Obfy tool (version '$obfyVersion', exit code $installExit)."
+                            Write-ActionOutputs -ExitCode $installExit -MapPath '' -ReportPath ''
+                            exit $installExit
+                        }
+                    }
+                    else {
+                        $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+                        [System.IO.File]::WriteAllText($markerFile, $obfyVersion, $utf8NoBom)
+                    }
+                }
+
+                if (-not (Test-Path -LiteralPath $installedExe -PathType Leaf)) {
+                    Write-Host "::error::Obfy executable was not found after installation at: $installedExe"
+                    Write-ActionOutputs -ExitCode 1 -MapPath '' -ReportPath ''
+                    exit 1
+                }
+
+                $toolExe = $installedExe
+                $toolPrefix = @()
+            }
+
+            $extraTokens = Split-QuotedTokens -Text $rawExtraArgs
+            $cliArgs = [System.Collections.Generic.List[string]]::new()
+
+            if ($analyze) {
+                $cliArgs.Add('analyze')
+                foreach ($path in $inputPaths) {
+                    $cliArgs.Add($path)
+                }
+                if (-not [string]::IsNullOrEmpty($config)) {
+                    $cliArgs.Add('--config')
+                    $cliArgs.Add($config)
+                }
+                if (-not [string]::IsNullOrEmpty($resolvedLevel)) {
+                    $cliArgs.Add('--level')
+                    $cliArgs.Add($resolvedLevel)
+                }
+
+                $analyzeOutput = if (-not [string]::IsNullOrEmpty($report)) {
+                    $report
+                }
+                elseif (-not [string]::IsNullOrEmpty($output)) {
+                    $output
+                }
+                else {
+                    ''
+                }
+
+                if (-not [string]::IsNullOrEmpty($analyzeOutput)) {
+                    $cliArgs.Add('--output')
+                    $cliArgs.Add($analyzeOutput)
+                    $hasExplicitFormat = $extraTokens.Contains('--format') -or $extraTokens.Contains('-f')
+                    if (-not $hasExplicitFormat -and $analyzeOutput.EndsWith('.json', [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $cliArgs.Add('--format')
+                        $cliArgs.Add('json')
+                    }
+                }
+
+                foreach ($token in $extraTokens) {
+                    $cliArgs.Add($token)
+                }
+            }
+            else {
+                foreach ($path in $inputPaths) {
+                    $cliArgs.Add($path)
+                }
+                if (-not [string]::IsNullOrEmpty($output)) {
+                    $cliArgs.Add('--output')
+                    $cliArgs.Add($output)
+                }
+                if (-not [string]::IsNullOrEmpty($config)) {
+                    $cliArgs.Add('--config')
+                    $cliArgs.Add($config)
+                }
+                if (-not [string]::IsNullOrEmpty($resolvedLevel)) {
+                    $cliArgs.Add('--level')
+                    $cliArgs.Add($resolvedLevel)
+                }
+                if ($closedSet) {
+                    $helpText = (& $toolExe @($toolPrefix + @('--help')) 2>&1 | Out-String)
+                    if ($helpText -match '(?<!\S)--closed-set(?!\S)') {
+                        $cliArgs.Add('--closed-set')
+                    }
+                    else {
+                        Write-Host 'Note: Obfy enables closed-set renaming automatically for solutions, projects, and multi-assembly inputs.'
+                    }
+                }
+                if ($reproducible) {
+                    $cliArgs.Add('--reproducible')
+                }
+                if (-not [string]::IsNullOrEmpty($seed)) {
+                    $cliArgs.Add('--seed')
+                    $cliArgs.Add($seed)
+                }
+                if (-not [string]::IsNullOrEmpty($map)) {
+                    $cliArgs.Add('--map')
+                    $cliArgs.Add($map)
+                }
+                if (-not [string]::IsNullOrEmpty($report)) {
+                    $cliArgs.Add('--report')
+                    $cliArgs.Add($report)
+                }
+                foreach ($token in $extraTokens) {
+                    $cliArgs.Add($token)
+                }
+            }
+
+            $allArgs = [string[]]@($toolPrefix + $cliArgs.ToArray())
+            & $toolExe @allArgs
+            $exitCode = if ($null -eq $LASTEXITCODE) { 0 } else { [int]$LASTEXITCODE }
+
+            $currentDir = (Get-Location).Path
+            if (-not $analyze -and -not [string]::IsNullOrEmpty($map)) {
+                $candidateMap = [System.IO.Path]::GetFullPath($map, $currentDir)
+                if (Test-Path -LiteralPath $candidateMap -PathType Leaf) {
+                    $resolvedMapPath = $candidateMap
+                }
+            }
+
+            $reportTarget = if ($analyze) {
+                if (-not [string]::IsNullOrEmpty($report)) { $report }
+                elseif (-not [string]::IsNullOrEmpty($output)) { $output }
+                else { '' }
+            }
+            else {
+                $report
+            }
+
+            if (-not [string]::IsNullOrEmpty($reportTarget)) {
+                $candidateReport = [System.IO.Path]::GetFullPath($reportTarget, $currentDir)
+                if (Test-Path -LiteralPath $candidateReport -PathType Leaf) {
+                    $resolvedReportPath = $candidateReport
+                }
+            }
+
+            if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_STEP_SUMMARY)) {
+                $modeLabel = if ($analyze) { 'Analyze (pre-flight)' } else { 'Obfuscate' }
+                $statusLabel = if ($exitCode -eq 0) { 'Succeeded' } else { "Failed (exit code $exitCode)" }
+                $summaryLines = [System.Collections.Generic.List[string]]::new()
+                $summaryLines.Add('### Obfy Summary')
+                $summaryLines.Add('')
+                $summaryLines.Add('| Field | Value |')
+                $summaryLines.Add('| --- | --- |')
+                $summaryLines.Add("| Mode | $modeLabel |")
+                $summaryLines.Add("| Status | $statusLabel |")
+                $summaryLines.Add("| Inputs | $($inputPaths.Count) |")
+                if (-not [string]::IsNullOrEmpty($config)) {
+                    $summaryLines.Add("| Config | ``$config`` |")
+                }
+                if (-not [string]::IsNullOrEmpty($resolvedLevel)) {
+                    $summaryLines.Add("| Level | ``$resolvedLevel`` |")
+                }
+                if (-not $analyze -and ($reproducible -or -not [string]::IsNullOrEmpty($seed))) {
+                    $reproDisplay = if (-not [string]::IsNullOrEmpty($seed)) { 'enabled (custom seed)' } else { 'enabled' }
+                    $summaryLines.Add("| Reproducible | $reproDisplay |")
+                }
+                if (-not [string]::IsNullOrEmpty($resolvedMapPath)) {
+                    $summaryLines.Add("| Symbol Map | ``$resolvedMapPath`` |")
+                }
+                if (-not [string]::IsNullOrEmpty($resolvedReportPath)) {
+                    $summaryLines.Add("| Report | ``$resolvedReportPath`` |")
+                }
+                $summaryLines.Add('')
+                $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+                [System.IO.File]::AppendAllLines($env:GITHUB_STEP_SUMMARY, $summaryLines.ToArray(), $utf8NoBom)
+            }
+
+            Write-ActionOutputs -ExitCode $exitCode -MapPath $resolvedMapPath -ReportPath $resolvedReportPath
+            exit $exitCode
+        }
+        finally {
+            Pop-Location
+        }

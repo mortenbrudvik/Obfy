@@ -84,7 +84,7 @@ Source mode runs **6 Roslyn passes** (`SourceStringEncryptor`, `SourceConstantEn
 |----|---------|----------|--------|-------|--------|
 | DX-01 | WebView2 + React hybrid desktop application | P1 | Medium | High | ✅ Done |
 | DX-02 | Visual Studio extension | P1 | Medium | High | ✅ Done (`Src/Obfy.VisualStudio`: modern out-of-process `VisualStudio.Extensibility` VSIX for Visual Studio 2022 17.14+ / 2026 with **Tools → Obfy** commands for Obfuscate Solution, Reproducible Build, Analyze Reflection Risks, and Generate `obfy.json`, built & verified as `.vsix` in CI) |
-| DX-04 | JetBrains Rider plugin | P2 | Low | Medium | Removed (dropped for good; it was never published to a marketplace or attached to a release) |
+| DX-04 | JetBrains Rider plugin | P2 | Low | Medium | ✅ Done (`Src/Obfy.Rider`: Kotlin/Gradle IntelliJ Platform plugin for Rider 2024.3–2026.x+ synced to `version.json`, with Solution Explorer + Tools menu actions for Obfuscate, Reproducible Build, Analyze Reflection Risks, Toggle Post-Build, and Settings dialog; 28 JUnit tests + `Obfy.Rider-*.zip` built in CI) |
 | DX-05 | Configuration wizard | P2 | Low | Medium | ✅ Done |
 | DX-03 | VS Code extension | P2 | Low | Medium | ✅ Done (`Src/Obfy.VSCode`: `obfy` `TaskProvider`, commands, settings, JSON schema, `$obfy` problem matcher, CI tests; Marketplace listing optional) |
 | DX-06 | Real-time preview | P3 | High | Medium | ✅ Done (post-run ILSpy preview in desktop Results tab) |
@@ -202,7 +202,7 @@ Gap analysis against the top commercial .NET obfuscators (**.NET Reactor**, **Ba
 | COMP-05 | VM coverage expansion (`.ctor`, `Nullable<T>`, `nint`/`nuint`, open generics, `filter` EH, rolling per-instruction keystream) & generic method IL encryption | P1 | High | Very High | ✅ Done |
 | COMP-06 | Application-aware RASP check callbacks (custom user handlers on debug/tamper detection) & opt-in shelf-life/expiration checks | P2 | Medium | Medium | ✅ Done |
 | COMP-07 | Deterministic reproducible-build mode (`--seed` / `reproducible: true`) & solution-wide `.sln`/`.slnx` `[InternalsVisibleTo]` closure + merged symbol maps | P2 | Medium | Medium | ✅ Done |
-| COMP-08 | Enterprise distribution & trust: EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), published `Obfy.MSBuild`/`Obfy.Attributes` on NuGet, VS Code `.vsix` on Marketplace, official GitHub Action, and real Unity/MAUI iOS+Android CI | P2 | Medium | High | Open |
+| COMP-08 | Enterprise distribution & trust: EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), published `Obfy.MSBuild`/`Obfy.Attributes` on NuGet, VS/Rider/VS Code marketplace listings, official GitHub Action (`action.yml` ✅ Done), and hosted Unity/MAUI iOS+Android CI | P2 | Medium | High | Partial (`action.yml` + `docs/GitHub-Action.md` + contract tests done; external signing/marketplace publishing open) |
 
 ---
 

@@ -8,6 +8,7 @@ Install the CLI as a .NET tool (`dotnet tool install --global Obfy`) or via the 
 
 ```
 obfy <input>... [options]
+obfy analyze <input>... [options]
 obfy decode-trace --map <path>... [options]
 obfy config generate [options]
 obfy config wizard [options]
@@ -42,13 +43,15 @@ obfy <input>... [options]
 | `--anti-debug` | | Enable cross-platform anti-debugging protection (`kernel32`/`ntdll` on Windows, `/proc/self/status` `TracerPid` on Linux, guarded 64-bit `sysctl` `P_TRACED` on macOS, managed `Debugger`, profiler/`DOTNET_STARTUP_HOOKS`, optional `antiDebugStealth` via config) | Off |
 | `--anti-tamper` | | Enable anti-tamper protection | Off |
 | `--anti-decompiler` | | Enable anti-decompiler protection | Off |
-| `--anti-dump` | | Enable anti-dump (expanded PE wipe + atomic in-process `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch, Windows x86/x64/ARM64) | Off |
+| `--anti-dump` | | Enable anti-dump (expanded PE wipe + atomic in-process `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch + Windows process DACL hardening & `SetErrorMode`, Windows x86/x64/ARM64) | Off |
 | `--watermark-id <id>` | | Enable watermarking and set `watermark.id` (trimmed; whitespace-only is an error) | Off |
-| `--virtualize` | | Enable Tier-3 polymorphic Approach-B IL virtualization (12 decoy traps, EH, `switch`, closed generics, structs, `byref`, encrypted pools, 8 superoperators; runs via reflection-free static IL dispatch on all 4 runtime profiles; note: CLI `--help` text in `CliOptions.cs` may still lag behind current engine gating) | Off |
+| `--virtualize` | | Enable Tier-3+ polymorphic IL virtualization across all 4 runtime profiles via reflection-free static IL dispatch (125 opcodes: `catch`/`finally`/`fault`/`filter` EH, reference-type `.ctor`, `Nullable<T>`, `IntPtr`/`UIntPtr`, closed & direct open generics, custom structs, `byref`, `switch`, encrypted pools, rolling keystream; skips `.cctor`, `ref struct`, `byref` returns, and compound open generics) | Off |
+| `--native-vm` | | Host the 125-opcode C11 VM interpreter core inside `Obfy.NativeHost` (`vm_core.c`) and strip managed interpreter code/bytecode from the PE into an AES-256-GCM `ONV1` overlay (enables `virtualization.enabled`, `virtualization.nativeVm`, and `packing.polymorphicKeySchedule`; requires native packing) | Off |
+| `--polymorphic-host` | | Enable per-build randomized 64-byte ARX/S-box key-schedule bytecode in `Obfy.NativeHost` (`packing.polymorphicKeySchedule`; requires native packing) | Off |
 | `--incremental` | | Skip re-obfuscation when input and settings are unchanged and the output is still the file the last run wrote. The cache file next to the output holds counts and hashes, never names. Single assembly or merge only: a closed set (several assemblies, a solution or project) or C# source is built in full and the run says so once in a warning; also not used when the output replaces the input. `--map` rebuilds when the earlier run renamed symbols, `--report` also when it skipped items or raised warnings. Changing the output after the run (Authenticode-signing it, or a post-build step that touches it) makes the next run build it again (`docs/Configuration.md`) | Off |
 | `--reference-proxy` | | Enable reference proxy. A method with more than 16 parameters stays a direct call, and a call the proxy cannot forward stays direct instead of failing the run | Off |
 | `--proxy-external` | | Also proxy selected out-of-module calls (enables `--reference-proxy`). Skips compiler and interop types, including nested types, plus pointers, by-refs, generics, varargs and constructors. A known value-type instance call is proxied by reference; an unknown receiver or `callvirt` on a value type stays direct | Off |
-| `--encrypt-methods` | | Encrypt method IL in the PE image using a per-method CSPRNG/ARX stream cipher with an encrypted RVA table (Windows `VirtualProtect`; config adds `lazyMethodEncryption` and `win-x64` `jitHookMethodEncryption`) | Off |
+| `--encrypt-methods` | | Encrypt method IL in the PE image (including generic types and generic methods) using a per-method CSPRNG/ARX stream cipher with an encrypted RVA table (Windows `VirtualProtect`; config adds `lazyMethodEncryption` and 4-RID `jitHookMethodEncryption`) | Off |
 | `--no-string-encryption` | | Disable string encryption | Off |
 | `--no-symbol-renaming` | | Disable symbol renaming | Off |
 | `--no-control-flow` | | Disable control flow obfuscation | Off |
@@ -61,6 +64,14 @@ obfy <input>... [options]
 | `--map <file>` | | Output symbol mapping to file. The path must not be a file the run reads or writes (see [Map and report paths](#map-and-report-paths)) | None |
 | `--private-pdb <dir>` | | Emit remapped private Portable PDBs (`<AssemblyName>.pdb`) into `<dir>` when a sibling input `.pdb` is present, keeping only a filename-only CodeView record in the public PE | None |
 | `--report <file>` | | Generate an obfuscation report (HTML or JSON based on extension). A multi-file run includes every successful file. The same rule as `--map` applies to the path | None |
+| `--analyze` | | Run pre-flight framework auto-detection and reflection compatibility risk analysis without modifying outputs (writes JSON when `--report <file>.json` is passed, otherwise text) | Off |
+| `--rasp-debug-callback <method>` | | Static RASP callback method (`Namespace.Type.Method` or `Type.Method`) invoked on anti-debug detection (also enables `protection.antiDebug`) | None |
+| `--rasp-tamper-callback <method>` | | Static RASP callback method invoked on anti-tamper detection (also enables `protection.antiTamper.enabled`) | None |
+| `--rasp-expiration-callback <method>` | | Static RASP callback method invoked on shelf-life expiration or clock rollback (`protection.rasp.expirationCallback`) | None |
+| `--rasp-suppress-default` | | Suppress default termination/exception after a `void` RASP callback returns (`protection.rasp.suppressDefaultAction`) | Off |
+| `--expires <date>` | | Opt-in ISO-8601 UTC shelf-life expiration date or timestamp (e.g. `2027-01-31` or `2027-01-31T23:59:59Z`; sets `protection.rasp.expirationDateUtc`) | None |
+| `--reproducible` | | Enable deterministic reproducible builds (identical input + settings/seed produce byte-identical outputs, zeroed COFF timestamps, deterministic MVIDs, and ordinally sorted symbol maps) | Off |
+| `--seed <string>` | | Explicit deterministic seed string for reproducible builds (e.g. commit SHA or release tag; implies `--reproducible`) | None |
 | `--dry-run` | | Analyze only, don't write output | Off |
 | `--verbose` | `-v` | Enable verbose output | Off |
 | `--no-logo` | | Suppress the banner | Off |
@@ -70,12 +81,38 @@ obfy <input>... [options]
 **Config-only (no CLI flags):**
 - **Strings & constants:** `stringEncryption.inlineStrings`, `stringEncryption.cacheStrings`, `stringEncryption.unmanagedStrings`, `constantEncryption.enableMbaExpressions`, encryption algorithms, `minStringLength`, thresholds.
 - **Control flow:** `controlFlow.outlineMethods`, mode, intensity.
-- **Symbol renaming:** `symbolRenaming.preserveXaml`, `symbolRenaming.rewriteXaml`, `symbolRenaming.overloadInduction`, `symbolRenaming.renameEntryPoint`, `symbolRenaming.renameInternalVirtuals`, naming mode.
-- **Protection:** `protection.antiDebugStealth`, `protection.antiMetadataAnalysis`, `protection.antiTamper.verifyInMemoryIl`, `protection.lazyMethodEncryption`, `protection.jitHookMethodEncryption`, `protection.nativeOffload`, nested anti-decompiler junk counts.
-- **Metadata & watermark:** `metadata.removeAttributes`, `metadata.stripDocumentation`, `metadata.stripAssemblyMetadata`, `metadata.stripParameterNames`, `metadata.pruneUnusedMetadata`, `metadata.stripNullabilityAttributes`, `watermark.steganographic` (CLI only exposes `--watermark-id` and `--strip-metadata`, which sets `removeDebugInfo`).
-- **Packing & runtime:** `packing.enabled`, `packing.rid` (`win-x64` | `win-arm64` | `linux-x64` | `osx-arm64` | `portable`), `packing.hostPath`, `packing.selfContained`, `packing.runtimeRoot`, `signing`, `runtimeProfile`, `dependencyEmbedding`, `inclusions`, `virtualization.maxMethods`, and cache behavior (`--virtualize` and `--incremental` only toggle enabled on). There is no `--pack` flag.
+- **Symbol renaming:** `symbolRenaming.preserveXaml`, `symbolRenaming.rewriteXaml`, `symbolRenaming.overloadInduction`, `symbolRenaming.renameEntryPoint`, `symbolRenaming.renameInternalVirtuals`, `symbolRenaming.autoDetectFrameworks`, `symbolRenaming.preserveInternalsVisibleTo`, naming mode.
+- **Protection & RASP:** `protection.antiDebugStealth`, `protection.antiMetadataAnalysis`, `protection.antiTamper.verifyInMemoryIl`, `protection.lazyMethodEncryption`, `protection.jitHookMethodEncryption`, `protection.nativeOffload`, `protection.nativeOffloadAbi` (`All` | `Win64` | `SysVAmd64` | `Arm64`), `protection.nativeOffloadTargetMode`, `protection.methodEncryptionTargetMode`, `protection.rasp.expirationWarningCallback`, `protection.rasp.expirationWarningDays`, `protection.rasp.checkExpirationAtEntryPoint`, `protection.rasp.checkExpirationAtModuleInitializer`, `protection.rasp.checkClockRollback`, nested anti-decompiler junk counts.
+- **Metadata & watermark:** `metadata.removeAttributes`, `metadata.stripDocumentation`, `metadata.stripAssemblyMetadata`, `metadata.stripParameterNames`, `metadata.pruneUnusedMetadata`, `metadata.stripNullabilityAttributes`, `metadata.stripObfyAttributes`, `watermark.steganographic` (CLI only exposes `--watermark-id`, `--strip-metadata`, and `--private-pdb`).
+- **Packing, virtualization & rules:** `packing.enabled`, `packing.rid` (`win-x64` | `win-arm64` | `linux-x64` | `osx-arm64` | `portable`), `packing.hostPath`, `packing.selfContained`, `packing.singleFileBundle`, `packing.runtimeRoot`, `signing`, `runtimeProfile`, `dependencyEmbedding`, `inclusions` (incl. `inclusions.rules`), `exclusions` (incl. `exclusions.rules`), `virtualization.maxMethods`, `virtualization.targetMode`, and cache behavior (`--virtualize` and `--incremental` only toggle enabled on). There is no `--pack` or `--single-file-bundle` CLI flag.
 
-**Packing output & sidecars:** `packing.enabled` defaults to `win-x64`, replacing the obfuscated PE with a native CLR-host stub and `{name}.runtimeconfig.json`. Other native RIDs (`win-arm64`, `linux-x64`, `osx-arm64`) emit native hosts for that target; POSIX targets (`linux-x64`, `osx-arm64`) produce **extensionless** binaries (cross-packing from Windows logs a `chmod +x` reminder). Setting `packing.selfContained: true` configures the native host to resolve a bundled .NET runtime strictly from app-local locations (app directory or `runtime/` subfolder) and fail closed rather than using a machine-wide runtime. Set `packing.rid` to `portable` for the compressed, AES-256-GCM encrypted, 5-stage self-obfuscated managed `{name}.launcher.exe` sidecar. Closed-set / solution / `obfy A.dll B.dll` packs each entry-point output.
+**Packing output & sidecars:** `packing.enabled` defaults to `win-x64`, replacing the obfuscated PE with a native CLR-host stub and `{name}.runtimeconfig.json`. Other native RIDs (`win-arm64`, `linux-x64`, `osx-arm64`) emit native hosts for that target; POSIX targets (`linux-x64`, `osx-arm64`) produce **extensionless** binaries (cross-packing from Windows logs a `chmod +x` reminder). Setting `packing.selfContained: true` configures the native host to resolve a bundled .NET runtime strictly from app-local locations (app directory or `runtime/` subfolder) and fail closed rather than using a machine-wide runtime; adding `packing.singleFileBundle: true` embeds the compressed, SHA-256-authenticated runtime archive (`OBB1`/`OBR1`) directly inside the native executable and extracts it once on first launch to a content-addressed local cache. Set `packing.polymorphicKeySchedule: true` (or `--polymorphic-host`) to embed a unique per-build 64-byte ARX/S-box key-schedule program authenticated in AES-256-GCM AAD. Set `packing.rid` to `portable` for the compressed, AES-256-GCM encrypted, 5-stage self-obfuscated managed `{name}.launcher.exe` sidecar. Closed-set / solution / `obfy A.dll B.dll` packs each entry-point output.
+
+### analyze
+
+Run pre-flight framework auto-detection (`FrameworkAutoExclusionAnalyzer`) and reflection compatibility risk analysis (`IReflectionRiskAnalyzer`) on assemblies, projects, or solutions without writing modified outputs.
+
+```bash
+obfy analyze <input>... [options]
+```
+
+**Arguments:**
+
+| Argument | Description |
+|----------|-------------|
+| `<input>` | One or more assemblies (`.dll`, `.exe`, `.wasm`), projects (`.csproj`), or solutions (`.sln`/`.slnx`) to analyze |
+
+**Options:**
+
+| Option | Alias | Description | Default |
+|--------|-------|-------------|---------|
+| `--config <file>` | `-c` | Path to JSON configuration file | None |
+| `--level <level>` | `-l` | Obfuscation level: `minimal`, `standard`, `aggressive`, `custom` | `standard` |
+| `--preserve-public` | | Simulate `preservePublicApi: true` during risk analysis | Off |
+| `--format <fmt>` | `-f` | Output format: `text` or `json` | `text` |
+| `--output <file>` | `-o` | Write analysis report to file instead of stdout | Stdout |
+
+Reports auto-detected frameworks (EF Core, ASP.NET Core MVC/Web API, SignalR, MessagePack/MemoryPack/ProtoBuf/gRPC/DataContract/XmlSerializer, MediatR, AutoMapper, Orleans, LINQ expression trees, Avalonia UI) alongside `High`/`Medium`/`Info` reflection risks and suggested exclusion patterns. You can also invoke the same scan from the root command via `obfy <input>... --analyze`.
 
 ### decode-trace
 
@@ -95,7 +132,7 @@ obfy decode-trace --map <path>... [options]
 | `--format <fmt>` | `-f` | Output format: `text` or `json` | `text` |
 | `--output <file>` | `-o` | Write decoded output to file instead of stdout | Stdout |
 
-Resolves renamed namespaces, types (including nested `+` and generic types), exception headers, `overloadInduction` method signatures (by parameter type and arity, flagging unresolved ties as `[ambiguous: ...]`), property/event accessors, and compiler-generated `async`/iterator state-machine frames.
+Resolves renamed namespaces, types (including nested `+` and generic types), exception headers, `overloadInduction` method signatures (by parameter type and arity, flagging unresolved ties as `[ambiguous: ...]`), merged multi-module `[ModuleLabel] ` collision keys, property/event accessors, and compiler-generated `async`/iterator state-machine frames.
 
 ### config generate
 
@@ -243,6 +280,21 @@ obfy MyApp.dll --rename --preserve-public -o output/
 
 # Encrypt embedded resources (configs, data files)
 obfy MyApp.dll --encrypt-resources -o output/
+
+# Deterministic reproducible build (byte-identical output for a given commit/seed)
+obfy MyApp.sln --reproducible --seed "release-2.1.0" -o output/ --map symbols.json
+
+# Pre-flight framework auto-detection & reflection risk scan (JSON report)
+obfy analyze MyApp.sln --format json -o risks.json
+
+# Decode a production stack trace using symbol map(s) and private PDBs
+obfy decode-trace --map symbols.json --pdb private-pdbs/MyApp.pdb --input crash.txt
+
+# Native-hosted C11 VM + polymorphic host key schedule (with packing.enabled in obfy.json)
+obfy MyApp.dll -c obfy-packed.json --native-vm -o output/
+
+# RASP callbacks and opt-in UTC shelf-life expiration
+obfy MyApp.dll --expires 2027-06-30 --rasp-debug-callback MyApp.Security.OnDebug --rasp-tamper-callback MyApp.Security.OnTamper -o output/
 ```
 
 ### Symbol Mapping
@@ -329,9 +381,11 @@ Ctrl+C cancels the run in every input mode (a single assembly, `--merge`, a clos
 
 ## Determinism
 
-Obfuscation output is intentionally non-reproducible across runs: two runs on the same input with the same settings produce different bytes. Control flow flattening and opaque predicates, symbol name generation (including per-run salted hashing in `Hash` mode), encryption keys and IVs, and native packer keys use fresh randomness on every run.
+By default, obfuscation output is intentionally non-reproducible across runs: two runs on the same input with the same settings produce different bytes because control flow flattening, opaque predicates, symbol name generation (including per-run salted hashing in `Hash` mode), encryption keys/IVs, and native packer keys draw fresh cryptographic randomness on every run.
 
-No `--seed` flag or deterministic seed setting is offered. To skip rebuilding unchanged single-assembly or merged outputs on subsequent runs, use `--incremental` (see [Configuration — incremental](Configuration.md#incremental)).
+To emit **byte-for-byte deterministic reproducible builds** (for CI build attestation, diffing, or reproducible releases), pass `--reproducible` (or `--seed <value>`, which implies `--reproducible`), or set `reproducible: true` / `seed` in `obfy.json`. In reproducible mode, `ObfyRandom` routes all assembly, Roslyn source, native-packing (`PolymorphicKeySchedule`), AES IV, MVID, and zeroed COFF `TimeDateStamp` randomness through an isolated `AsyncLocal` SHA-256-CTR stream and writes ordinally sorted symbol maps. When `--reproducible` is set without `--seed`, the seed is automatically derived from the SHA-256 fingerprint of the input bytes. Wall-clock rollback checks in `ShelfLife` (`checkClockRollback`) are skipped with a warning in reproducible mode so build timestamps do not break determinism.
+
+To skip rebuilding unchanged single-assembly or merged outputs on subsequent runs without changing randomness semantics, use `--incremental` (see [Configuration — incremental](Configuration.md#incremental)).
 
 ## Environment
 
@@ -343,7 +397,7 @@ Obfy stores configuration and logs in the following locations:
 | UI preferences | `%APPDATA%\Obfy\ui-preferences.json` (last output folder and the symbol-map toggle). The desktop app clears a saved folder that no longer exists. A desktop `-o` path is used for that session and is not saved. `OBFY_UI_PREFERENCES` overrides the file path |
 | Logs | `LocalApplicationData/Obfy/Logs/` (`%LOCALAPPDATA%\Obfy\Logs\` on Windows) |
 
-The desktop app (WPF shell with WebView2), `VirtualProtect`-based method IL encryption (`win-x64` JIT hook when native-packed), and anti-dump `MiniDumpWriteDump` patching (Windows x86/x64/ARM64) are Windows-only. The CLI can obfuscate assemblies and C# sources on any OS; **`AntiDebug` runs cross-platform** (Linux `/proc/self/status` `TracerPid`, guarded 64-bit macOS `libc!sysctl` `P_TRACED`, Windows `kernel32`/`ntdll`, plus managed `Debugger` and profiler/`DOTNET_STARTUP_HOOKS` checks), and `NativePacker` supports multi-RID `win-x64`, `win-arm64`, `linux-x64`, and `osx-arm64` native hosts. Windows-only PE protections warn or no-op off-Windows.
+The desktop app (WPF shell with WebView2), managed `VirtualProtect`-based method IL encryption, and anti-dump `MiniDumpWriteDump` / process-DACL hardening (Windows x86/x64/ARM64) are Windows-only. The CLI can obfuscate assemblies and C# sources on any OS; **`AntiDebug` runs cross-platform** (Linux `/proc/self/status` `TracerPid`, guarded 64-bit macOS `libc!sysctl` `P_TRACED`, Windows `kernel32`/`ntdll`, plus managed `Debugger` and profiler/`DOTNET_STARTUP_HOOKS` checks), **`NativePacker` supports multi-RID `win-x64`, `win-arm64`, `linux-x64`, and `osx-arm64` native hosts** (including 4-RID `jitHookMethodEncryption`, 4-RID native-hosted C11 VM `vm_core.c`, and single-file self-contained runtime bundling), and **`ShelfLife` runs across all 4 runtime profiles**. Windows-only PE protections warn or no-op off-Windows.
 
 ## See Also
 

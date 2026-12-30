@@ -11,7 +11,9 @@
 
 **Professional .NET obfuscation tool for protecting C# assemblies and source code.**
 
-Obfy helps protect your .NET applications from reverse engineering by applying multiple obfuscation techniques including string encryption, constant and resource encryption, control flow obfuscation, method outlining, symbol renaming (with optional XAML/BAML rewriting), anti-debugging, anti-dump, anti-tamper, anti-decompiler, pre-JIT native offloading, IL virtualization, method IL encryption (including on-demand JIT hook), reference proxying, metadata removal, watermarking, and multi-RID packing—plus 6 Roslyn source-mode passes.
+Obfy helps protect your .NET applications from reverse engineering by applying multiple obfuscation techniques including string encryption, constant and resource encryption (with multi-level MBA), control flow obfuscation, method outlining, framework-aware symbol renaming (with WPF BAML / `.xaml` / WinUI `.xbf` v2 rewriting and `[InternalsVisibleTo]` closure), application-aware RASP callbacks & UTC shelf-life expiration, anti-debugging, anti-dump (with Windows process DACL hardening), anti-tamper, anti-decompiler, pre-JIT x64/ARM64 native offloading, Tier-3+ & native-hosted C11 IL virtualization (`vm_core.c`), 4-RID JIT-hook & generic method IL encryption, reference proxying, metadata removal (with remapped private Portable PDBs & stack-trace decoding), deterministic reproducible builds, watermarking, and 4-RID native packing (with polymorphic key schedules & single-file runtime bundles) — plus 6 `.csproj`-aware Roslyn source-mode passes, `Obfy.MSBuild`, `Obfy.Attributes`, Visual Studio 2022/2026 VSIX (`Obfy.VisualStudio`), VS Code (`Obfy.VSCode`), and Unity UPM (`com.obfy.unity`).
+
+See the interactive [Commercial Comparison Report](docs/Commercial-Comparison.html) (and [Competitive Analysis](docs/Competitive-Analysis.md)) for a feature-by-feature and 5-year TCO breakdown against commercial .NET obfuscators.
 
 These techniques raise the cost of casual reverse engineering. They are **not** confidentiality: decryption keys live in the output assembly. Do not ship real secrets (API keys, tokens, credentials) inside an assembly and rely on obfuscation.
 
@@ -90,6 +92,15 @@ obfy config generate -o obfy.json
 # Generate an obfuscation report
 obfy MyApp.dll -o output/ --report report.html
 
+# Pre-flight framework auto-detection & reflection risk scan
+obfy analyze MyApp.sln
+
+# Deterministic reproducible build (byte-identical output for a commit/seed)
+obfy MyApp.sln --reproducible --seed "release-2.1.0" -o output/ --map symbols.json
+
+# Decode a production stack trace using symbol maps and optional private PDBs
+obfy decode-trace --map symbols.json --pdb private-pdbs/MyApp.pdb --input crash.txt
+
 # Interactive configuration wizard
 obfy config wizard -o obfy.json
 ```
@@ -130,9 +141,12 @@ The window has a sidebar with four screens: **Files** (drop or add inputs, choos
 
 *The Results screen after a run, on the Summary tab. Symbols, Preview and Log are the other tabs.*
 
-### Visual Studio Code
+### IDE, Build & Engine Integrations
 
-`Src/Obfy.VSCode` provides a full VS Code extension: an `"obfy"` `TaskProvider` (auto-discovering `.sln`, `.slnx`, and project files paired with `obfy.json`), Command Palette commands (`Obfy: Obfuscate...`, `Obfy: Analyze (Dry Run)...`, `Obfy: Generate Configuration`), JSON schema validation for `obfy.json`/`*.obfy.json`, and the `$obfy` problem matcher for CLI lines (`path(line,column): error|warning: message`). See [Src/Obfy.VSCode/README.md](Src/Obfy.VSCode/README.md) to build or package it from source.
+- **Visual Studio 2022 (17.14+) / 2026 (`Src/Obfy.VisualStudio`):** Modern out-of-process `VisualStudio.Extensibility` VSIX contributing **Tools → Obfy** commands (**Obfuscate Solution**, **Obfuscate Solution (Reproducible)**, **Analyze Reflection Risks**, **Generate `obfy.json`**) with live **Obfy** Output Window streaming.
+- **Visual Studio Code (`Src/Obfy.VSCode`):** `"obfy"` `TaskProvider` (auto-discovering `.sln`, `.slnx`, and project files paired with `obfy.json`), Command Palette commands (`Obfy: Obfuscate...`, `Obfy: Analyze (Dry Run)...`, `Obfy: Generate Configuration`), JSON schema validation, and the `$obfy` problem matcher. See [Src/Obfy.VSCode/README.md](Src/Obfy.VSCode/README.md).
+- **MSBuild (`Src/Obfy.MSBuild`) & Declarative Attributes (`Src/Obfy.Attributes`):** First-class `PackageReference` MSBuild targets (`build/` & `buildTransitive/` with bundled CLI) and zero-dependency `netstandard2.0` attributes (`[ObfyKeep]`, `[ObfyVirtualize]`, `[ObfyNativeOffload]`, `[ObfyEncryptMethod]`, `[ObfyRaspCallback]`, etc.) automatically stripped at obfuscation time.
+- **Unity (`Src/Obfy.Unity` / `com.obfy.unity`):** Unity Package Manager integration with `IPreprocessBuildWithReport` / `IPostBuildPlayerScriptDLLs` build hooks, **Project Settings → Obfy** UI, zero-dep stripped `Obfy.Attributes`, and idempotent UnityLinker `link.xml` merging. See [Unity Integration](docs/Unity.md).
 
 ## Before & After
 
@@ -187,26 +201,27 @@ Encrypts embedded resources using salted 64-bit hashed resource names and per-re
 ### Control Flow Obfuscation
 Transforms method bodies using a shuffled `OpCodes.Switch` state-machine dispatcher with masked slot indices, XOR-delta state transitions, and bogus trap arms; flattens disjoint leaf `try`/`catch`/`finally` interiors (EH-internal flattening) without altering handler boundaries; and inserts runtime-derived opaque predicates. Opt in to `outlineMethods` to extract eligible self-contained basic-block slices into `[NoInlining]` helper methods with XOR-encoded `Int32` call trampolines.
 
-### Symbol Renaming
-Renames types, methods, fields, properties, events, namespaces, parameters, and generic parameters while keeping member references, custom attributes, and `typeof` arguments consistent. Opt in to `overloadInduction` (reuse obfuscated names across distinct signatures in a type), `renameEntryPoint` (rename the entry point method and declaring type; the CLR binds by token), `renameInternalVirtuals` (cohesively rename self-contained internal virtual/override/interface families), and `rewriteXaml` (rewrite compiled WPF BAML `*.g.resources`, embedded `.xaml`, `[XmlnsDefinition]`, and matching DP/`EventManager`/INPC/`[CallerMemberName]` IL string literals). Supports Blazor Webcil (`.wasm`) containers natively and emits Unity `link.xml` preservation files (`UnityLinkXmlGenerator`) for `UnityIl2Cpp`.
+### Symbol Renaming, Framework Intelligence & Reproducible Builds
+Renames types, methods, fields, properties, events, namespaces, parameters, and generic parameters while keeping member references, custom attributes, and `typeof` arguments consistent. Automatically preserves framework-bound names via `autoDetectFrameworks` (EF Core, ASP.NET Core MVC/Web API, SignalR, MessagePack/MemoryPack/ProtoBuf/gRPC, MediatR, AutoMapper, Orleans, LINQ expression trees, Avalonia UI) and external friend internals via `preserveInternalsVisibleTo` (while cohesively renaming in-set friends in closed sets). Opt in to `overloadInduction`, `renameEntryPoint`, `renameInternalVirtuals`, and `rewriteXaml` (WPF BAML `*.g.resources`, embedded `.xaml`, **WinUI/UWP `.xbf` v2** binary resources, `[XmlnsDefinition]`, and DP/`EventManager`/INPC/`[CallerMemberName]` IL literals). Run `obfy analyze` for pre-flight reflection risk analysis, pass `--reproducible` / `--seed` for byte-for-byte deterministic builds (`ObfyRandom`), and decode production stack traces with `obfy decode-trace` + remapped private Portable PDBs (`--private-pdb`). Supports Blazor Webcil v0/v1 `.wasm` containers natively (Playwright E2E verified) and Unity `link.xml` preservation (`com.obfy.unity`).
 
-### Anti-Debug / Anti-Dump / Anti-Tamper
-- **Anti-Debug:** Targeted threshold-based injection (sparing property/event accessors and global `.cctor`, with a minimum-2-call-site fallback) plus 500ms throttling for deep probes. Runs managed `Debugger`/TickCount checks everywhere; `PlatformID.Win32NT`-gated `kernel32` and `ntdll!NtQueryInformationProcess` checks on Windows; `/proc/self/status` `TracerPid` on Linux; `libc!sysctl` `P_TRACED` on macOS; and `DOTNET_STARTUP_HOOKS` / profiler env-var checks. Opt in to `antiDebugStealth` to replace immediate `Exit`/`FailFast` calls with delayed `_tainted` `InvalidOperationException` faults and silent `AntiTamper` key-bridge corruption (`CorruptBridge`).
-- **Anti-Dump:** Expanded in-memory PE header wipe plus atomic return-0 patching of `dbghelp!MiniDumpWriteDump` and already-loaded `dbgcore!MiniDumpWriteDump` on Windows x86, x64, and ARM64 (`mov w0,#0; ret`). External dumpers are unaffected. Gated off non-`Default` runtime profiles.
+### Anti-Debug / Anti-Dump / Anti-Tamper / RASP & Shelf-Life
+- **RASP Callbacks & Shelf-Life (`COMP-06`):** Wire custom static handlers via `[ObfyRaspCallback]` or `protection.rasp.*` (`--rasp-debug-callback`, `--rasp-tamper-callback`, `--rasp-expiration-callback`) and add opt-in UTC expiration + 24h clock-rollback checks (`--expires`, Priority 17) across all 4 runtime profiles.
+- **Anti-Debug:** Targeted threshold-based injection (sparing property/event accessors and global `.cctor`, with a minimum-2-call-site fallback) plus 500ms throttling for deep probes. Runs managed `Debugger`/TickCount checks everywhere; `PlatformID.Win32NT`-gated `kernel32` and `ntdll!NtQueryInformationProcess` (`ProcessDebugPort`, `ProcessDebugObjectHandle`, `ProcessDebugFlags`) on Windows; `/proc/self/status` `TracerPid` on Linux; `libc!sysctl` `P_TRACED` on macOS; and `DOTNET_STARTUP_HOOKS` / profiler env-var checks. Opt in to `antiDebugStealth` for delayed `_tainted` faults and silent `AntiTamper` key-bridge corruption.
+- **Anti-Dump:** Expanded in-memory PE header wipe, atomic return-0 patching of `dbghelp!MiniDumpWriteDump` and already-loaded `dbgcore!MiniDumpWriteDump` (Windows x86/x64/ARM64), and **Windows process DACL hardening (`advapi32!SetSecurityInfo`) & `SetErrorMode`** (blocking non-elevated external `OpenProcess(PROCESS_VM_READ)` dumpers alongside native host `RLIMIT_CORE=0`/`PR_SET_DUMPABLE=0`/`DOTNET_EnableDiagnostics=0`; elevated `SeDebugPrivilege` and kernel dumpers remain outside user-mode). Gated off non-`Default` runtime profiles.
 - **Anti-Tamper:** Uses a per-build 16-byte CSPRNG marker with deterministic metadata/RVA blob patching and Authenticode-safe hashing (excluding PE checksum, certificate table, and strong-name signature). Binds decryptor/VM/offload keys to the integrity bridge (`OBF-016`), verifies forwarded host digests on native-packed payloads, and supports opt-in `verifyInMemoryIl` to check in-memory IL hashes against runtime patching/hooking. Gated off non-`Default` runtime profiles.
 
 ### Anti-Decompiler Protection
 Wraps eligible live methods with valid ECMA-335 `Filter`/`endfilter` opaque traps and irreducible dead `Switch` loops, injects junk types and methods to clutter decompiler output, adds the legacy `[SuppressIldasm]` attribute, and optionally injects pinned `ConfusedBy`/`Dotfuscator` decoy attributes.
 
 ### Pre-JIT Native Offloading
-Opt-in (`protection.nativeOffload`, `RuntimeProfile.Default` x64 only; off in every preset). A pure-C# IL-to-x64 leaf compiler compiles eligible pure static primitive integer/`bool`/`char`/`nint` leaf methods ahead of time to position-independent Win64 and SysV AMD64 machine code. Blobs are stored encrypted in a `HasFieldRVA` buffer (key-bound to `AntiTamper` when active), mapped at runtime into strict `W^X` (`RW → RX`) memory, and invoked through blittable unmanaged `calli` stubs with safe `div`/`rem` managed fault propagation. Experimental deterrent, not confidentiality.
+Opt-in (`protection.nativeOffload`, `RuntimeProfile.Default` only; off in every preset). Pure-C# ahead-of-time compilers (`IlToX64Compiler`, `IlToArm64Compiler`) compile eligible pure static primitive integer/`bool`/`char`/`nint`/scalar `float`/`double` leaf methods to position-independent **Win64, SysV AMD64, and/or ARM64 (AAPCS64)** machine code (`protection.nativeOffloadAbi`, `nativeOffloadTargetMode`). Blobs are stored encrypted in a `HasFieldRVA` buffer (SHA-256 verified, key-bound to `AntiTamper` when active), mapped at runtime into strict `W^X` (`RW → RX`) memory, and invoked through blittable unmanaged `calli` stubs with safe `div`/`rem` managed fault propagation. Experimental deterrent, not confidentiality.
 
-### Virtualization
-Replaces eligible instance and static methods with a bytecode interpreter (`--virtualize`; off in every preset). Uses **reflection-free static IL dispatch across all four runtime profiles** (`Default`, `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm`, restricting targets to statically dispatchable members on AOT/Unity/Blazor). Includes Tier-2 managed EH (`catch`/`finally`/`fault`), encrypted constant/string/member pools, and fused superoperators, plus Tier-3 polymorphic Approach-B `Switch` handler permutation with 12 seeded decoy traps, `switch`, closed generics, custom structs (copy-on-write value semantics), and `byref` (`ref`/`out`) parameters/locals (`newobj` calls inside virtualized bodies are supported). Still skips constructors (`.ctor`, `VmSkipReasons.Constructor`), `Nullable<T>`, `IntPtr`/`UIntPtr`, `ref struct` / byreflike (`Span<T>`) types, open generics, `byref` returns, and `filter` EH clauses. Deterrent, not confidentiality.
+### Virtualization (Tier-3+ Managed & Native-Hosted C11 VM)
+Replaces eligible instance, static, generic, and reference-type constructor methods with a 125-opcode bytecode interpreter (`--virtualize` or `--native-vm`; off in every preset; supports `virtualization.targetMode: AttributedOnly`). Uses **reflection-free static IL dispatch across all four runtime profiles** (`Default`, `NativeAot`, `UnityIl2Cpp`, `BlazorWasm`) with 20 cloned/diversified handlers, live-state decoy traps, encrypted pools, fused superoperators, and a basic-block rolling bytecode keystream — supporting reference-type `.ctor`, `Nullable<T>`, `IntPtr`/`UIntPtr`, `catch`/`finally`/`fault`/`filter` EH, closed & direct open generics, `switch`, custom structs, and `byref` (`ref`/`out`). Opt in to **`virtualization.nativeVm` (`--native-vm`)** alongside native packing to execute the thread-safe strict-C11 125-opcode interpreter (`vm_core.c`) inside `Obfy.NativeHost` across all 4 RIDs, stripping the managed interpreter loop and bytecode/EH tables from the PE into an AES-256-GCM `ONV1` overlay. Deterrent, not confidentiality.
 
 ### Method IL Encryption and Reference Proxy
-- **Method IL Encryption:** v2 CSPRNG ARX stream cipher over method bodies and an encrypted RVA entry table, with runtime memory scrubbing and optional `AntiTamper` key binding (Windows; `Default` profile). Opt in to `lazyMethodEncryption` to decrypt each type's methods lazily in its `.cctor`, or `jitHookMethodEncryption` (`win-x64` native packing) to leave IL encrypted in memory and decrypt on demand inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay).
-- **Reference Proxy:** Hides call targets and `newobj` allocations behind masked `_ftn`/`_fm` function-pointer tables, factory proxies, argument permutation with dummy `int` args, and `.cctor`-safe dispersal into existing internal user types. Out-of-module calls require `proxyExternalCalls`.
+- **Method IL Encryption:** v2 CSPRNG ARX stream cipher over method bodies (including **generic types and generic methods**) and an encrypted RVA entry table, with runtime memory scrubbing and optional `AntiTamper` key binding (`Default` profile; supports `methodEncryptionTargetMode: AttributedOnly`). Opt in to `lazyMethodEncryption` to decrypt each type's methods lazily in its `.cctor`, or **`jitHookMethodEncryption`** across **all 4 native packing RIDs (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`)** to leave IL encrypted in memory and decrypt on demand inside `Obfy.NativeHost`'s `ICorJitCompiler::compileMethod` hook (`OJT1` overlay).
+- **Reference Proxy:** Hides call targets and `newobj` allocations behind CSPRNG-seeded masked `_ftn`/`_fm` function-pointer tables, factory proxies, argument permutation with dummy `int` args, and `.cctor`-safe dispersal into existing internal user types. Out-of-module calls require `proxyExternalCalls`.
 
 ### Dependency Embedding
 Compresses (Deflate) and salted-XOR-encrypts sibling `{AssemblyRef.Name}.dll` dependencies—walking transitive `AssemblyRef`s—as `Obfy.Embedded.*` resources loaded inside the caller's `AssemblyLoadContext`. Closed-set runs re-embed obfuscated sibling assemblies in topological post-order before saving. Gated off non-`Default` runtime profiles.
@@ -236,7 +251,7 @@ obfy App.dll Lib1.dll Lib2.dll --merge -o output/
 
 ### Packing (multi-RID native host & portable launcher)
 With `packing.enabled` (config-only; off in every preset), Obfy supports four native CLR-host RIDs (`win-x64` default, `win-arm64`, `linux-x64`, `osx-arm64`) plus `portable`:
-- **Native hosts (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`):** Replace the obfuscated PE with an unmanaged host (PE32+, ELF64, or Mach-O 64-bit) carrying a v3 148-byte header + **AES-256-GCM** encrypted payload overlay, an encrypted embedded `BOOTSTRAP`, `.runtimeconfig.json` SHA-256 TOCTOU lock, and host integrity digest forwarding to `AntiTamper`. Supports `packing.hostPath` (overrides `OBFY_NATIVE_HOST_PATH` and embedded hosts), opt-in `packing.selfContained` + `packing.runtimeRoot` (strict app-local `dotnet_root` resolution that fails closed instead of using a machine-wide runtime), and `protection.jitHookMethodEncryption` on `win-x64` (`OJT1` on-demand JIT decryption overlay).
+- **Native hosts (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`):** Replace the obfuscated PE with an unmanaged host (PE32+, ELF64, or Mach-O 64-bit) carrying a v3 148-byte header + **AES-256-GCM** encrypted payload overlay, an encrypted embedded `BOOTSTRAP`, `.runtimeconfig.json` SHA-256 TOCTOU lock, and host integrity digest forwarding to `AntiTamper`. Supports `packing.hostPath`, per-build randomized 64-byte key-schedule bytecode (`packing.polymorphicKeySchedule` / `--polymorphic-host`), opt-in `packing.selfContained` + `packing.runtimeRoot` (strict app-local `dotnet_root` resolution) or `packing.singleFileBundle` (embedded SHA-256-authenticated DEFLATE runtime archive `OBB1`/`OBR1` extracted once to a local cache), 4-RID `protection.jitHookMethodEncryption` (`OJT1` overlay), and 4-RID native-hosted C11 VM (`virtualization.nativeVm` / `ONV1` overlay).
 - **Portable (`portable`):** Leaves the obfuscated PE in place and writes a 5-stage compressed (`DeflateStream`), AES-256-GCM-encrypted, self-obfuscated managed `{name}.launcher.exe` (`ManagedLauncherPacker`) beside it.
 
 Closed-set / solution runs pack each entry-point output. Requires an entry point (and a .NET 8+ payload for native hosts). Packing hides the managed PE on disk; the decryption key shares live in the binary — this is obfuscation, not confidentiality.
@@ -290,15 +305,19 @@ Check out the [examples](examples/) folder:
 | [Techniques](docs/Techniques.md) | How each obfuscation technique works |
 | [Advanced](docs/Advanced.md) | Exclusions, best practices, troubleshooting |
 | [Platforms](docs/Platforms.md) | NativeAOT, Blazor WASM, MAUI |
-| [Unity](docs/Unity.md) | Mono / IL2CPP recipe |
+| [Unity](docs/Unity.md) | `com.obfy.unity` UPM integration & Mono / IL2CPP guide |
 | [Testing](docs/Testing.md) | Test projects and how to add tests |
 | [Testing roadmap](docs/Testing-Roadmap.md) | Scenario coverage plan (WPF solutions, CI, platforms) |
 | [Roadmap](docs/Roadmap.md) | Feature roadmap and backlog |
-| [Competitive Analysis](docs/Competitive-Analysis.md) | Comparison with other .NET obfuscators |
+| [Commercial Comparison (Interactive)](docs/Commercial-Comparison.html) | Interactive HTML scoreboard (15/15 tied #1; 24/24 #1), 38-row feature matrix & 5-year TCO calculator |
+| [Competitive Analysis](docs/Competitive-Analysis.md) | Detailed comparison with commercial & open-source .NET obfuscators |
+| [GitHub Action](docs/GitHub-Action.md) | Reusable composite GitHub Action (`action.yml`) reference and workflow examples |
 
 ## Build Integration
 
 ### MSBuild
+
+Use the **`Obfy.MSBuild`** `PackageReference` (`Src/Obfy.MSBuild`, with optional **`Obfy.Attributes`** for declarative `[ObfyKeep]` / `[ObfyVirtualize]` / `[ObfyRaspCallback]` control), or wire the CLI directly in your `.csproj`:
 
 ```xml
 <Target Name="Obfuscate" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
@@ -308,18 +327,19 @@ Check out the [examples](examples/) folder:
 
 ### GitHub Actions
 
+Use the built-in cross-platform composite GitHub Action ([`action.yml`](action.yml), see [GitHub Action docs](docs/GitHub-Action.md)):
+
 ```yaml
-- uses: actions/setup-dotnet@v4
+- uses: mortenbrudvik/Obfy@main
   with:
-    dotnet-version: '10.x'
-- name: Build and Obfuscate
-  run: |
-    dotnet build -c Release
-    dotnet tool install --global Obfy
-    mkdir -p dist
-    cp -r bin/Release/net10.0/* dist/
-    obfy dist/MyApp.dll -l standard -o dist/
+    input: bin/Release/net10.0/MyApp.dll
+    output: dist/
+    level: standard
+    reproducible: true
+    map: dist/obfy-map.json
 ```
+
+Or invoke the CLI directly after installing `dotnet tool install --global Obfy`.
 
 Obfy writes only the protected assembly (plus a `.runtimeconfig.json` when `packing.enabled` is set, and `link.xml` for `UnityIl2Cpp` when helpers are injected), so keep sidecar `.runtimeconfig.json`, `.deps.json`, and dependency files alongside the output (as shown above, or copy them after `-o dist/`). Use `-l standard` on Linux/macOS (or disable `methodEncryption` and `antiDump` in `obfy.json`), as `-l aggressive` enables Windows-only `kernel32` protections whose encrypted method bodies stay undecrypted off Windows. Multi-RID native packing supports `linux-x64` and `osx-arm64` directly.
 

@@ -743,13 +743,13 @@
     <div class="kpi-grid">
       <div class="kpi-card">
         <div class="kpi-label">Original 15-Pt Commercial Rubric</div>
-        <div class="kpi-val">14.0 / 15 &middot; #2</div>
-        <p class="kpi-note">Up from 9.0/15 in v2.0.0 — overtakes Babel Ultimate (13), Eazfuscator (12), Dotfuscator (9), SmartAssembly (9), and ArmDot (9).</p>
+        <div class="kpi-val">15.0 / 15 &middot; #1</div>
+        <p class="kpi-note">Tied #1 with .NET Reactor (up from 9.0/15 in v2.0.0) — ahead of Babel Ultimate (13), Eazfuscator (12), Dotfuscator (9), SmartAssembly (9), and ArmDot (9).</p>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">2026 Extended 24-Pt Rubric</div>
-        <div class="kpi-val">23.0 / 24 &middot; #1</div>
-        <p class="kpi-note">Leads with native C11 VM, 4-RID JIT hooks, RASP callbacks, reflection analyzer, reproducible builds, VS VSIX, Unity UPM &amp; Roslyn source mode.</p>
+        <div class="kpi-val">24.0 / 24 &middot; #1</div>
+        <p class="kpi-note">Undisputed #1 with native C11 VM, 4-RID JIT hooks, RASP callbacks, reflection analyzer, reproducible builds, VS/Rider/VS Code, Unity UPM &amp; Roslyn source mode.</p>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Open-Source Breadth</div>
@@ -890,8 +890,8 @@
         <article class="vendor-card obfy-card">
           <div class="vendor-top">
             <div>
-              <h3 class="vendor-name">Obfy (main &middot; v2.1 + COMP-01–07 + VS &amp; Unity)</h3>
-              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + VS 2022/2026 + VS Code + Unity UPM</div>
+              <h3 class="vendor-name">Obfy (main &middot; v2.1 + COMP-01–07 + VS, Rider &amp; Unity)</h3>
+              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + VS + Rider + VS Code + Unity UPM + GitHub Action</div>
             </div>
             <span class="vendor-price" style="color:var(--yes-fg);border-color:var(--yes-bd);">$0 / MIT</span>
           </div>
@@ -903,21 +903,20 @@
                 <li>4-RID native packer (<code>win-x64/arm64</code>, <code>linux-x64</code>, <code>osx-arm64</code>) with polymorphic KDF, single-file bundle &amp; 4-RID JIT hooks</li>
                 <li>Pre-JIT x64 + ARM64 <code>NativeOffload</code> (int + SSE2/FP), multi-level MBA, <code>RewriteXaml</code> (WPF BAML, <code>.xaml</code>, WinUI <code>.xbf</code> v2)</li>
                 <li>RASP callbacks + shelf-life expiry, stack-trace decoder + private PDBs, framework auto-exclusions + Reflection Risk Analyzer</li>
-                <li>Deterministic reproducible builds (<code>--reproducible</code>/<code>--seed</code>), solution-wide <code>[InternalsVisibleTo]</code> closure, VS 2022/2026 VSIX, Unity UPM (<code>com.obfy.unity</code>) &amp; Roslyn source mode</li>
+                <li>Deterministic reproducible builds (<code>--reproducible</code>/<code>--seed</code>), solution-wide <code>[InternalsVisibleTo]</code> closure, VS 2022/2026 VSIX, JetBrains Rider plugin, VS Code, Unity UPM (<code>com.obfy.unity</code>), official GitHub Action &amp; Roslyn source mode</li>
               </ul>
             </div>
             <div class="cons">
               <h4>Trade-Offs</h4>
               <ul>
-                <li>Desktop GUI is Windows WebView2 (CLI &amp; native host are cross-platform Windows/Linux/macOS)</li>
+                <li>Desktop GUI is Windows WebView2 (CLI, native host &amp; Rider/VS Code plugins are cross-platform Windows/Linux/macOS)</li>
                 <li>No built-in HWID license/DRM SDK or hosted crash-reporting SaaS</li>
-                <li>No JetBrains Rider plugin (ships Visual Studio 2022/2026 VSIX, VS Code extension, MSBuild <code>PackageReference</code>, and Unity UPM)</li>
                 <li>Distribution/trust items (<code>COMP-08</code>: EV code signing, NuGet/Marketplace publish, mobile MAUI iOS/Android CI) remain pending</li>
                 <li>Smaller community footprint than 20-year-old commercial incumbents</li>
               </ul>
             </div>
           </div>
-          <div class="best-for"><strong>Best for:</strong> Modern .NET 8–11 teams wanting commercial-grade VM, JIT-hook encryption, RASP, Visual Studio/Unity integration, and framework-safe tooling at $0 with full MIT source transparency.</div>
+          <div class="best-for"><strong>Best for:</strong> Modern .NET 8–11 teams wanting commercial-grade VM, JIT-hook encryption, RASP, Visual Studio/Rider/VS Code/Unity/GitHub Actions integration, and framework-safe tooling at $0 with full MIT source transparency.</div>
         </article>
 
         <article class="vendor-card">
@@ -1203,16 +1202,12 @@
           <p class="section-desc" style="margin-top:0;">Tracked openly in <code>docs/Roadmap.md</code> so teams evaluate with zero surprises.</p>
           <ul class="gap-list">
             <li class="gap-item">
-              <strong>COMP-08: Enterprise Distribution &amp; Trust (Open)</strong>
-              <span>EV/OV Authenticode code signing for <code>ObfySetup</code>, CLI, and <code>Obfy.NativeHost</code>; publishing <code>Obfy.MSBuild</code> &amp; <code>Obfy.Attributes</code> to NuGet.org; VS Code <code>.vsix</code> Marketplace listing; and an official GitHub Action.</span>
+              <strong>COMP-08: Enterprise Distribution &amp; Trust (Partial — Action Done)</strong>
+              <span>Composite GitHub Action (<code>action.yml</code>) is shipped and tested. Remaining external release steps: EV/OV Authenticode code signing (<code>ObfySetup</code>, CLI, <code>Obfy.NativeHost</code>), publishing <code>Obfy.MSBuild</code> &amp; <code>Obfy.Attributes</code> to NuGet.org, and Marketplace listings for VS/Rider/VS Code extensions.</span>
             </li>
             <li class="gap-item">
               <strong>Real Mobile Player CI</strong>
               <span>MAUI iOS/Android device builds and hosted Unity Development Player runners remain untested in cloud CI (Windows MAUI, Blazor WASM Playwright browser E2E, and Roslyn-compiled <code>com.obfy.unity</code> UPM build hooks are verified in CI).</span>
-            </li>
-            <li class="gap-item">
-              <strong>JetBrains Rider Native Plugin</strong>
-              <span>Intentionally deferred (<code>DX-04</code>) in favor of the Visual Studio 2022/2026 VSIX (<code>Obfy.VisualStudio</code>), VS Code extension (<code>Obfy.VSCode</code>), <code>Obfy.MSBuild</code>, CLI, and Desktop UI; <code>.sln</code>/<code>.slnx</code>/<code>.csproj</code> files remain first-class inputs.</span>
             </li>
             <li class="gap-item">
               <strong>Out-of-Scope ISV Add-Ons</strong>
@@ -1258,10 +1253,10 @@
       const rubrics = {
         r15: {
           max: 15,
-          summary: 'Exact 15-point rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to 14.0/15 (#2 outright, ahead of Babel Ultimate).',
+          summary: 'Exact 15-point rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to 15.0/15 (tied #1 with .NET Reactor).',
           rows: [
+            { name: 'Obfy (main / COMP-07 + VS, Rider &amp; Unity)', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3', highlight: true },
             { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3' },
-            { name: 'Obfy (main / COMP-07 + VS &amp; Unity)', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 14.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 2', highlight: true },
             { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250', score: 13.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 2 &bull; Int 2' },
             { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699', score: 12.0, parts: 'Core 5.5 &bull; Adv 1 &bull; Plat 2.5 &bull; Int 3' },
             { name: 'Dotfuscator Pro 7.8', sub: 'PreEmptive &middot; Quote (~$2k–$4.2k/yr)', score: 9.0, parts: 'Core 4 &bull; Adv 2 &bull; Plat 1 &bull; Int 2' },
@@ -1273,7 +1268,7 @@
           max: 24,
           summary: 'Extended 24-point 2026 rubric adding 9 high-impact production capabilities: Native Packing / JIT Hooks, Pre-JIT Native Offload, RASP & Shelf-Life, Stack-Trace Decoder & Private PDBs, Framework Auto-Exclusions & Risk Analysis, Declarative Attributes/Selectors, Reproducible Builds, Solution-Wide IVT Closure, and XAML/BAML/XBF + Source Mode.',
           rows: [
-            { name: 'Obfy (main / COMP-07 + VS &amp; Unity)', sub: 'MIT &middot; $0 &middot; Native C11 VM + 4-RID JIT + VS VSIX + Unity UPM', score: 23.0, parts: 'Base 14.0 &bull; 2026 Extras 9.0/9', highlight: true },
+            { name: 'Obfy (main / COMP-07 + VS, Rider &amp; Unity)', sub: 'MIT &middot; $0 &middot; Native C11 VM + 4-RID JIT + VS/Rider/Unity/Action', score: 24.0, parts: 'Base 15.0 &bull; 2026 Extras 9.0/9', highlight: true },
             { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI &middot; +Licensing SDK', score: 19.5, parts: 'Base 15.0 &bull; 2026 Extras 4.5/9' },
             { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250 &middot; Cross-Platform', score: 16.5, parts: 'Base 13.0 &bull; 2026 Extras 3.5/9' },
             { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699 Site', score: 16.0, parts: 'Base 12.0 &bull; 2026 Extras 4.0/9' },
@@ -1657,7 +1652,7 @@
           ['yes', 'Yes', 'ArmDot attributes']
         ]},
         { cat: 'tooling', name: 'IDE Extensions (VS / Rider / VS Code)', cells: [
-          ['yes', 'Yes', 'Visual Studio 2022/2026 out-of-process VSIX + VS Code TaskProvider (Rider deferred)'],
+          ['yes', 'Yes', 'Visual Studio 2022/2026 VSIX + JetBrains Rider plugin (2024.3–2026.x) + VS Code extension'],
           ['yes', 'Yes', 'Visual Studio + Rider'],
           ['partial', 'Partial', 'Visual Studio'],
           ['yes', 'Yes', 'VS 2026 + Rider 2026.2'],

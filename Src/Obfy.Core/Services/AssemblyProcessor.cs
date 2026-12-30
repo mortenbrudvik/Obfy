@@ -76,6 +76,8 @@ public class AssemblyProcessor : IAssemblyProcessor
             }
         }
 
+        var isReadyToRun = ReadyToRunInspector.IsReadyToRun(bytes);
+
         ModuleDefMD module;
         if (inputPdbBytes is not null)
         {
@@ -109,6 +111,15 @@ public class AssemblyProcessor : IAssemblyProcessor
         var context = PipelineContext.ForAssembly(module, settings);
         context.InputPath = path;
         context.WebcilMetadata = webcilMetadata;
+        if (isReadyToRun)
+        {
+            const string r2rWarning =
+                "Input assembly contains ReadyToRun (R2R) pre-compiled native images; stale R2R native headers " +
+                "are stripped on save so CoreCLR executes the obfuscated IL rather than un-obfuscated native code. " +
+                "Re-run crossgen2 after obfuscation if ReadyToRun startup images are required.";
+            context.Warnings.Add(r2rWarning);
+            _logger.LogWarning("{Warning}", r2rWarning);
+        }
         if (missingSiblingPdbWarning)
         {
             context.Warnings.Add(

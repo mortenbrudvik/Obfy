@@ -196,6 +196,14 @@ public class ObfuscationModule : Module
             .As<IReportGenerator>()
             .SingleInstance();
 
+        builder.RegisterType<SarifReportGenerator>()
+            .As<IReportGenerator>()
+            .SingleInstance();
+
+        builder.RegisterType<CycloneDxSbomGenerator>()
+            .As<IReportGenerator>()
+            .SingleInstance();
+
         // Register report service
         builder.RegisterType<ReportService>()
             .UsingConstructor(

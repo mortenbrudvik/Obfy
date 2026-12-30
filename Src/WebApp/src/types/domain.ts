@@ -278,6 +278,38 @@ export interface AnalyzeRisksResult {
   infoCount: number;
 }
 
+/** Answers `licensing.generateKeyPair` (GenerateLicenseKeyPairResponse). */
+export interface LicenseKeyPairResult {
+  privateKeyPem: string;
+  publicKeyPem: string;
+  keySizeBits: number;
+}
+
+/** Answers `licensing.sign` (SignLicenseResponse). */
+export interface SignLicenseResult {
+  token: string;
+}
+
+/** Answers `licensing.verify` (VerifyLicenseResponse). */
+export interface VerifyLicenseResult {
+  isValid: boolean;
+  failureReason: string;
+  failureMessage: string | null;
+  product: string | null;
+  customer: string | null;
+  email: string | null;
+  issuedUtc: string | null;
+  expiresUtc: string | null;
+  maxMajorVersion: number | null;
+  features: string[];
+  hardwareId: string | null;
+}
+
+/** Answers `licensing.hardwareId` (GetHardwareIdResponse). */
+export interface HardwareIdResult {
+  hardwareId: string;
+}
+
 // ---- Log and preview (Obfy.App/Models/LogLine.cs, ResultsSnapshot.cs). ----
 
 export type LogLevel = "Debug" | "Info" | "Warning" | "Error" | "Success";

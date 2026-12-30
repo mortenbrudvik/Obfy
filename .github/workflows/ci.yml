@@ -125,6 +125,13 @@ jobs:
         dotnet pack Src/Obfy.Licensing/Obfy.Licensing.csproj --no-build -c Release -o ./artifacts
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    - name: Pack Diagnostics package
+      shell: pwsh
+      run: |
+        Remove-Item Env:Platform -ErrorAction SilentlyContinue
+        dotnet pack Src/Obfy.Diagnostics/Obfy.Diagnostics.csproj --no-build -c Release -o ./artifacts
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     - name: Upload NuGet package
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

@@ -306,6 +306,7 @@ public class ObfySettings
         Protection.Rasp.CheckExpirationAtEntryPoint = true;
         Protection.Rasp.CheckExpirationAtModuleInitializer = true;
         Protection.Rasp.CheckClockRollback = true;
+        Protection.Rasp.EnableMobileRasp = false;
         Metadata.RemoveDebugInfo = true;
         Metadata.RemoveAttributes = removeAttributes;
         Metadata.StripAssemblyMetadata = false;
@@ -987,6 +988,14 @@ public class RaspSettings
         return false;
     }
 
+    /// <summary>
+    /// When <see langword="true"/> alongside <see cref="ProtectionSettings.AntiDebug"/>, injects
+    /// managed Android/iOS Mobile RASP checks (root/jailbreak path indicators and <c>/proc/self/maps</c>
+    /// Frida/Magisk/Xposed/Substrate hooking detection) into the runtime anti-debug gate.
+    /// Zero P/Invoke; compatible with .NET MAUI Android/iOS, Unity IL2CPP, and NativeAOT.
+    /// </summary>
+    public bool EnableMobileRasp { get; set; } = false;
+
     public RaspSettings Clone() => new()
     {
         DebugCallback = DebugCallback,
@@ -998,7 +1007,8 @@ public class RaspSettings
         ExpirationWarningDays = ExpirationWarningDays,
         CheckExpirationAtEntryPoint = CheckExpirationAtEntryPoint,
         CheckExpirationAtModuleInitializer = CheckExpirationAtModuleInitializer,
-        CheckClockRollback = CheckClockRollback
+        CheckClockRollback = CheckClockRollback,
+        EnableMobileRasp = EnableMobileRasp
     };
 }
 

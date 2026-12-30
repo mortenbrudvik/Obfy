@@ -80,6 +80,11 @@ public static class FrameworkAutoExclusionAnalyzer
     private const string FwOrleans = "Microsoft Orleans";
     private const string FwLinqExpressions = "LINQ Expression Trees";
     private const string FwAvalonia = "Avalonia UI";
+    private const string FwDapper = "Dapper";
+    private const string FwGodot = "Godot C#";
+    private const string FwRefit = "Refit";
+    private const string FwMassTransit = "MassTransit";
+    private const string FwFluentValidation = "FluentValidation";
 
     private static readonly HashSet<string> EfCoreDbContextBases = new(StringComparer.Ordinal)
     {
@@ -235,6 +240,62 @@ public static class FrameworkAutoExclusionAnalyzer
         "Avalonia.Application"
     };
 
+    private static readonly HashSet<string> GodotBases = new(StringComparer.Ordinal)
+    {
+        "Godot.GodotObject",
+        "Godot.RefCounted",
+        "Godot.Node",
+        "Godot.Node2D",
+        "Godot.Node3D",
+        "Godot.Control",
+        "Godot.Resource",
+        "Godot.CharacterBody2D",
+        "Godot.CharacterBody3D",
+        "Godot.RigidBody2D",
+        "Godot.RigidBody3D",
+        "Godot.Area2D",
+        "Godot.Area3D"
+    };
+
+    private static readonly HashSet<string> GodotTypeAttributes = new(StringComparer.Ordinal)
+    {
+        "Godot.GlobalClassAttribute",
+        "Godot.ToolAttribute",
+        "Godot.IconAttribute"
+    };
+
+    private static readonly HashSet<string> GodotLifecycleMethods = new(StringComparer.Ordinal)
+    {
+        "_Init", "_Ready", "_EnterTree", "_ExitTree",
+        "_Process", "_PhysicsProcess", "_Input", "_UnhandledInput",
+        "_UnhandledKeyInput", "_Notification", "_Draw",
+        "_GetPropertyList", "_Get", "_Set", "_ValidateProperty"
+    };
+
+    private static readonly HashSet<string> RefitMethodAttributes = new(StringComparer.Ordinal)
+    {
+        "Refit.GetAttribute",
+        "Refit.PostAttribute",
+        "Refit.PutAttribute",
+        "Refit.DeleteAttribute",
+        "Refit.PatchAttribute",
+        "Refit.HeadAttribute",
+        "Refit.MultipartAttribute",
+        "Refit.HeadersAttribute"
+    };
+
+    private static readonly HashSet<string> DapperMethodNames = new(StringComparer.Ordinal)
+    {
+        "Query", "QueryAsync", "QueryFirst", "QueryFirstAsync",
+        "QueryFirstOrDefault", "QueryFirstOrDefaultAsync",
+        "QuerySingle", "QuerySingleAsync", "QuerySingleOrDefault", "QuerySingleOrDefaultAsync",
+        "QueryMultiple", "QueryMultipleAsync",
+        "Execute", "ExecuteAsync", "ExecuteScalar", "ExecuteScalarAsync",
+        "Read", "ReadAsync", "ReadFirst", "ReadFirstAsync",
+        "ReadFirstOrDefault", "ReadFirstOrDefaultAsync",
+        "ReadSingle", "ReadSingleAsync", "ReadSingleOrDefault", "ReadSingleOrDefaultAsync"
+    };
+
     private static readonly HashSet<string> ExpressionMemberBuilders = new(StringComparer.Ordinal)
     {
         "Property",
@@ -278,6 +339,10 @@ public static class FrameworkAutoExclusionAnalyzer
             AnalyzeMediatRAndOrleans(type, builder);
             AnalyzeAutoMapper(type, builder);
             AnalyzeAvaloniaType(type, builder);
+            AnalyzeGodot(type, builder);
+            AnalyzeRefit(type, builder);
+            AnalyzeMessagingAndValidation(type, builder);
+            AnalyzeDapper(type, builder);
         }
 
         foreach (var module in modules)
@@ -286,6 +351,157 @@ public static class FrameworkAutoExclusionAnalyzer
         AnalyzeLinqExpressionTrees(allTypes, builder);
 
         return builder.Build();
+    }
+
+    private static void AnalyzeGodot(TypeDef type, PlanBuilder builder)
+    {
+        var isGodotType = InheritsAny(type, GodotBases) || HasAnyAttribute(type, GodotTypeAttributes);
+        if (isGodotType)
+        {
+            builder.PreserveType(FwGodot, type, "Godot Node/Resource subclass");
+            foreach (var method in type.Methods)
+            {
+                if (GodotLifecycleMethods.Contains(method.Name.String))
+                    builder.PreserveMethod(FwGodot, method, "Godot engine callback");
+            }
+        }
+
+        foreach (var field in type.Fields)
+        {
+            if (HasGodotExportOrSignalAttribute(field))
+            {
+                builder.PreserveType(FwGodot, type, "Godot exported/signal member");
+                builder.PreserveField(FwGodot, field, "Godot [Export]/[Signal] field");
+            }
+        }
+
+        foreach (var prop in type.Properties)
+        {
+            if (HasGodotExportOrSignalAttribute(prop))
+            {
+                builder.PreserveType(FwGodot, type, "Godot exported property");
+                builder.PreserveProperty(FwGodot, prop, "Godot [Export] property");
+            }
+        }
+
+        foreach (var nested in type.NestedTypes)
+        {
+            if (HasAnyAttribute(nested, ["Godot.SignalAttribute"]))
+                builder.PreserveType(FwGodot, nested, "Godot [Signal] delegate");
+        }
+    }
+
+    private static bool HasGodotExportOrSignalAttribute(IHasCustomAttribute provider)
+    {
+        if (!provider.HasCustomAttributes)
+            return false;
+
+        foreach (var attr in provider.CustomAttributes)
+        {
+            var full = attr.TypeFullName;
+            if (full.StartsWith("Godot.Export", StringComparison.Ordinal) ||
+                string.Equals(full, "Godot.SignalAttribute", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static void AnalyzeRefit(TypeDef type, PlanBuilder builder)
+    {
+        var hasRefit = HasAnyAttribute(type, RefitMethodAttributes) ||
+                       type.Methods.Any(m => HasAnyAttribute(m, RefitMethodAttributes));
+        if (!hasRefit)
+            return;
+
+        builder.PreserveType(FwRefit, type, "Refit REST client contract");
+        foreach (var method in type.Methods)
+        {
+            builder.PreserveMethod(FwRefit, method, "Refit API method");
+            if (method.MethodSig is not { } sig)
+                continue;
+
+            foreach (var dto in ExtractInSetTypes(sig.RetType, builder.InSetTypes))
+            {
+                builder.PreserveType(FwRefit, dto, "Refit response DTO");
+                PreservePublicDataMembers(FwRefit, dto, builder, "Refit DTO member");
+            }
+
+            foreach (var paramSig in sig.Params)
+            {
+                foreach (var dto in ExtractInSetTypes(paramSig, builder.InSetTypes))
+                {
+                    builder.PreserveType(FwRefit, dto, "Refit request DTO");
+                    PreservePublicDataMembers(FwRefit, dto, builder, "Refit DTO member");
+                }
+            }
+        }
+    }
+
+    private static void AnalyzeMessagingAndValidation(TypeDef type, PlanBuilder builder)
+    {
+        if (TryExtractGenericInterfaceArg(type, "MassTransit.IConsumer`1", 0, builder.InSetTypes, out var messageType))
+        {
+            builder.PreserveType(FwMassTransit, type, "MassTransit IConsumer<T>");
+            builder.PreserveType(FwMassTransit, messageType, "MassTransit message contract");
+            PreservePublicDataMembers(FwMassTransit, messageType, builder, "MassTransit message property");
+        }
+        else if (ImplementsAny(type, ["MassTransit.IConsumer", "MassTransit.ISaga"]))
+        {
+            builder.PreserveType(FwMassTransit, type, "MassTransit consumer/saga");
+        }
+
+        if (TryExtractBaseGenericArg(type, "FluentValidation.AbstractValidator`1", 0, builder.InSetTypes, out var validatedModel) ||
+            TryExtractGenericInterfaceArg(type, "FluentValidation.IValidator`1", 0, builder.InSetTypes, out validatedModel))
+        {
+            builder.PreserveType(FwFluentValidation, type, "FluentValidation validator");
+            builder.PreserveType(FwFluentValidation, validatedModel, "FluentValidation target model");
+            PreservePublicDataMembers(FwFluentValidation, validatedModel, builder, "FluentValidation model property");
+        }
+    }
+
+    private static void AnalyzeDapper(TypeDef type, PlanBuilder builder)
+    {
+        foreach (var method in type.Methods)
+        {
+            if (!method.HasBody)
+                continue;
+
+            foreach (var instr in method.Body.Instructions)
+            {
+                if (instr.OpCode.Code is not (Code.Call or Code.Callvirt))
+                    continue;
+
+                IMethod? target = instr.Operand as IMethod;
+                if (target is null)
+                    continue;
+
+                var declaringName = target.DeclaringType?.FullName;
+                if (declaringName is null ||
+                    (!declaringName.Equals("Dapper.SqlMapper", StringComparison.Ordinal) &&
+                     !declaringName.StartsWith("Dapper.SqlMapper/", StringComparison.Ordinal)))
+                {
+                    continue;
+                }
+
+                if (!DapperMethodNames.Contains(target.Name.String))
+                    continue;
+
+                if (target is MethodSpec { GenericInstMethodSig: { } genSig })
+                {
+                    foreach (var gArg in genSig.GenericArguments)
+                    {
+                        foreach (var dto in ExtractInSetTypes(gArg, builder.InSetTypes))
+                        {
+                            builder.PreserveType(FwDapper, dto, "Dapper Query<T> result DTO");
+                            PreservePublicDataMembers(FwDapper, dto, builder, "Dapper mapped column property");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private static void AnalyzeEfCore(TypeDef type, PlanBuilder builder)

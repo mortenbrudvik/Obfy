@@ -18,6 +18,7 @@ public static class IpcNames
         public const string Results = "results";
         public const string Preview = "preview";
         public const string Run = "run";
+        public const string Licensing = "licensing";
     }
 
     public static class Methods
@@ -60,6 +61,10 @@ public static class IpcNames
         public const string RunGet = "get";
         public const string RunStart = "start";
         public const string RunCancel = "cancel";
+        public const string LicensingGenerateKeyPair = "generateKeyPair";
+        public const string LicensingSign = "sign";
+        public const string LicensingVerify = "verify";
+        public const string LicensingHardwareId = "hardwareId";
     }
 
     public static class Events

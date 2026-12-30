@@ -33,6 +33,7 @@ export const strings = {
     files: "Files",
     protection: "Protection",
     results: "Results",
+    licensing: "Licensing",
     guide: "Guide",
     resultsRunning: "running",
     resultsFinished: "finished",

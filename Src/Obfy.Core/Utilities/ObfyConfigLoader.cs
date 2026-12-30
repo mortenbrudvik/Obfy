@@ -192,6 +192,7 @@ public static class ObfyConfigLoader
             || normalized.Protection.Rasp.CheckExpirationAtEntryPoint != preset.Protection.Rasp.CheckExpirationAtEntryPoint
             || normalized.Protection.Rasp.CheckExpirationAtModuleInitializer != preset.Protection.Rasp.CheckExpirationAtModuleInitializer
             || normalized.Protection.Rasp.CheckClockRollback != preset.Protection.Rasp.CheckClockRollback
+            || normalized.Protection.Rasp.EnableMobileRasp != preset.Protection.Rasp.EnableMobileRasp
             || normalized.Metadata.RemoveDebugInfo != preset.Metadata.RemoveDebugInfo
             || normalized.Metadata.RemoveAttributes != preset.Metadata.RemoveAttributes
             || normalized.Metadata.StripAssemblyMetadata != preset.Metadata.StripAssemblyMetadata

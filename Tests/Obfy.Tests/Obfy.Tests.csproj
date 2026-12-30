@@ -11,6 +11,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\Src\Obfy.Core\Obfy.Core.csproj" />
     <ProjectReference Include="..\..\Src\Obfy.Attributes\Obfy.Attributes.csproj" />
+    <ProjectReference Include="..\..\Src\Obfy.Diagnostics\Obfy.Diagnostics.csproj" />
     <ProjectReference Include="..\..\Src\Logging.Core\Logging.Core.csproj" />
     <ProjectReference Include="..\Obfy.Benchmarks\Obfy.Benchmarks.csproj" />
   </ItemGroup>

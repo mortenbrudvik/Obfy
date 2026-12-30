@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>true</IsPackable>
+    <PackageId>Obfy.Diagnostics</PackageId>
+    <Authors>Obfy Contributors</Authors>
+    <Description>Zero-dependency crash telemetry &amp; stack-trace de-obfuscation bridges for Obfy symbol maps: Sentry, Azure Application Insights, Datadog, OpenTelemetry, and AES-256-GCM encrypted symbol-map vaults.</Description>
+    <PackageTags>obfuscation;diagnostics;stacktrace;sentry;appinsights;datadog;opentelemetry;obfy</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/mortenbrudvik/Obfy</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/mortenbrudvik/Obfy</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+</Project>

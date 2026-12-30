@@ -824,9 +824,14 @@ internal static class CliExecutionRunner
         if (reportFile != null && reportSources.Count > 0)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var format = Path.GetExtension(reportFile.FullName).ToLowerInvariant() == ".json"
-                ? ReportFormat.Json
-                : ReportFormat.Html;
+            var lowerName = reportFile.FullName.ToLowerInvariant();
+            var format = lowerName.EndsWith(".sarif", StringComparison.Ordinal) || lowerName.EndsWith(".sarif.json", StringComparison.Ordinal)
+                ? ReportFormat.Sarif
+                : lowerName.EndsWith(".cdx.json", StringComparison.Ordinal) || lowerName.EndsWith(".sbom.json", StringComparison.Ordinal)
+                    ? ReportFormat.CycloneDxSbom
+                    : Path.GetExtension(lowerName) == ".json"
+                        ? ReportFormat.Json
+                        : ReportFormat.Html;
             var report = reportService.BuildCombinedReport(reportSources, settings);
             await reportService.GenerateReportAsync(report, reportFile.FullName, format, cancellationToken).ConfigureAwait(false);
             AnsiConsole.MarkupLine($"[green]Report written to {Markup.Escape(reportFile.FullName)}[/]");

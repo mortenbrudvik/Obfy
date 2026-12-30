@@ -12,6 +12,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added zero-dependency `Obfy.Licensing` library (`netstandard2.0` + `net10.0`) with RSA-3072-SHA256 signing & verification (`ObfyLicenseSigner`, `ObfyLicenseValidator`, `ObfyPemCodec`), compact signed `OBFYLIC1` `.obfylic` tokens supporting product, customer/email, UTC expiration, `maxMajorVersion`, feature flags, metadata, and cross-platform salted SHA-256 hardware fingerprinting (`ObfyHardwareId`)
   - Added `[ObfyRequireLicense(Feature = ...)]` and `ObfyRaspEvent.LicenseInvalid` to `Obfy.Attributes` (auto-stripped during obfuscation), `licensing.*` config settings (`schemas/obfy.schema.json`), and `LicenseEnforcementObfuscator` (`ObfuscationPhase.LicenseEnforcement = 16`) injecting a self-contained, XOR-masked-public-key license gate into protected assemblies with zero runtime dependency on `Obfy.Licensing.dll` (hardened by StringEncryption, ControlFlow, SymbolRenaming, and RASP callbacks)
   - Added `obfy license` CLI commands (`keygen`, `sign`, `verify`, `hwid`) plus end-to-end live enforcement tests (`Wave19LicensingTests`) and CLI tests (`CliLicenseTests`)
+- Added Polymorphic `ObfyVM v2` Multi-VM & Anti-Deobfuscator Hardening (`BEST-01`):
+  - Added `virtualization.vmInstances` (`1`–`4`) partitioning virtualized methods across independent VM interpreter types (`Obfy.Runtime.Vm`, `Obfy.Runtime.Copy2.Vm`, ...) each with its own HMAC-derived seed, opcode permutation, handler switch layout, cloned-opcode set, rolling XOR keystream, and encrypted string/constant pools (100% deterministic under `--reproducible`)
+  - Added `protection.antiDecompiler.polymorphicConfusion` (default `true`) diversifying live-method filter/switch traps across 5 mathematically proven MBA/modular always-zero opaque-predicate families and randomized switch topologies per method to defeat signature-based deobfuscators
+- Added Public Reproducible Decompiler-Resistance & Performance Benchmark Suite (`BEST-02`):
+  - Added `Tests/Obfy.Benchmarks` compiling 5 realistic multi-domain C# workloads via Roslyn, executing all 25 workload × tier runs live for 100% correctness verification, attacking every output with real ILSpy 11.2 + Roslyn recompilation checks, and generating `docs/Benchmark-Report.html`, `docs/Benchmark-Report.md`, and `docs/Benchmark-Results.json`
+- Added Deep Framework Auto-Analyzer Expansion & `obfy trace` Lockfile Generator (`BEST-03`):
+  - Expanded `FrameworkAutoExclusionAnalyzer` with automatic detection for **Dapper**, **Godot C#**, **Refit**, **MassTransit**, and **FluentValidation**
+  - Added `ExclusionLockfileGenerator` and `obfy trace` CLI (`--out`, `--merge-config`, `--exec`, `--json`) emitting deterministic zero-breakage exclusion lockfiles
+- Added Zero-Touch Crash Telemetry Bridges (`Obfy.Diagnostics`, `BEST-04`):
+  - Added zero-dependency `Obfy.Diagnostics` library (`netstandard2.0` + `net10.0`) with AES-256-GCM + PBKDF2-SHA256 `OBFYMAP1` encrypted symbol-map vaults (`ObfySymbolMapVault`), `ObfyCrashDeobfuscator`, and plug-in telemetry bridges for **Sentry**, **Azure Application Insights**, **Datadog**, and **OpenTelemetry**
+- Added Compliance & Security Audit Reports (`BEST-05`):
+  - Added `SarifReportGenerator` (**SARIF 2.1.0**, GitHub Code Scanning compatible, `--report *.sarif`) and `CycloneDxSbomGenerator` (**CycloneDX 1.5 JSON SBOM** with SHA-256 digests and protection posture properties, `--report *.cdx.json`)
+- Added Visual Licensing Studio inside Obfy Desktop UI (`BEST-07`):
+  - Added the **Licensing** screen (`Src/WebApp/src/features/licensing/LicensingPage.tsx`) backed by `Obfy.App` Mediator requests (`licensing.generateKeyPair`, `sign`, `verify`, `hardwareId`) for 100% offline RSA-3072 keypair generation, token issuance, HWID lookup, and verification
+- Added Mobile RASP & ReadyToRun (R2R) Support (`BEST-08`):
+  - Added `protection.rasp.enableMobileRasp` injecting zero-P/Invoke, inline-encrypted Android/iOS root/jailbreak path checks and `/proc/self/maps` Frida/Magisk/Xposed/Substrate hooking scans inside `<AntiDebug>`
+  - Added `ReadyToRunInspector` detecting ReadyToRun (`RTR\0`) PE `ManagedNativeHeader`s in `AssemblyProcessor` with clear warnings and deterministic stale-R2R header stripping so obfuscated IL is never bypassed by stale native images
 
 ## [2.2.0] - 2026-12-30
 

@@ -242,6 +242,9 @@
           "dnlib": "[4.5.0, )"
         }
       },
+      "obfy.diagnostics": {
+        "type": "Project"
+      },
       "obfy.licensing": {
         "type": "Project"
       },

@@ -3,6 +3,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import { FIRST_GUIDE_TOPIC } from "./content/guideContent";
 import FilesPage from "./features/files/FilesPage";
 import GuidePage from "./features/guide/GuidePage";
+import LicensingPage from "./features/licensing/LicensingPage";
 import ProtectionPage from "./features/protection/ProtectionPage";
 import ResultsPage from "./features/results/ResultsPage";
 import Shell from "./features/shell/Shell";
@@ -31,6 +32,8 @@ export default function App() {
               <ProtectionPage onOpenConfig={onOpenConfig} notices={notices} />
             ) : screen === "results" ? (
               <ResultsPage />
+            ) : screen === "licensing" ? (
+              <LicensingPage />
             ) : (
               <GuidePage topic={guideTopic} onTopicChange={setGuideTopic} />
             )

@@ -3,6 +3,7 @@ using Mediator;
 using Obfy.App;
 using Obfy.App.Features.App;
 using Obfy.App.Features.Files;
+using Obfy.App.Features.Licensing;
 using Obfy.App.Features.Log;
 using Obfy.App.Features.Output;
 using Obfy.App.Features.Preview;
@@ -78,6 +79,11 @@ public class ApiRegistrationsTests
         { "run", "get", typeof(GetRunRequest) },
         { "run", "start", typeof(StartRunRequest) },
         { "run", "cancel", typeof(CancelRunRequest) },
+
+        { "licensing", "generateKeyPair", typeof(GenerateLicenseKeyPairRequest) },
+        { "licensing", "sign", typeof(SignLicenseRequest) },
+        { "licensing", "verify", typeof(VerifyLicenseRequest) },
+        { "licensing", "hardwareId", typeof(GetHardwareIdRequest) },
     };
 
     private static ApiRegistry Registered()

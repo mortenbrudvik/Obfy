@@ -194,6 +194,8 @@ public class ReportService : IReportService
     {
         ReportFormat.Html => ".html",
         ReportFormat.Json => ".json",
+        ReportFormat.Sarif => ".sarif",
+        ReportFormat.CycloneDxSbom => ".cdx.json",
         _ => ".txt"
     };
 

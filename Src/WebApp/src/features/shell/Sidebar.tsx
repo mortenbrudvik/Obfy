@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { strings } from "../../strings";
 import Keycap from "../../components/Keycap";
 
-export type Screen = "files" | "protection" | "results" | "guide";
+export type Screen = "files" | "protection" | "results" | "licensing" | "guide";
 
 /** Where the results stand, for the dot beside Results. */
 export type ResultsDot = "none" | "running" | "done";
@@ -62,6 +62,7 @@ export default function Sidebar({ screen, onNavigate, includedCount, fileCount, 
       <NavItem {...nav} screen="results" label={strings.nav.results}>
         <span className={results === "none" ? "dot" : `dot ${results}`} role="img" aria-label={resultsLabel[results]} />
       </NavItem>
+      <NavItem {...nav} screen="licensing" label={strings.nav.licensing} />
       <div className="side-foot">
         <NavItem {...nav} screen="guide" label={strings.nav.guide}>
           <Keycap>F1</Keycap>

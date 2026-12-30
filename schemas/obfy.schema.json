@@ -259,6 +259,11 @@
               "default": false,
               "description": "When true and a void RASP callback is configured, suppress default termination/exception after the callback returns. Callbacks returning bool control suppression per call (true = suppress)."
             },
+            "enableMobileRasp": {
+              "type": "boolean",
+              "default": false,
+              "description": "Inject managed .NET MAUI Android/iOS Mobile RASP checks (root/jailbreak artifact detection and /proc/self/maps Frida/Magisk/Xposed/Substrate hooking scans) inside AntiDebug without P/Invoke."
+            },
             "expirationDateUtc": {
               "type": ["string", "null"],
               "default": null,

@@ -71,5 +71,15 @@ public enum ReportFormat
     /// <summary>
     /// JSON format for machine processing.
     /// </summary>
-    Json
+    Json,
+
+    /// <summary>
+    /// SARIF 2.1.0 security &amp; reflection-risk audit report (GitHub Code Scanning compatible).
+    /// </summary>
+    Sarif,
+
+    /// <summary>
+    /// CycloneDX 1.5 JSON Software Bill of Materials (SBOM) with protection posture metadata.
+    /// </summary>
+    CycloneDxSbom
 }

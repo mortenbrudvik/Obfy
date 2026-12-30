@@ -75,6 +75,7 @@ public class AntiDebugObfuscator : IObfuscator
                     module,
                     emitNativeChecks,
                     settings.AntiDebugStealth,
+                    settings.Rasp.EnableMobileRasp,
                     raspCallback,
                     settings.Rasp.SuppressDefaultAction);
                 RuntimeInjection.Register(context, antiDebugType);
@@ -189,6 +190,7 @@ public class AntiDebugObfuscator : IObfuscator
         ModuleDef module,
         bool emitNativeChecks,
         bool antiDebugStealth,
+        bool enableMobileRasp,
         ResolvedRaspCallback? raspCallback,
         bool suppressDefaultAction)
     {
@@ -321,6 +323,13 @@ public class AntiDebugObfuscator : IObfuscator
         var isUnixTraced = CreateIsUnixTracedMethod(module, unixProbeField, stringEmitter, isMacOsTraced);
         typeDef.Methods.Add(isUnixTraced);
 
+        MethodDef? isMobileCompromised = null;
+        if (enableMobileRasp)
+        {
+            isMobileCompromised = CreateIsMobileCompromisedMethod(module, stringEmitter);
+            typeDef.Methods.Add(isMobileCompromised);
+        }
+
         var checkMethod = CreateCheckDebuggerMethod(
             module,
             lastDeepCheckField,
@@ -329,6 +338,7 @@ public class AntiDebugObfuscator : IObfuscator
             onDetectedMethod,
             raspInvoker,
             isUnixTraced,
+            isMobileCompromised,
             nativeProbeField,
             isDebuggerPresent,
             getCurrentProcess,
@@ -735,6 +745,134 @@ public class AntiDebugObfuscator : IObfuscator
         return method;
     }
 
+    /// <summary>
+    /// Emits managed Android/iOS Mobile RASP checks (<c>IsMobileCompromised()</c>) probing
+    /// well-known root/jailbreak filesystem paths and <c>/proc/self/maps</c> for Frida, Magisk,
+    /// Xposed, and Substrate instrumentation libraries. Uses zero P/Invoke so it runs cleanly on
+    /// .NET MAUI Android/iOS, Unity IL2CPP, and NativeAOT.
+    /// </summary>
+    private static MethodDef CreateIsMobileCompromisedMethod(
+        ModuleDef module,
+        InlineStringEmitter stringEmitter)
+    {
+        var method = new MethodDefUser(
+            "IsMobileCompromised",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean),
+            MethodAttributes.Private | MethodAttributes.Static);
+
+        var body = new CilBody { InitLocals = true };
+        method.Body = body;
+
+        var mapsLocal = new Local(module.CorLibTypes.String);
+        body.Variables.Add(mapsLocal);
+
+        var fileType = FrameworkReferences.Type(module, "System.IO", "File");
+        var fileExists = new MemberRefUser(
+            module, "Exists",
+            MethodSig.CreateStatic(module.CorLibTypes.Boolean, module.CorLibTypes.String),
+            fileType);
+        var fileReadAllText = new MemberRefUser(
+            module, "ReadAllText",
+            MethodSig.CreateStatic(module.CorLibTypes.String, module.CorLibTypes.String),
+            fileType);
+        var stringType = FrameworkReferences.Type(module, "System", "String");
+        var stringComparisonType = FrameworkReferences.Type(module, "System", "StringComparison");
+        var indexOf = new MemberRefUser(
+            module, "IndexOf",
+            MethodSig.CreateInstance(
+                module.CorLibTypes.Int32,
+                module.CorLibTypes.String,
+                new ValueTypeSig(stringComparisonType)),
+            stringType);
+        var exType = FrameworkReferences.Type(module, "System", "Exception");
+
+        var returnFalse = Instruction.Create(OpCodes.Ldc_I4_0);
+        var returnTrue = Instruction.Create(OpCodes.Ldc_I4_1);
+
+        var indicatorPaths = new[]
+        {
+            // Android root & Magisk indicators
+            "/system/app/Superuser.apk",
+            "/sbin/su",
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/data/local/xbin/su",
+            "/sbin/.magisk",
+            "/data/adb/magisk",
+            // iOS jailbreak & hooking indicators
+            "/Applications/Cydia.app",
+            "/Library/MobileSubstrate/MobileSubstrate.dylib",
+            "/usr/sbin/sshd",
+            "/etc/apt",
+            "/private/var/lib/apt",
+            "/usr/lib/libfrida-gadget.dylib"
+        };
+
+        var tryStart = Instruction.Create(OpCodes.Nop);
+        body.Instructions.Add(tryStart);
+
+        foreach (var path in indicatorPaths)
+        {
+            var nextPath = Instruction.Create(OpCodes.Nop);
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit(path)));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, fileExists));
+            body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, nextPath));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, returnTrue));
+            body.Instructions.Add(nextPath);
+        }
+
+        // Scan /proc/self/maps for Frida, Magisk, Xposed, or Substrate runtime injection.
+        var afterMaps = Instruction.Create(OpCodes.Leave, returnFalse);
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("/proc/self/maps")));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, fileExists));
+        body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterMaps));
+
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit("/proc/self/maps")));
+        body.Instructions.Add(Instruction.Create(OpCodes.Call, fileReadAllText));
+        body.Instructions.Add(Instruction.Create(OpCodes.Stloc, mapsLocal));
+
+        var hookMarkers = new[] { "frida", "gum-js-loop", "xposed", "libsubstrate" };
+        foreach (var marker in hookMarkers)
+        {
+            var nextMarker = Instruction.Create(OpCodes.Nop);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, mapsLocal));
+            body.Instructions.Add(Instruction.Create(OpCodes.Call, stringEmitter.Emit(marker)));
+            body.Instructions.Add(Instruction.CreateLdcI4((int)StringComparison.OrdinalIgnoreCase));
+            body.Instructions.Add(Instruction.Create(OpCodes.Callvirt, indexOf));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldc_I4_0));
+            body.Instructions.Add(Instruction.Create(OpCodes.Blt, nextMarker));
+            body.Instructions.Add(Instruction.Create(OpCodes.Leave, returnTrue));
+            body.Instructions.Add(nextMarker);
+        }
+
+        body.Instructions.Add(afterMaps);
+
+        var catchStart = Instruction.Create(OpCodes.Pop);
+        body.Instructions.Add(catchStart);
+        body.Instructions.Add(Instruction.Create(OpCodes.Leave, returnFalse));
+
+        body.Instructions.Add(returnFalse);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.Instructions.Add(returnTrue);
+        body.Instructions.Add(Instruction.Create(OpCodes.Ret));
+
+        body.ExceptionHandlers.Add(new ExceptionHandler(ExceptionHandlerType.Catch)
+        {
+            TryStart = tryStart,
+            TryEnd = catchStart,
+            HandlerStart = catchStart,
+            HandlerEnd = returnFalse,
+            CatchType = exType
+        });
+
+        body.KeepOldMaxStack = true;
+        body.MaxStack = 6;
+        body.OptimizeBranches();
+        body.UpdateInstructionOffsets();
+        return method;
+    }
+
     private MethodDef CreateCheckDebuggerMethod(
         ModuleDef module,
         FieldDef lastDeepCheckField,
@@ -743,6 +881,7 @@ public class AntiDebugObfuscator : IObfuscator
         MethodDef? onDetectedMethod,
         MethodDef? raspInvoker,
         MethodDef isUnixTraced,
+        MethodDef? isMobileCompromised,
         FieldDef? nativeProbeField,
         MethodDef? isDebuggerPresent,
         MethodDef? getCurrentProcess,
@@ -889,6 +1028,22 @@ public class AntiDebugObfuscator : IObfuscator
         body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterUnix));
         EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: false);
         body.Instructions.Add(afterUnix);
+
+        if (isMobileCompromised != null)
+        {
+            var checkMobile = Instruction.Create(OpCodes.Call, isMobileCompromised);
+            var afterMobile = Instruction.Create(OpCodes.Nop);
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, platformLocal));
+            body.Instructions.Add(Instruction.CreateLdcI4((int)PlatformID.Unix));
+            body.Instructions.Add(Instruction.Create(OpCodes.Beq, checkMobile));
+            body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, platformLocal));
+            body.Instructions.Add(Instruction.CreateLdcI4((int)PlatformID.MacOSX));
+            body.Instructions.Add(Instruction.Create(OpCodes.Bne_Un, afterMobile));
+            body.Instructions.Add(checkMobile);
+            body.Instructions.Add(Instruction.Create(OpCodes.Brfalse, afterMobile));
+            EmitFail(body, module, stringEmitter, ref nextFail, onDetectedMethod, raspInvoker, afterTry, useLeaveForStealthExit: false);
+            body.Instructions.Add(afterMobile);
+        }
 
         if (nativeProbeField != null && isDebuggerPresent != null && getCurrentProcess != null &&
             checkRemote != null && ntQueryInfo != null && debugPortLocal != null && retLenLocal != null)

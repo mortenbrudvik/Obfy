@@ -1,5 +1,6 @@
 using Obfy.App.Features.App;
 using Obfy.App.Features.Files;
+using Obfy.App.Features.Licensing;
 using Obfy.App.Features.Log;
 using Obfy.App.Features.Output;
 using Obfy.App.Features.Preview;
@@ -59,5 +60,10 @@ public static class ApiRegistrations
         registry.Register<GetRunRequest>(IpcNames.Services.Run, IpcNames.Methods.RunGet);
         registry.Register<StartRunRequest>(IpcNames.Services.Run, IpcNames.Methods.RunStart);
         registry.Register<CancelRunRequest>(IpcNames.Services.Run, IpcNames.Methods.RunCancel);
+
+        registry.Register<GenerateLicenseKeyPairRequest>(IpcNames.Services.Licensing, IpcNames.Methods.LicensingGenerateKeyPair);
+        registry.Register<SignLicenseRequest>(IpcNames.Services.Licensing, IpcNames.Methods.LicensingSign);
+        registry.Register<VerifyLicenseRequest>(IpcNames.Services.Licensing, IpcNames.Methods.LicensingVerify);
+        registry.Register<GetHardwareIdRequest>(IpcNames.Services.Licensing, IpcNames.Methods.LicensingHardwareId);
     }
 }

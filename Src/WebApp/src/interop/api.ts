@@ -4,14 +4,18 @@ import type {
   AppInfo,
   DecodeTraceResult,
   ExportResult,
+  HardwareIdResult,
   InputSnapshot,
+  LicenseKeyPairResult,
   LogSnapshot,
   PickDecodeMapResult,
   PreviewResult,
   ResultsSnapshot,
   RunSnapshot,
   SettingsSnapshot,
+  SignLicenseResult,
   SymbolsPage,
+  VerifyLicenseResult,
 } from "../types/domain";
 import { apiClient } from "./WebViewApiClient";
 
@@ -120,5 +124,31 @@ export const api = {
     /** Answers at once with the running snapshot; throws with the reason when the run cannot start. */
     start: () => call<RunSnapshot>("run", "start"),
     cancel: () => call<RunSnapshot>("run", "cancel"),
+  },
+
+  licensing: {
+    generateKeyPair: (keySizeBits = 3072) =>
+      call<LicenseKeyPairResult>("licensing", "generateKeyPair", { keySizeBits }),
+    sign: (params: {
+      privateKeyPem: string;
+      product: string;
+      customer: string;
+      email?: string | null;
+      expiresUtc?: string | null;
+      maxMajorVersion?: number | null;
+      features?: string[];
+      hardwareId?: string | null;
+    }) => call<SignLicenseResult>("licensing", "sign", params),
+    verify: (params: {
+      token: string;
+      publicKeyPem: string;
+      expectedProduct?: string | null;
+      requiredFeature?: string | null;
+      currentMajorVersion?: number;
+      enforceHardwareId?: boolean;
+      hardwareSalt?: string | null;
+    }) => call<VerifyLicenseResult>("licensing", "verify", params),
+    hardwareId: (salt?: string | null) =>
+      call<HardwareIdResult>("licensing", "hardwareId", { salt: salt ?? null }),
   },
 };

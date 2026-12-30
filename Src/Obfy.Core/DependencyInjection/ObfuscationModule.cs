@@ -71,6 +71,10 @@ public class ObfuscationModule : Module
             .As<IObfuscator>()
             .InstancePerLifetimeScope();
 
+        builder.RegisterType<LicenseEnforcementObfuscator>()
+            .As<IObfuscator>()
+            .InstancePerLifetimeScope();
+
         builder.RegisterType<ShelfLifeObfuscator>()
             .As<IObfuscator>()
             .InstancePerLifetimeScope();

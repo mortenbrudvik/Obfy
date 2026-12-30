@@ -78,6 +78,7 @@ internal static class FrameworkReferences
         ["System.Convert"] = Extensions,
         ["System.ResolveEventHandler"] = Extensions,
         ["System.IO.MemoryStream"] = Extensions,
+        ["System.IO.Path"] = Extensions,
         ["System.Diagnostics.Debugger"] = new Home[] { new(4, "System.Diagnostics.Debug", NetCore3Debug) },
         ["System.IO.File"] = new Home[] { new(4, "System.IO.FileSystem", NetCore3FileSystem), new(5, "System.IO.FileSystem") },
         ["System.Resources.ResourceManager"] = new Home[] { new(4, "System.Resources.ResourceManager", NetCore3ResourceManager) },
@@ -99,12 +100,12 @@ internal static class FrameworkReferences
     {
         ["System.Security.Cryptography.SHA256"] = AlgorithmsThenCryptography(),
         [AesFullName] = AlgorithmsThenCryptography(),
-        ["System.Security.Cryptography.ICryptoTransform"] = new Home[]
-        {
-            new(4, "System.Security.Cryptography.Primitives", NetCore3Primitives),
-            new(6, "System.Security.Cryptography.Primitives"),
-            new(int.MaxValue, "System.Security.Cryptography")
-        }
+        ["System.Security.Cryptography.RSA"] = AlgorithmsThenCryptography(),
+        ["System.Security.Cryptography.RSAParameters"] = AlgorithmsThenCryptography(),
+        ["System.Security.Cryptography.RSASignaturePadding"] = AlgorithmsThenCryptography(),
+        ["System.Security.Cryptography.HashAlgorithmName"] = PrimitivesThenCryptography(),
+        ["System.Security.Cryptography.AsymmetricAlgorithm"] = PrimitivesThenCryptography(),
+        ["System.Security.Cryptography.ICryptoTransform"] = PrimitivesThenCryptography()
     };
 
     /// <summary>
@@ -145,6 +146,13 @@ internal static class FrameworkReferences
     {
         new(4, "System.Security.Cryptography.Algorithms", NetCore3Algorithms),
         new(6, "System.Security.Cryptography.Algorithms"),
+        new(int.MaxValue, "System.Security.Cryptography")
+    };
+
+    private static Home[] PrimitivesThenCryptography() => new Home[]
+    {
+        new(4, "System.Security.Cryptography.Primitives", NetCore3Primitives),
+        new(6, "System.Security.Cryptography.Primitives"),
         new(int.MaxValue, "System.Security.Cryptography")
     };
 

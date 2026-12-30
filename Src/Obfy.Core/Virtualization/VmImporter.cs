@@ -724,6 +724,38 @@ public static class VmImporter
         return false;
     }
 
+    internal static TypeDef CopyRuntimeType(
+        ModuleDef dest,
+        byte[] runtimeAssemblyBytes,
+        string originTypeFullName,
+        string targetNamespace,
+        string targetName)
+    {
+        ArgumentNullException.ThrowIfNull(dest);
+        ArgumentNullException.ThrowIfNull(runtimeAssemblyBytes);
+        using var source = ModuleDefMD.Load(runtimeAssemblyBytes);
+        var origin = source.Find(originTypeFullName, isReflectionName: false)
+            ?? throw new InvalidOperationException(
+                $"Embedded runtime assembly does not contain '{originTypeFullName}'.");
+
+        var map = new Dictionary<IDnlibDef, IDnlibDef>();
+        var cloned = CloneTypeSkeleton(origin, map);
+        cloned.Namespace = targetNamespace;
+        cloned.Name = targetName;
+        EnsureUniqueName(dest, cloned);
+        dest.Types.Add(cloned);
+
+        var importer = new Importer(
+            dest,
+            ImporterOptions.TryToUseDefs,
+            new GenericParamContext(),
+            new CopiedMemberMapper(dest, map));
+
+        CopyTypeContents(origin, cloned, importer, map);
+        RetargetCorlib(cloned, dest);
+        return cloned;
+    }
+
     private static TypeDef CopyVmType(ModuleDef dest)
     {
         using var source = ModuleDefMD.Load(ReadEmbeddedBytes());

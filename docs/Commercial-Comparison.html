@@ -910,8 +910,8 @@
               <h4>Trade-Offs</h4>
               <ul>
                 <li>Desktop GUI is Windows WebView2 (CLI, native host &amp; Rider/VS Code plugins are cross-platform Windows/Linux/macOS)</li>
-                <li>No built-in HWID license/DRM SDK or hosted crash-reporting SaaS</li>
-                <li>Distribution/trust items (<code>COMP-08</code>: EV code signing, NuGet/Marketplace publish, mobile MAUI iOS/Android CI) remain pending</li>
+                <li>No hosted crash-reporting SaaS (use Sentry / App Insights + <code>obfy decode-trace</code>)</li>
+                <li>Distribution/trust items (<code>COMP-08</code>: EV code signing cert secrets, NuGet/Marketplace store listings, mobile MAUI iOS/Android CI) remain account-gated</li>
                 <li>Smaller community footprint than 20-year-old commercial incumbents</li>
               </ul>
             </div>
@@ -1164,9 +1164,9 @@
                 <td>Obfy packs <code>linux-x64</code>/<code>osx-arm64</code> &amp; supports <code>--reproducible</code> for $0; Babel Ultimate if vendor SLA needed.</td>
               </tr>
               <tr>
-                <td class="feat-name">Windows ISV needing built-in HWID licensing + Rider/VS UI</td>
-                <td><strong>.NET Reactor</strong></td>
-                <td>All-in-one NecroBit/VM + RSA-3072 licensing SDK + mature IDE plugins ($549 Company for CI).</td>
+                <td class="feat-name">Windows ISV needing offline RSA-3072 licensing + VS/Rider UI</td>
+                <td><span class="pill yes">Obfy</span> or .NET Reactor</td>
+                <td>Obfy ships free MIT <code>Obfy.Licensing</code> (RSA-3072, HWID, features, obfuscated gates, <code>obfy license</code> CLI) + VS &amp; Rider plugins at $0; pick Reactor if you want commercial vendor SLA.</td>
               </tr>
               <tr>
                 <td class="feat-name">Blazor WASM / NativeAOT / WinUI 3 / WPF BAML</td>
@@ -1211,7 +1211,7 @@
             </li>
             <li class="gap-item">
               <strong>Out-of-Scope ISV Add-Ons</strong>
-              <span>Built-in HWID license/trial DRM SDKs (use dedicated licensing services), hosted crash-reporting SaaS (use Sentry/Application Insights + <code>obfy decode-trace</code>), and kernel-mode anti-cheat drivers remain intentionally outside scope.</span>
+              <span>Hosted crash-reporting SaaS (use Sentry/Application Insights + <code>obfy decode-trace</code>) and kernel-mode anti-cheat drivers remain intentionally outside scope. Offline RSA-3072 licensing (<code>Obfy.Licensing</code>) is now built in and free under MIT.</span>
             </li>
           </ul>
         </div>
@@ -1495,7 +1495,7 @@
           ['yes', 'Yes', 'Via licensing SDK']
         ]},
         { cat: 'enterprise', name: 'Built-in Licensing / HWID / Trial DRM SDK', cells: [
-          ['no', '—', 'Out of scope (use dedicated license server)'],
+          ['yes', 'Yes', 'Free MIT Obfy.Licensing: offline RSA-3072 signed .obfylic, feature flags, maxMajorVersion, HWID, [ObfyRequireLicense] obfuscated gates & obfy license CLI'],
           ['yes', 'Yes', 'RSA-3072 keys, HWID, trials'],
           ['partial', 'Partial', 'Separate paid SKU'],
           ['no', '—'],

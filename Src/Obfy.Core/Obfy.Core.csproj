@@ -21,12 +21,24 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Obfy.Licensing\Obfy.Licensing.csproj" />
     <ProjectReference Include="..\Obfy.VmRuntime\Obfy.VmRuntime.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
       <OutputItemType>EmbeddedResource</OutputItemType>
       <LogicalName>Obfy.VmRuntime.dll</LogicalName>
     </ProjectReference>
   </ItemGroup>
+
+  <Target Name="EmbedLicensingNetstandardRuntime" BeforeTargets="AssignTargetPaths">
+    <MSBuild Projects="..\Obfy.Licensing\Obfy.Licensing.csproj"
+             Properties="TargetFramework=netstandard2.0;Configuration=$(Configuration);Platform=AnyCPU"
+             Targets="Build" />
+    <ItemGroup>
+      <EmbeddedResource Include="..\Obfy.Licensing\bin\$(Configuration)\netstandard2.0\Obfy.Licensing.dll">
+        <LogicalName>Obfy.Licensing.Runtime.dll</LogicalName>
+      </EmbeddedResource>
+    </ItemGroup>
+  </Target>
 
   <ItemGroup>
     <EmbeddedResource Include="..\Obfy.NativeHost\dist\Obfy.NativeHost.exe">

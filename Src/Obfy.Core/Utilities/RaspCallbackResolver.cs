@@ -13,7 +13,8 @@ internal enum RaspEventKind
     Debug = 1,
     Tamper = 2,
     Expiration = 3,
-    ExpirationWarning = 4
+    ExpirationWarning = 4,
+    LicenseInvalid = 5
 }
 
 internal enum RaspCallbackArgKind
@@ -41,7 +42,8 @@ internal static class RaspCallbackResolver
     private const int FlagTamper = 1 << 1;
     private const int FlagExpiration = 1 << 2;
     private const int FlagExpirationWarning = 1 << 3;
-    private const int FlagAllDefault = FlagDebug | FlagTamper | FlagExpiration;
+    private const int FlagLicenseInvalid = 1 << 4;
+    private const int FlagAllDefault = FlagDebug | FlagTamper | FlagExpiration | FlagLicenseInvalid;
 
     /// <summary>
     /// Resolves the RASP callback for <paramref name="eventKind"/>, preferring explicit config over
@@ -64,6 +66,7 @@ internal static class RaspCallbackResolver
             RaspEventKind.Tamper => rasp.TamperCallback,
             RaspEventKind.Expiration => rasp.ExpirationCallback,
             RaspEventKind.ExpirationWarning => rasp.ExpirationWarningCallback,
+            RaspEventKind.LicenseInvalid => context.Settings.Licensing.InvalidCallback,
             _ => null
         };
 
@@ -132,7 +135,7 @@ internal static class RaspCallbackResolver
     public static HashSet<MethodDef> CollectAllCallbackMethods(ModuleDef module, PipelineContext context)
     {
         var set = new HashSet<MethodDef>();
-        foreach (var kind in new[] { RaspEventKind.Debug, RaspEventKind.Tamper, RaspEventKind.Expiration, RaspEventKind.ExpirationWarning })
+        foreach (var kind in new[] { RaspEventKind.Debug, RaspEventKind.Tamper, RaspEventKind.Expiration, RaspEventKind.ExpirationWarning, RaspEventKind.LicenseInvalid })
         {
             var resolved = Resolve(module, context, kind, emitWarnings: false);
             if (resolved is not null)
@@ -310,6 +313,7 @@ internal static class RaspCallbackResolver
         RaspEventKind.Tamper => FlagTamper,
         RaspEventKind.Expiration => FlagExpiration,
         RaspEventKind.ExpirationWarning => FlagExpirationWarning,
+        RaspEventKind.LicenseInvalid => FlagLicenseInvalid,
         _ => 0
     };
 

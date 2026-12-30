@@ -26,6 +26,9 @@ public enum ObfuscationPhase
     /// <summary>Encrypt embedded resources.</summary>
     ResourceEncryption = 15,
 
+    /// <summary>Inject opt-in offline RSA-3072 license verification gates (before shelf-life, control flow, and renaming so helpers are obfuscated).</summary>
+    LicenseEnforcement = 16,
+
     /// <summary>Inject opt-in shelf-life/expiration checks (before control flow/renaming so helpers are obfuscated).</summary>
     ShelfLife = 17,
 

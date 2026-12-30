@@ -600,6 +600,27 @@
       "type": ["string", "null"],
       "description": "Optional deterministic seed string for reproducible builds (e.g. a commit SHA or release version). Automatically enables reproducible mode.",
       "default": null
+    },
+    "licensing": {
+      "type": "object",
+      "description": "Opt-in offline RSA-3072 software licensing enforcement (Obfy.Licensing / [ObfyRequireLicense]).",
+      "additionalProperties": false,
+      "properties": {
+        "$comment": { "type": "string" },
+        "enabled": { "type": "boolean", "default": false },
+        "publicKeyPem": { "type": ["string", "null"], "default": null },
+        "publicKeyFile": { "type": ["string", "null"], "default": null },
+        "productName": { "type": ["string", "null"], "default": null },
+        "licenseFileName": { "type": "string", "default": "license.obfylic" },
+        "checkAtEntryPoint": { "type": "boolean", "default": true },
+        "checkAtModuleInitializer": { "type": "boolean", "default": false },
+        "enforceHardwareId": { "type": "boolean", "default": false },
+        "hardwareSalt": { "type": ["string", "null"], "default": null },
+        "currentMajorVersion": { "type": "integer", "minimum": 0, "maximum": 9999, "default": 0 },
+        "allowClockSkewMinutes": { "type": "integer", "minimum": 0, "maximum": 1440, "default": 5 },
+        "invalidCallback": { "type": ["string", "null"], "default": null },
+        "suppressDefaultAction": { "type": "boolean", "default": false }
+      }
     }
   },
   "$defs": {

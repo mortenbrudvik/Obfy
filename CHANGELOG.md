@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added free, MIT-licensed, 100% offline asymmetric software licensing (`Obfy.Licensing`):
+  - Added zero-dependency `Obfy.Licensing` library (`netstandard2.0` + `net10.0`) with RSA-3072-SHA256 signing & verification (`ObfyLicenseSigner`, `ObfyLicenseValidator`, `ObfyPemCodec`), compact signed `OBFYLIC1` `.obfylic` tokens supporting product, customer/email, UTC expiration, `maxMajorVersion`, feature flags, metadata, and cross-platform salted SHA-256 hardware fingerprinting (`ObfyHardwareId`)
+  - Added `[ObfyRequireLicense(Feature = ...)]` and `ObfyRaspEvent.LicenseInvalid` to `Obfy.Attributes` (auto-stripped during obfuscation), `licensing.*` config settings (`schemas/obfy.schema.json`), and `LicenseEnforcementObfuscator` (`ObfuscationPhase.LicenseEnforcement = 16`) injecting a self-contained, XOR-masked-public-key license gate into protected assemblies with zero runtime dependency on `Obfy.Licensing.dll` (hardened by StringEncryption, ControlFlow, SymbolRenaming, and RASP callbacks)
+  - Added `obfy license` CLI commands (`keygen`, `sign`, `verify`, `hwid`) plus end-to-end live enforcement tests (`Wave19LicensingTests`) and CLI tests (`CliLicenseTests`)
+
 ## [2.2.0] - 2026-12-30
 
 ### Security

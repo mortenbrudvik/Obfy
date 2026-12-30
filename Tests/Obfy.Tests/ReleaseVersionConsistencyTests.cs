@@ -99,6 +99,7 @@ public class ReleaseVersionConsistencyTests
     [InlineData("Src/Obfy.Console/Obfy.Console.csproj")]
     [InlineData("Src/Obfy.MSBuild/Obfy.MSBuild.csproj")]
     [InlineData("Src/Obfy.Attributes/Obfy.Attributes.csproj")]
+    [InlineData("Src/Obfy.Licensing/Obfy.Licensing.csproj")]
     [InlineData("Src/Obfy.Core/Obfy.Core.csproj")]
     [InlineData("Src/Logging.Core/Logging.Core.csproj")]
     [InlineData("Src/Obfy.App/Obfy.App.csproj")]

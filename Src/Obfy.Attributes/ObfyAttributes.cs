@@ -199,8 +199,11 @@ public enum ObfyRaspEvent
     /// <summary>Approaching shelf-life expiration within the configured warning window.</summary>
     ExpirationWarning = 1 << 3,
 
-    /// <summary>All security violation RASP events (Debug, Tamper, and Expiration).</summary>
-    All = Debug | Tamper | Expiration
+    /// <summary>Offline license missing, tampered, expired, HWID-mismatched, or missing a required feature (event code 4).</summary>
+    LicenseInvalid = 1 << 4,
+
+    /// <summary>All security violation RASP events (Debug, Tamper, Expiration, and LicenseInvalid).</summary>
+    All = Debug | Tamper | Expiration | LicenseInvalid
 }
 
 /// <summary>
@@ -223,4 +226,31 @@ public sealed class ObfyRaspCallbackAttribute : ObfyAttribute
 
     /// <summary>The RASP event(s) that invoke this callback.</summary>
     public ObfyRaspEvent Events { get; }
+}
+
+/// <summary>
+/// Enforces a valid offline-signed Obfy license (and optional named feature) whenever the annotated
+/// assembly, type, method, or constructor executes. Requires <c>licensing.enabled: true</c> in
+/// <c>obfy.json</c>. Stripped automatically from the protected binary by default.
+/// </summary>
+[AttributeUsage(
+    AttributeTargets.Assembly | AttributeTargets.Class | AttributeTargets.Struct |
+    AttributeTargets.Method | AttributeTargets.Constructor,
+    AllowMultiple = true,
+    Inherited = false)]
+public sealed class ObfyRequireLicenseAttribute : ObfyAttribute
+{
+    /// <summary>Requires any valid product license.</summary>
+    public ObfyRequireLicenseAttribute()
+    {
+    }
+
+    /// <summary>Requires a valid product license that includes <paramref name="feature"/>.</summary>
+    public ObfyRequireLicenseAttribute(string feature)
+    {
+        Feature = feature;
+    }
+
+    /// <summary>Optional named feature claim (e.g., <c>"Pro"</c>) that must be present in the signed license.</summary>
+    public string? Feature { get; set; }
 }

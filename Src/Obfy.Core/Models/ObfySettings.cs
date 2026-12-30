@@ -119,6 +119,11 @@ public class ObfySettings
     public SigningSettings Signing { get; init; } = new();
 
     /// <summary>
+    /// Opt-in offline RSA-3072 software licensing enforcement (<c>Obfy.Licensing</c> / <c>[ObfyRequireLicense]</c>).
+    /// </summary>
+    public LicensingSettings Licensing { get; init; } = new();
+
+    /// <summary>
     /// When <see langword="true"/>, replaces per-run CSPRNG randomness, PE timestamps, and MVIDs with a
     /// deterministic SHA-256-CTR stream derived from <see cref="Seed"/> (or from the input content SHA-256
     /// when <see cref="Seed"/> is omitted) so repeated builds produce byte-for-byte identical outputs.
@@ -166,6 +171,7 @@ public class ObfySettings
         PostBuildEnabled = PostBuildEnabled,
         RuntimeProfile = RuntimeProfile,
         Signing = Signing?.Clone()!,
+        Licensing = Licensing?.Clone()!,
         Reproducible = Reproducible,
         Seed = Seed
     };
@@ -992,6 +998,72 @@ public class RaspSettings
         CheckExpirationAtEntryPoint = CheckExpirationAtEntryPoint,
         CheckExpirationAtModuleInitializer = CheckExpirationAtModuleInitializer,
         CheckClockRollback = CheckClockRollback
+    };
+}
+
+/// <summary>
+/// Opt-in offline asymmetric RSA-3072 software licensing enforcement settings.
+/// Injects a zero-dependency license gate into the protected assembly (bound to Anti-Tamper and hardened
+/// by Control Flow / Symbol Renaming / String Encryption) and enforces <c>[ObfyRequireLicense]</c> gates.
+/// </summary>
+public class LicensingSettings
+{
+    /// <summary>Enable offline license enforcement pass.</summary>
+    public bool Enabled { get; set; } = false;
+
+    /// <summary>Inline SPKI RSA public key PEM (<c>-----BEGIN PUBLIC KEY-----</c>).</summary>
+    public string? PublicKeyPem { get; set; }
+
+    /// <summary>Path to an SPKI RSA public key PEM file (used when <see cref="PublicKeyPem"/> is unset).</summary>
+    public string? PublicKeyFile { get; set; }
+
+    /// <summary>Expected <c>product</c> claim inside the signed <c>.obfylic</c> file.</summary>
+    public string? ProductName { get; set; }
+
+    /// <summary>Default license filename searched beside the entry assembly or current directory.</summary>
+    public string LicenseFileName { get; set; } = "license.obfylic";
+
+    /// <summary>Whether to inject a base license check at the assembly entry point.</summary>
+    public bool CheckAtEntryPoint { get; set; } = true;
+
+    /// <summary>Whether to inject a base license check at the module initializer (<c>.cctor</c>).</summary>
+    public bool CheckAtModuleInitializer { get; set; } = false;
+
+    /// <summary>When <see langword="true"/>, requires every license to carry a matching machine HWID claim.</summary>
+    public bool EnforceHardwareId { get; set; } = false;
+
+    /// <summary>Optional product salt mixed into machine HWID computation (defaults to <see cref="ProductName"/>).</summary>
+    public string? HardwareSalt { get; set; }
+
+    /// <summary>Optional application major version checked against the license's <c>maxMajorVersion</c> claim (0 disables the check).</summary>
+    [Range(0, 9999)]
+    public int CurrentMajorVersion { get; set; } = 0;
+
+    /// <summary>Clock-skew tolerance in minutes for <c>issuedUtc</c>/<c>expiresUtc</c> checks (0–1440, default 5).</summary>
+    [Range(0, 1440)]
+    public int AllowClockSkewMinutes { get; set; } = 5;
+
+    /// <summary>Optional RASP callback (<c>Namespace.Type.Method</c>) invoked when license validation fails.</summary>
+    public string? InvalidCallback { get; set; }
+
+    /// <summary>When <see langword="true"/>, suppresses the default exception after invoking <see cref="InvalidCallback"/>.</summary>
+    public bool SuppressDefaultAction { get; set; } = false;
+
+    public LicensingSettings Clone() => new()
+    {
+        Enabled = Enabled,
+        PublicKeyPem = PublicKeyPem,
+        PublicKeyFile = PublicKeyFile,
+        ProductName = ProductName,
+        LicenseFileName = LicenseFileName,
+        CheckAtEntryPoint = CheckAtEntryPoint,
+        CheckAtModuleInitializer = CheckAtModuleInitializer,
+        EnforceHardwareId = EnforceHardwareId,
+        HardwareSalt = HardwareSalt,
+        CurrentMajorVersion = CurrentMajorVersion,
+        AllowClockSkewMinutes = AllowClockSkewMinutes,
+        InvalidCallback = InvalidCallback,
+        SuppressDefaultAction = SuppressDefaultAction
     };
 }
 

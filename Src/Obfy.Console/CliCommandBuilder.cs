@@ -67,6 +67,7 @@ internal static class CliCommandBuilder
         rootCommand.Subcommands.Add(CreateConfigCommand());
         rootCommand.Subcommands.Add(CliDecodeTraceHandler.CreateCommand());
         rootCommand.Subcommands.Add(CliAnalyzeHandler.CreateCommand());
+        rootCommand.Subcommands.Add(CliLicenseHandler.CreateCommand());
         rootCommand.SetAction((parseResult, cancellationToken) =>
             CliExecutionRunner.HandleRootCommandAsync(parseResult, options, cancellationToken));
 

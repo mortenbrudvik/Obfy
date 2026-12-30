@@ -45,13 +45,14 @@ public class DependencyInjectionTests
 
         var obfuscators = container.Resolve<IEnumerable<IObfuscator>>().ToList();
 
-        // 17 assembly + 6 source obfuscators are registered.
-        obfuscators.Count.ShouldBe(23);
+        // 18 assembly + 6 source obfuscators are registered.
+        obfuscators.Count.ShouldBe(24);
 
         var names = obfuscators.Select(o => o.Name).ToList();
         names.Distinct().Count().ShouldBe(names.Count); // Name is the identity used in errors/stats
 
         obfuscators.ShouldContain(o => o.Name == "StringEncryption");
+        obfuscators.ShouldContain(o => o.Name == "LicenseEnforcement");
         obfuscators.ShouldContain(o => o.Name == "ShelfLife");
         obfuscators.ShouldContain(o => o.Name == "AntiTamper");
         obfuscators.ShouldContain(o => o.Name == "AntiDump");

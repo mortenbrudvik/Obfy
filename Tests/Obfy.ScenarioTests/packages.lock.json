@@ -223,8 +223,8 @@
         "type": "Project",
         "dependencies": {
           "Autofac": "[9.3.4, )",
-          "Logging.Core": "[2.1.0, )",
-          "Obfy.Core": "[2.1.0, )",
+          "Logging.Core": "[2.2.0, )",
+          "Obfy.Core": "[2.2.0, )",
           "Spectre.Console": "[0.57.2, )",
           "System.CommandLine": "[3.0.0, )"
         }
@@ -237,8 +237,12 @@
           "ILRepack.Lib": "[2.0.48, )",
           "Microsoft.CodeAnalysis.CSharp": "[5.12.0, )",
           "Microsoft.Extensions.Logging.Abstractions": "[10.0.12, )",
+          "Obfy.Licensing": "[2.2.0, )",
           "dnlib": "[4.5.0, )"
         }
+      },
+      "obfy.licensing": {
+        "type": "Project"
       },
       "Autofac": {
         "type": "CentralTransitive",

@@ -104,6 +104,8 @@ jobs:
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        dotnet pack Src/Obfy.Licensing/Obfy.Licensing.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     - name: Stage Visual Studio VSIX and Unity UPM package
       shell: pwsh

@@ -1,0 +1,252 @@
+name: Release Artifacts
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version to package (2.2.0 or v2.2.0)
+        required: true
+        type: string
+      require_signing:
+        description: Fail if EV/OV Authenticode signing secrets are not configured
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  windows-assets:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Resolve release version
+      id: version
+      shell: pwsh
+      env:
+        PACKAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+      run: |
+        $resolved = & ./build/Resolve-PackageVersion.ps1 -RefName $env:PACKAGE_REF -VersionFile ./version.json
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resolved)) {
+          throw "Could not resolve a release version from '$env:PACKAGE_REF'."
+        }
+        "version=$($resolved.Trim())" >> $env:GITHUB_OUTPUT
+
+    - name: Setup .NET
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: |
+          10.0.x
+          8.0.106
+
+    - name: Setup Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: |
+          Src/WebApp/package-lock.json
+          Src/Obfy.VSCode/package-lock.json
+
+    - name: Setup MSVC
+      uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+    - name: Rebuild native packer hosts
+      shell: pwsh
+      run: |
+        pwsh -File Src/Obfy.NativeHost/build.ps1 -Rid all
+        if ($LASTEXITCODE -ne 0) { throw "Native host build failed ($LASTEXITCODE)" }
+
+    - name: Sign native packer hosts (optional)
+      shell: pwsh
+      env:
+        OBFY_SIGN_CERT_BASE64: ${{ secrets.OBFY_SIGN_CERT_BASE64 }}
+        OBFY_SIGN_CERT_PASSWORD: ${{ secrets.OBFY_SIGN_CERT_PASSWORD }}
+        OBFY_SIGN_TIMESTAMP_URL: ${{ secrets.OBFY_SIGN_TIMESTAMP_URL }}
+        REQUIRE_SIGNING: ${{ github.event_name == 'workflow_dispatch' && inputs.require_signing || 'false' }}
+      run: |
+        $signParams = @{
+          Path = @(
+            'Src/Obfy.NativeHost/dist/Obfy.NativeHost.exe',
+            'Src/Obfy.NativeHost/dist/Obfy.NativeHost.win-arm64.exe'
+          )
+        }
+        if ($env:REQUIRE_SIGNING -eq 'true') {
+          $signParams['RequireSigning'] = $true
+        } else {
+          $signParams['AllowUnsigned'] = $true
+        }
+        & ./build/Sign-Authenticode.ps1 @signParams
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Restore dependencies
+      run: dotnet restore Obfy.sln --locked-mode
+
+    - name: Build solution
+      run: dotnet build Obfy.sln --no-restore -c Release -p:Version=${{ steps.version.outputs.version }}
+
+    - name: Pack NuGet packages
+      shell: pwsh
+      env:
+        RELEASE_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        Remove-Item Env:Platform -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path ./release-out | Out-Null
+        dotnet pack Src/Obfy.Console/Obfy.Console.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Stage Visual Studio VSIX and Unity UPM package
+      shell: pwsh
+      env:
+        RELEASE_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        Copy-Item Src/Obfy.VisualStudio/bin/Release/net8.0-windows/Obfy.VisualStudio.vsix "./release-out/Obfy.VisualStudio-$($env:RELEASE_VERSION).vsix"
+        tar -czf "./release-out/com.obfy.unity-$($env:RELEASE_VERSION).tgz" -C Src/Obfy.Unity .
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Install Inno Setup 6
+      run: choco install innosetup --version 6.7.1 --no-progress -y
+
+    - name: Build MSIX and Inno Setup installer
+      shell: pwsh
+      run: |
+        Remove-Item Env:Platform -ErrorAction SilentlyContinue
+        ./build/build-msix.ps1
+        if ($LASTEXITCODE -ne 0) { throw "MSIX build failed ($LASTEXITCODE)" }
+        ./build/build-installer.ps1
+        if ($LASTEXITCODE -ne 0) { throw "Installer build failed ($LASTEXITCODE)" }
+        Copy-Item build/msix-output/*.msix ./release-out/
+        Copy-Item build/output/ObfySetup-*.exe ./release-out/
+
+    - name: Sign installer and MSIX (optional)
+      shell: pwsh
+      env:
+        OBFY_SIGN_CERT_BASE64: ${{ secrets.OBFY_SIGN_CERT_BASE64 }}
+        OBFY_SIGN_CERT_PASSWORD: ${{ secrets.OBFY_SIGN_CERT_PASSWORD }}
+        OBFY_SIGN_TIMESTAMP_URL: ${{ secrets.OBFY_SIGN_TIMESTAMP_URL }}
+        REQUIRE_SIGNING: ${{ github.event_name == 'workflow_dispatch' && inputs.require_signing || 'false' }}
+      run: |
+        $signParams = @{
+          Path = @(
+            './release-out/ObfySetup-*.exe',
+            './release-out/*.msix'
+          )
+        }
+        if ($env:REQUIRE_SIGNING -eq 'true') {
+          $signParams['RequireSigning'] = $true
+        } else {
+          $signParams['AllowUnsigned'] = $true
+        }
+        & ./build/Sign-Authenticode.ps1 @signParams
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Upload Windows release assets
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-windows-assets
+        path: ./release-out/*
+
+  rider-asset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      with:
+        distribution: temurin
+        java-version: "21"
+        cache: gradle
+        cache-dependency-path: Src/Obfy.Rider/gradle/wrapper/gradle-wrapper.properties
+
+    - name: Build and test Rider plugin
+      working-directory: Src/Obfy.Rider
+      run: |
+        chmod +x ./gradlew
+        ./gradlew test buildPlugin -x buildSearchableOptions --no-daemon
+
+    - name: Upload Rider release asset
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-rider-asset
+        path: Src/Obfy.Rider/build/distributions/Obfy.Rider-*.zip
+        if-no-files-found: error
+
+  vscode-asset:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Setup Node
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: Src/Obfy.VSCode/package-lock.json
+
+    - name: Build, test, and package VS Code extension
+      working-directory: Src/Obfy.VSCode
+      run: |
+        npm ci
+        npm test
+        mkdir -p ../../release-vscode
+        npm pack --pack-destination ../../release-vscode
+
+    - name: Upload VS Code release asset
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: release-vscode-asset
+        path: release-vscode/*.tgz
+        if-no-files-found: error
+
+  attach-release:
+    needs: [windows-assets, rider-asset, vscode-asset]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Download all release assets
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        pattern: release-*
+        merge-multiple: true
+        path: ./release-bundle
+
+    - name: Generate SHA256SUMS.txt
+      shell: pwsh
+      run: |
+        ./build/New-ReleaseChecksums.ps1 -Directory ./release-bundle
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Get-Content ./release-bundle/SHA256SUMS.txt
+
+    - name: Upload combined release bundle
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: obfy-release-bundle-${{ needs.windows-assets.outputs.version }}
+        path: ./release-bundle/*
+
+    - name: Attach assets to GitHub Release
+      if: github.event_name == 'release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ github.ref_name }}
+      run: |
+        gh release upload "$RELEASE_TAG" ./release-bundle/* --clobber

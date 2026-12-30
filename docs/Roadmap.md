@@ -202,7 +202,7 @@ Gap analysis against the top commercial .NET obfuscators (**.NET Reactor**, **Ba
 | COMP-05 | VM coverage expansion (`.ctor`, `Nullable<T>`, `nint`/`nuint`, open generics, `filter` EH, rolling per-instruction keystream) & generic method IL encryption | P1 | High | Very High | ✅ Done |
 | COMP-06 | Application-aware RASP check callbacks (custom user handlers on debug/tamper detection) & opt-in shelf-life/expiration checks | P2 | Medium | Medium | ✅ Done |
 | COMP-07 | Deterministic reproducible-build mode (`--seed` / `reproducible: true`) & solution-wide `.sln`/`.slnx` `[InternalsVisibleTo]` closure + merged symbol maps | P2 | Medium | Medium | ✅ Done |
-| COMP-08 | Enterprise distribution & trust: EV/OV Authenticode code signing (`ObfySetup`, CLI, `Obfy.NativeHost`), published `Obfy.MSBuild`/`Obfy.Attributes` on NuGet, VS/Rider/VS Code marketplace listings, official GitHub Action (`action.yml` ✅ Done), and hosted Unity/MAUI iOS+Android CI | P2 | Medium | High | Partial (`action.yml` + `docs/GitHub-Action.md` + contract tests done; external signing/marketplace publishing open) |
+| COMP-08 | Enterprise distribution & trust: EV/OV Authenticode code signing (`build/Sign-Authenticode.ps1` + `release.yml` hooks ✅), multi-artifact GitHub Release + `SHA256SUMS.txt` (`release.yml` ✅), official GitHub Action (`action.yml` ✅), plus external account publishing (NuGet, VS/Rider/VS Code marketplaces, signing cert secrets) & hosted Unity/MAUI iOS+Android CI | P2 | Medium | High | Partial (all repo automation done; external signing secrets & marketplace publishing remain account-gated) |
 
 ---
 

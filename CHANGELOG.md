@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added automated multi-artifact GitHub Release & Authenticode code-signing pipeline (`COMP-08` repo slice):
+  - Added `.github/workflows/release.yml` building and attaching all distributables (`Obfy`, `Obfy.MSBuild`, `Obfy.Attributes` `.nupkg`s, `ObfySetup-*.exe`, MSIX, `Obfy.VisualStudio-*.vsix`, `Obfy.Rider-*.zip`, `Obfy.VSCode` tarball, `com.obfy.unity-*.tgz`, and `SHA256SUMS.txt`) on published releases or manual `workflow_dispatch`
+  - Added `build/Sign-Authenticode.ps1` (optional/fail-closed SHA-256 + RFC 3161 Authenticode signing via `OBFY_SIGN_CERT_BASE64`/`OBFY_SIGN_CERT_PASSWORD` secrets), `build/New-ReleaseChecksums.ps1`, and cross-platform contract/execution tests (`Tests/Obfy.Tests/ReleaseWorkflowContractTests.cs`)
 - Added Official GitHub Action (`action.yml`, `COMP-08` slice), restored & modernized JetBrains Rider plugin (`Src/Obfy.Rider`, `DX-04`), and synced Markdown documentation (`docs/Competitive-Analysis.md`, `docs/CLI.md`, `docs/Configuration.md`, `docs/Techniques.md`, `README.md`):
   - Added cross-platform composite GitHub Action (`action.yml` + `docs/GitHub-Action.md` + `Tests/Obfy.Tests/GitHubActionContractTests.cs`) supporting obfuscation, `obfy analyze`, `--reproducible`/`--seed`, `--map`/`--report`, `cli-path`, seed-redacted job summaries, and `GITHUB_OUTPUT` variables without `${{ inputs.* }}` shell injection
   - Restored and modernized `Src/Obfy.Rider` (`DX-04`) synced to `version.json` with open-ended Rider 2024.3–2026.x+ compatibility, adding **Obfuscate (Reproducible)** and **Analyze Reflection Risks** actions, `reproducible`/`seed`/`autoDetectFrameworks`/`preserveInternalsVisibleTo` settings round-tripping, 28 Kotlin JUnit tests, and the `rider-plugin` CI job uploading `Obfy.Rider-*.zip`

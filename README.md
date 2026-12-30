@@ -11,9 +11,9 @@
 
 **Professional .NET obfuscation tool for protecting C# assemblies and source code.**
 
-Obfy helps protect your .NET applications from reverse engineering by applying multiple obfuscation techniques including string encryption, constant and resource encryption (with multi-level MBA), control flow obfuscation, method outlining, framework-aware symbol renaming (with WPF BAML / `.xaml` / WinUI `.xbf` v2 rewriting and `[InternalsVisibleTo]` closure), application-aware RASP callbacks & UTC shelf-life expiration, anti-debugging, anti-dump (with Windows process DACL hardening), anti-tamper, anti-decompiler, pre-JIT x64/ARM64 native offloading, Tier-3+ & native-hosted C11 IL virtualization (`vm_core.c`), 4-RID JIT-hook & generic method IL encryption, reference proxying, metadata removal (with remapped private Portable PDBs & stack-trace decoding), deterministic reproducible builds, watermarking, and 4-RID native packing (with polymorphic key schedules & single-file runtime bundles) — plus 6 `.csproj`-aware Roslyn source-mode passes, `Obfy.MSBuild`, `Obfy.Attributes`, Visual Studio 2022/2026 VSIX (`Obfy.VisualStudio`), VS Code (`Obfy.VSCode`), and Unity UPM (`com.obfy.unity`).
+Obfy helps protect your .NET applications from reverse engineering by applying multiple obfuscation techniques including string encryption, constant and resource encryption (with multi-level MBA), control flow obfuscation, method outlining, framework-aware symbol renaming (with WPF BAML / `.xaml` / WinUI `.xbf` v2 rewriting and `[InternalsVisibleTo]` closure), free offline RSA-3072 software licensing (`Obfy.Licensing`), application-aware RASP callbacks (including Android/iOS Mobile RASP) & UTC shelf-life expiration, anti-debugging, anti-dump (with Windows process DACL hardening), anti-tamper, polymorphic anti-decompiler traps, pre-JIT x64/ARM64 native offloading (with pointer & GC-pinned `ref`/`out` support), polymorphic Multi-VM `ObfyVM v2` & native-hosted C11 IL virtualization (`vm_core.c`), 4-RID JIT-hook & generic method IL encryption, reference proxying, metadata removal (with remapped private Portable PDBs, `Obfy.Diagnostics` crash telemetry bridges, & stack-trace decoding), deterministic reproducible builds, SARIF 2.1.0 & CycloneDX 1.5 SBOM compliance reports, watermarking, and 4-RID native packing (with polymorphic key schedules & single-file runtime bundles) — plus 6 `.csproj`-aware Roslyn source-mode passes, `Obfy.MSBuild`, `Obfy.Attributes`, Visual Studio 2022/2026 VSIX (`Obfy.VisualStudio`), JetBrains Rider (`Obfy.Rider`), VS Code (`Obfy.VSCode`), and Unity UPM (`com.obfy.unity`).
 
-See the interactive [Commercial Comparison Report](docs/Commercial-Comparison.html) (and [Competitive Analysis](docs/Competitive-Analysis.md)) for a feature-by-feature and 5-year TCO breakdown against commercial .NET obfuscators.
+See the interactive [Commercial Comparison Report](docs/Commercial-Comparison.html), [Competitive Analysis](docs/Competitive-Analysis.md), and reproducible [Decompiler-Resistance Benchmark Report](docs/Benchmark-Report.html) (**100.0/100** on `Maximum`, 25/25 live runtime checks passing).
 
 These techniques raise the cost of casual reverse engineering. They are **not** confidentiality: decryption keys live in the output assembly. Do not ship real secrets (API keys, tokens, credentials) inside an assembly and rely on obfuscation.
 
@@ -42,7 +42,7 @@ These techniques raise the cost of casual reverse engineering. They are **not** 
 
 Free download for Windows. The Store package installs the desktop app and adds the `obfy` command to your PATH.
 
-Direct download (no Store): [ObfySetup-2.1.0.exe](https://github.com/mortenbrudvik/Obfy/releases/latest) from GitHub Releases.
+Direct download (no Store): [ObfySetup-2.3.0.exe](https://github.com/mortenbrudvik/Obfy/releases/latest) from GitHub Releases.
 
 You can also build a sideload/Store MSIX locally:
 

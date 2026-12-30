@@ -234,12 +234,16 @@ public class ReleaseVersionConsistencyTests
         workflow.ShouldContain("dotnet pack Src/Obfy.Console/Obfy.Console.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
         workflow.ShouldContain("dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
         workflow.ShouldContain("dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
-        workflow.ShouldContain("\"obfy\", \"obfy.msbuild\", \"obfy.attributes\"");
+        workflow.ShouldContain("dotnet pack Src/Obfy.Licensing/Obfy.Licensing.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
+        workflow.ShouldContain("dotnet pack Src/Obfy.Diagnostics/Obfy.Diagnostics.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts");
+        workflow.ShouldContain("\"obfy\", \"obfy.msbuild\", \"obfy.attributes\", \"obfy.licensing\", \"obfy.diagnostics\"");
         workflow.ShouldContain("Obfy.MSBuild.$version.nupkg");
         workflow.ShouldContain("Obfy.Attributes.$version.nupkg");
+        workflow.ShouldContain("Obfy.Licensing.$version.nupkg");
+        workflow.ShouldContain("Obfy.Diagnostics.$version.nupkg");
         // The tag may carry a prerelease suffix that version.json cannot, so it stays the package version.
         Regex.Matches(workflow, Regex.Escape("-p:Version=${{ steps.version.outputs.version }}")).Count
-            .ShouldBe(4, "dotnet build, Obfy.Console pack, Obfy.MSBuild pack, and Obfy.Attributes pack all pass the resolved version");
+            .ShouldBe(6, "dotnet build and all 5 NuGet packs (Obfy, Obfy.MSBuild, Obfy.Attributes, Obfy.Licensing, Obfy.Diagnostics) pass the resolved version");
     }
 
     [Fact]

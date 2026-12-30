@@ -722,7 +722,7 @@
   <main class="container">
     <!-- HERO -->
     <section class="hero">
-      <span class="eyebrow">2026 Competitive Analysis &bull; Obfy v2.2.0+ (main)</span>
+      <span class="eyebrow">2026 Competitive Analysis &bull; Obfy v2.3.0</span>
       <h1>Obfy vs. Commercial .NET Obfuscators</h1>
       <p class="hero-sub">
         An objective, architecture-level comparison of <strong>Obfy</strong> (MIT, free) against the six leading commercial
@@ -733,7 +733,7 @@
         offline RSA-3072 licensing, crash-telemetry bridges, SARIF/SBOM compliance, verifiable ILSpy benchmarks, and 5-year TCO.
       </p>
       <div class="meta-strip">
-        <span><strong>Snapshot:</strong> December 2026 (Obfy <code>v2.2.0+</code>)</span>
+        <span><strong>Snapshot:</strong> December 2026 (Obfy <code>v2.3.0</code>)</span>
         <span><strong>Obfy License:</strong> MIT ($0, no build-server tax)</span>
         <span><strong>Verified Proof:</strong> <a href="Benchmark-Report.html">100.0/100 ILSpy Resistance &bull; 25/25 Pass</a></span>
         <span><strong>Baseline Docs:</strong> <code>docs/Competitive-Analysis.md</code> &amp; <code>docs/Roadmap.md</code></span>
@@ -803,7 +803,7 @@
 
       <div class="matrix-controls">
         <div class="tabs" id="categoryTabs" role="tablist">
-          <button class="tab-btn active" data-cat="all" type="button">All (39)</button>
+          <button class="tab-btn active" data-cat="all" type="button">All (43)</button>
           <button class="tab-btn" data-cat="core" type="button">Core Obfuscation</button>
           <button class="tab-btn" data-cat="advanced" type="button">Advanced &amp; Native</button>
           <button class="tab-btn" data-cat="enterprise" type="button">RASP &amp; Diagnostics</button>
@@ -824,7 +824,7 @@
           <thead>
             <tr>
               <th style="min-width: 230px;">Capability</th>
-              <th class="col-obfy">Obfy v2.2.0</th>
+              <th class="col-obfy">Obfy v2.3.0</th>
               <th>.NET Reactor 7.7</th>
               <th>Babel Ultimate 12.3</th>
               <th>Eazfuscator 2026.3</th>
@@ -892,8 +892,8 @@
         <article class="vendor-card obfy-card">
           <div class="vendor-top">
             <div>
-              <h3 class="vendor-name">Obfy v2.2.0+</h3>
-              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + Licensing Studio + VS + Rider + VS Code + Unity UPM + GitHub Action</div>
+              <h3 class="vendor-name">Obfy v2.3.0</h3>
+              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI (Licensing Studio &amp; Side-by-Side Preview) + VS + Rider + VS Code + Unity UPM + GitHub Action</div>
             </div>
             <span class="vendor-price" style="color:var(--yes-fg);border-color:var(--yes-bd);">$0 / MIT</span>
           </div>
@@ -902,11 +902,11 @@
               <h4>Strengths</h4>
               <ul>
                 <li><strong>ObfyVM v2 Multi-VM</strong> (<code>vmInstances: 1–4</code> independent per-build ISAs) + native C11 VM (<code>vm_core.c</code>, 125 opcodes, AES-GCM <code>ONV1</code>) + 5-family polymorphic anti-decompiler traps</li>
-                <li>4-RID native packer (<code>win-x64/arm64</code>, <code>linux-x64</code>, <code>osx-arm64</code>) with polymorphic KDF, single-file bundle, 4-RID JIT hooks &amp; ReadyToRun (R2R) stale-header stripping</li>
+                <li>4-RID native packer (<code>win-x64/arm64</code>, <code>linux-x64</code>, <code>osx-arm64</code>) with polymorphic KDF, single-file bundle, 4-RID JIT hooks, <strong>NativeOffload v2</strong> (Win64/SysV/ARM64 pointers + pinned <code>ref</code>/<code>out</code>) &amp; ReadyToRun (R2R) stale-header stripping</li>
                 <li>Free MIT offline <strong>RSA-3072 Licensing</strong> (<code>Obfy.Licensing</code>, <code>[ObfyRequireLicense]</code>, HWID, <code>obfy license</code> CLI &amp; visual Desktop <strong>Licensing Studio</strong>)</li>
                 <li><strong>Zero-Touch Crash Telemetry Bridges</strong> (<code>Obfy.Diagnostics</code>: Sentry, Azure App Insights, Datadog, OpenTelemetry + AES-256-GCM <code>OBFYMAP1</code> vaults) + <strong>SARIF 2.1.0 &amp; CycloneDX 1.5 SBOM</strong></li>
                 <li>Desktop &amp; <strong>Mobile RASP</strong> (Android/iOS root, jailbreak, Frida/Magisk/Xposed/Substrate), deep framework auto-exclusions (EF Core, ASP.NET, Dapper, Godot, Refit, MassTransit, FluentValidation) + <code>obfy trace</code> lockfiles</li>
-                <li>Public reproducible <strong>ILSpy 11.2 Benchmark Suite</strong> (<strong>100.0/100</strong> resistance, <strong>25/25</strong> live execution pass rate), deterministic <code>--reproducible</code> builds, VS/Rider/VS Code/Unity UPM &amp; Roslyn source mode</li>
+                <li>Public reproducible <strong>ILSpy 11.2 Benchmark Suite</strong> (<strong>100.0/100</strong> resistance, <strong>25/25</strong> live execution pass rate), deterministic <code>--reproducible</code> builds, Desktop <strong>Side-by-Side Preview Inspector</strong>, VS/Rider/VS Code/Unity UPM &amp; Roslyn source mode</li>
               </ul>
             </div>
             <div class="cons">
@@ -1206,7 +1206,7 @@
           <ul class="gap-list">
             <li class="gap-item">
               <strong>COMP-08: External Distribution &amp; Signing Secrets (Account-Gated)</strong>
-              <span>Composite GitHub Action (<code>action.yml</code>), automated multi-artifact <code>release.yml</code> (with <code>SHA256SUMS.txt</code>), and <code>build/Sign-Authenticode.ps1</code> are shipped in <code>v2.2.0</code>. Remaining external steps require account credentials: EV/OV Authenticode signing certificate secrets, approving NuGet publishing, and uploading VS/Rider/VS Code extensions to marketplaces.</span>
+              <span>Composite GitHub Action (<code>action.yml</code>), automated multi-artifact <code>release.yml</code> (all 5 NuGet packages + installers + IDE plugins + <code>SHA256SUMS.txt</code>), and <code>build/Sign-Authenticode.ps1</code> are shipped in <code>v2.3.0</code>. Remaining external steps require account credentials: EV/OV Authenticode signing certificate secrets, approving NuGet publishing, and uploading VS/Rider/VS Code extensions to marketplaces.</span>
             </li>
             <li class="gap-item">
               <strong>Real Mobile Player CI</strong>
@@ -1223,7 +1223,7 @@
 
     <footer>
       <div>
-        <strong>Obfy Commercial Comparison</strong> &mdash; Generated from verified <code>v2.2.0</code> capabilities and <code>docs/Competitive-Analysis.md</code> (December 2026).
+        <strong>Obfy Commercial Comparison</strong> &mdash; Generated from verified <code>v2.3.0</code> capabilities and <code>docs/Competitive-Analysis.md</code> (December 2026).
       </div>
       <div>
         Self-contained HTML &bull; Zero external assets &bull; Print-ready
@@ -1258,7 +1258,7 @@
           max: 15,
           summary: 'Exact 15-point rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to 15.0/15 (tied #1 with .NET Reactor).',
           rows: [
-            { name: 'Obfy v2.2.0', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3', highlight: true },
+            { name: 'Obfy v2.3.0', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3', highlight: true },
             { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3' },
             { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250', score: 13.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 2 &bull; Int 2' },
             { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699', score: 12.0, parts: 'Core 5.5 &bull; Adv 1 &bull; Plat 2.5 &bull; Int 3' },
@@ -1271,7 +1271,7 @@
           max: 24,
           summary: 'Extended 24-point 2026 rubric adding 9 high-impact production capabilities: Native Packing / JIT Hooks, Pre-JIT Native Offload, RASP & Shelf-Life, Stack-Trace Decoder & Private PDBs, Framework Auto-Exclusions & Risk Analysis, Declarative Attributes/Selectors, Reproducible Builds, Solution-Wide IVT Closure, and XAML/BAML/XBF + Source Mode.',
           rows: [
-            { name: 'Obfy v2.2.0', sub: 'MIT &middot; $0 &middot; Native C11 VM + 4-RID JIT + VS/Rider/Unity/Action', score: 24.0, parts: 'Base 15.0 &bull; 2026 Extras 9.0/9', highlight: true },
+            { name: 'Obfy v2.3.0', sub: 'MIT &middot; $0 &middot; ObfyVM v2 Multi-VM + Native C11 VM + Licensing + Telemetry + Benchmarks', score: 24.0, parts: 'Base 15.0 &bull; 2026 Extras 9.0/9', highlight: true },
             { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI &middot; +Licensing SDK', score: 19.5, parts: 'Base 15.0 &bull; 2026 Extras 4.5/9' },
             { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250 &middot; Cross-Platform', score: 16.5, parts: 'Base 13.0 &bull; 2026 Extras 3.5/9' },
             { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699 Site', score: 16.0, parts: 'Base 12.0 &bull; 2026 Extras 4.0/9' },

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-30
+
 ### Added
 - Added free, MIT-licensed, 100% offline asymmetric software licensing (`Obfy.Licensing`):
   - Added zero-dependency `Obfy.Licensing` library (`netstandard2.0` + `net10.0`) with RSA-3072-SHA256 signing & verification (`ObfyLicenseSigner`, `ObfyLicenseValidator`, `ObfyPemCodec`), compact signed `OBFYLIC1` `.obfylic` tokens supporting product, customer/email, UTC expiration, `maxMajorVersion`, feature flags, metadata, and cross-platform salted SHA-256 hardware fingerprinting (`ObfyHardwareId`)

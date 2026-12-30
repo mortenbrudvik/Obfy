@@ -35,6 +35,8 @@ public sealed class ReleaseWorkflowContractTests : IDisposable
         yaml.ShouldContain("Obfy.Console.csproj");
         yaml.ShouldContain("Obfy.MSBuild.csproj");
         yaml.ShouldContain("Obfy.Attributes.csproj");
+        yaml.ShouldContain("Obfy.Licensing.csproj");
+        yaml.ShouldContain("Obfy.Diagnostics.csproj");
         yaml.ShouldContain("Obfy.VisualStudio.vsix");
         yaml.ShouldContain("com.obfy.unity-");
         yaml.ShouldContain("Obfy.Rider-*.zip");

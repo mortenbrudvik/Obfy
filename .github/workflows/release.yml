@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version to package (2.2.0 or v2.2.0)
+        description: Release version to package (2.3.0 or v2.3.0)
         required: true
         type: string
       require_signing:

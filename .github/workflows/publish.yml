@@ -95,6 +95,20 @@ jobs:
         dotnet pack Src/Obfy.Attributes/Obfy.Attributes.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+    - name: Pack Licensing package
+      shell: pwsh
+      run: |
+        Remove-Item Env:Platform -ErrorAction SilentlyContinue
+        dotnet pack Src/Obfy.Licensing/Obfy.Licensing.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    - name: Pack Diagnostics package
+      shell: pwsh
+      run: |
+        Remove-Item Env:Platform -ErrorAction SilentlyContinue
+        dotnet pack Src/Obfy.Diagnostics/Obfy.Diagnostics.csproj --no-build -c Release -p:Version=${{ steps.version.outputs.version }} -o ./artifacts
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
     - name: NuGet login (OIDC)
       uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
       id: login
@@ -108,7 +122,7 @@ jobs:
       run: |
         $version = "${{ steps.version.outputs.version }}"
         $lower = $version.ToLowerInvariant()
-        foreach ($id in @("obfy", "obfy.msbuild", "obfy.attributes")) {
+        foreach ($id in @("obfy", "obfy.msbuild", "obfy.attributes", "obfy.licensing", "obfy.diagnostics")) {
           $url = "https://api.nuget.org/v3-flatcontainer/$id/$lower/$id.$lower.nupkg"
           $existing = Invoke-WebRequest -Uri $url -Method Head -SkipHttpErrorCheck
           if ($existing.StatusCode -eq 200) {
@@ -123,7 +137,7 @@ jobs:
           throw "NUGET_API_KEY is missing from the NuGet login step."
         }
 
-        foreach ($name in @("Obfy.$version.nupkg", "Obfy.MSBuild.$version.nupkg", "Obfy.Attributes.$version.nupkg")) {
+        foreach ($name in @("Obfy.$version.nupkg", "Obfy.MSBuild.$version.nupkg", "Obfy.Attributes.$version.nupkg", "Obfy.Licensing.$version.nupkg", "Obfy.Diagnostics.$version.nupkg")) {
           if (-not (Test-Path (Join-Path ./artifacts $name))) {
             throw "Expected package '$name' was not produced in ./artifacts."
           }

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-30
+
+### Security
+- Updated `minimatch` in `Src/WebApp/package-lock.json` (`11.0.10` → `11.0.31+`) to remediate Dependabot alert #2 (compile-time CPU DoS in `mergeRows`).
+
 ### Added
 - Added automated multi-artifact GitHub Release & Authenticode code-signing pipeline (`COMP-08` repo slice):
   - Added `.github/workflows/release.yml` building and attaching all distributables (`Obfy`, `Obfy.MSBuild`, `Obfy.Attributes` `.nupkg`s, `ObfySetup-*.exe`, MSIX, `Obfy.VisualStudio-*.vsix`, `Obfy.Rider-*.zip`, `Obfy.VSCode` tarball, `com.obfy.unity-*.tgz`, and `SHA256SUMS.txt`) on published releases or manual `workflow_dispatch`

@@ -1,6 +1,6 @@
 {
   "name": "com.obfy.unity",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "displayName": "Obfy .NET Obfuscator",
   "description": "First-class Unity Editor build pipeline integration for Obfy. Automatically obfuscates managed player assemblies before Mono/IL2CPP compilation using UnityIl2Cpp-safe settings, preserves MonoBehaviour/SerializeField symbols, merges link.xml for UnityLinker, and exports symbol maps for stack-trace decoding.",
   "unity": "2021.3",

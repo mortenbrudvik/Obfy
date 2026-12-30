@@ -722,19 +722,20 @@
   <main class="container">
     <!-- HERO -->
     <section class="hero">
-      <span class="eyebrow">2026 Competitive Analysis &bull; Obfy v2.2.0</span>
+      <span class="eyebrow">2026 Competitive Analysis &bull; Obfy v2.2.0+ (main)</span>
       <h1>Obfy vs. Commercial .NET Obfuscators</h1>
       <p class="hero-sub">
         An objective, architecture-level comparison of <strong>Obfy</strong> (MIT, free) against the six leading commercial
         .NET obfuscation suites — <strong>.NET Reactor 7.7</strong>, <strong>Babel Ultimate 12.3</strong>,
         <strong>Eazfuscator.NET 2026.3</strong>, <strong>Dotfuscator Professional 7.8</strong>,
         <strong>SmartAssembly Pro 8.5</strong>, and <strong>ArmDot 2026.8</strong> — covering IL protection,
-        native-hosted virtualization, JIT-hook method encryption, RASP, framework intelligence, modern .NET 10/11 support, and 5-year TCO.
+        polymorphic Multi-VM &amp; native-hosted virtualization, JIT-hook method encryption, desktop &amp; mobile RASP,
+        offline RSA-3072 licensing, crash-telemetry bridges, SARIF/SBOM compliance, verifiable ILSpy benchmarks, and 5-year TCO.
       </p>
       <div class="meta-strip">
-        <span><strong>Snapshot:</strong> December 2026 (Obfy <code>v2.2.0</code>)</span>
+        <span><strong>Snapshot:</strong> December 2026 (Obfy <code>v2.2.0+</code>)</span>
         <span><strong>Obfy License:</strong> MIT ($0, no build-server tax)</span>
-        <span><strong>Commercial Claims:</strong> Vendor-documented top SKUs</span>
+        <span><strong>Verified Proof:</strong> <a href="Benchmark-Report.html">99.0/100 ILSpy Resistance &bull; 25/25 Pass</a></span>
         <span><strong>Baseline Docs:</strong> <code>docs/Competitive-Analysis.md</code> &amp; <code>docs/Roadmap.md</code></span>
       </div>
     </section>
@@ -749,7 +750,7 @@
       <div class="kpi-card">
         <div class="kpi-label">2026 Extended 24-Pt Rubric</div>
         <div class="kpi-val">24.0 / 24 &middot; #1</div>
-        <p class="kpi-note">Undisputed #1 with native C11 VM, 4-RID JIT hooks, RASP callbacks, reflection analyzer, reproducible builds, VS/Rider/VS Code, Unity UPM &amp; Roslyn source mode.</p>
+        <p class="kpi-note">Undisputed #1 — +4.5 pts ahead of .NET Reactor (19.5) with Multi-VM ObfyVM v2, native C11 VM, 4-RID JIT hooks, offline RSA-3072 licensing, Obfy.Diagnostics bridges, SARIF/SBOM &amp; reproducible ILSpy benchmarks.</p>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Open-Source Breadth</div>
@@ -767,8 +768,9 @@
       <strong>Methodology &amp; Honesty Note:</strong> Obfuscation raises reverse-engineering cost — it is <em>not</em> cryptographic
       confidentiality, because any running application must eventually execute its logic. Never ship API secrets or master keys inside
       client assemblies. Commercial cells reflect <strong>vendor-documented capabilities</strong> (highest edition / Pro / Ultimate),
-      not independent penetration tests. Where Obfy still has genuine gaps (e.g., EV code signing, Unity Editor player CI, built-in
-      HWID licensing SDK, hosted crash telemetry), they are scored honestly and listed in <a href="#gaps">Honest Gaps</a>.
+      not independent penetration tests. Where Obfy still has genuine gaps (e.g., EV code signing cert secrets, hosted
+      Unity/MAUI mobile device CI, hosted vendor crash SaaS), they are scored honestly and listed in <a href="#gaps">Honest Gaps</a>.
+      For verifiable, live-executed decompiler-resistance and latency numbers, see <a href="Benchmark-Report.html">docs/Benchmark-Report.html</a>.
     </div>
 
     <!-- SCOREBOARD -->
@@ -890,8 +892,8 @@
         <article class="vendor-card obfy-card">
           <div class="vendor-top">
             <div>
-              <h3 class="vendor-name">Obfy v2.2.0</h3>
-              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + VS + Rider + VS Code + Unity UPM + GitHub Action</div>
+              <h3 class="vendor-name">Obfy v2.2.0+</h3>
+              <div class="vendor-meta">MIT Open Source &bull; Assembly (dnlib) + Source (Roslyn) &bull; CLI + WebView2 UI + Licensing Studio + VS + Rider + VS Code + Unity UPM + GitHub Action</div>
             </div>
             <span class="vendor-price" style="color:var(--yes-fg);border-color:var(--yes-bd);">$0 / MIT</span>
           </div>
@@ -899,24 +901,25 @@
             <div class="pros">
               <h4>Strengths</h4>
               <ul>
-                <li>Native C11 VM interpreter (<code>vm_core.c</code>, 125 opcodes, AES-GCM <code>ONV1</code>) + Tier-3+ polymorphic managed VM across all 4 profiles</li>
-                <li>4-RID native packer (<code>win-x64/arm64</code>, <code>linux-x64</code>, <code>osx-arm64</code>) with polymorphic KDF, single-file bundle &amp; 4-RID JIT hooks</li>
-                <li>Pre-JIT x64 + ARM64 <code>NativeOffload</code> (int + SSE2/FP), multi-level MBA, <code>RewriteXaml</code> (WPF BAML, <code>.xaml</code>, WinUI <code>.xbf</code> v2)</li>
-                <li>RASP callbacks + shelf-life expiry, stack-trace decoder + private PDBs, framework auto-exclusions + Reflection Risk Analyzer</li>
-                <li>Deterministic reproducible builds (<code>--reproducible</code>/<code>--seed</code>), solution-wide <code>[InternalsVisibleTo]</code> closure, VS 2022/2026 VSIX, JetBrains Rider plugin, VS Code, Unity UPM (<code>com.obfy.unity</code>), official GitHub Action &amp; Roslyn source mode</li>
+                <li><strong>ObfyVM v2 Multi-VM</strong> (<code>vmInstances: 1–4</code> independent per-build ISAs) + native C11 VM (<code>vm_core.c</code>, 125 opcodes, AES-GCM <code>ONV1</code>) + 5-family polymorphic anti-decompiler traps</li>
+                <li>4-RID native packer (<code>win-x64/arm64</code>, <code>linux-x64</code>, <code>osx-arm64</code>) with polymorphic KDF, single-file bundle, 4-RID JIT hooks &amp; ReadyToRun (R2R) stale-header stripping</li>
+                <li>Free MIT offline <strong>RSA-3072 Licensing</strong> (<code>Obfy.Licensing</code>, <code>[ObfyRequireLicense]</code>, HWID, <code>obfy license</code> CLI &amp; visual Desktop <strong>Licensing Studio</strong>)</li>
+                <li><strong>Zero-Touch Crash Telemetry Bridges</strong> (<code>Obfy.Diagnostics</code>: Sentry, Azure App Insights, Datadog, OpenTelemetry + AES-256-GCM <code>OBFYMAP1</code> vaults) + <strong>SARIF 2.1.0 &amp; CycloneDX 1.5 SBOM</strong></li>
+                <li>Desktop &amp; <strong>Mobile RASP</strong> (Android/iOS root, jailbreak, Frida/Magisk/Xposed/Substrate), deep framework auto-exclusions (EF Core, ASP.NET, Dapper, Godot, Refit, MassTransit, FluentValidation) + <code>obfy trace</code> lockfiles</li>
+                <li>Public reproducible <strong>ILSpy 11.2 Benchmark Suite</strong> (<strong>99.0/100</strong> resistance, <strong>25/25</strong> live execution pass rate), deterministic <code>--reproducible</code> builds, VS/Rider/VS Code/Unity UPM &amp; Roslyn source mode</li>
               </ul>
             </div>
             <div class="cons">
               <h4>Trade-Offs</h4>
               <ul>
-                <li>Desktop GUI is Windows WebView2 (CLI, native host &amp; Rider/VS Code plugins are cross-platform Windows/Linux/macOS)</li>
-                <li>No hosted crash-reporting SaaS (use Sentry / App Insights + <code>obfy decode-trace</code>)</li>
-                <li>Distribution/trust items (<code>COMP-08</code>: EV code signing cert secrets, NuGet/Marketplace store listings, mobile MAUI iOS/Android CI) remain account-gated</li>
+                <li>Desktop GUI is Windows WebView2 (CLI, native host, <code>Obfy.Licensing</code>, <code>Obfy.Diagnostics</code> &amp; Rider/VS Code plugins are cross-platform Windows/Linux/macOS)</li>
+                <li>No vendor-hosted crash-reporting SaaS portal (ships zero-dep <code>Obfy.Diagnostics</code> bridges for Sentry, App Insights, Datadog &amp; OpenTelemetry instead)</li>
+                <li>Distribution/trust items (<code>COMP-08</code>: EV code signing cert secrets, NuGet/Marketplace store listings, physical mobile MAUI iOS/Android CI) remain account-gated</li>
                 <li>Smaller community footprint than 20-year-old commercial incumbents</li>
               </ul>
             </div>
           </div>
-          <div class="best-for"><strong>Best for:</strong> Modern .NET 8–11 teams wanting commercial-grade VM, JIT-hook encryption, RASP, Visual Studio/Rider/VS Code/Unity/GitHub Actions integration, and framework-safe tooling at $0 with full MIT source transparency.</div>
+          <div class="best-for"><strong>Best for:</strong> Every modern .NET 8–11 individual, indie ISV, and enterprise team wanting undisputed #1 protection depth (Multi-VM, C11 VM, 4-RID JIT hooks, Mobile RASP), offline RSA-3072 licensing, telemetry bridges, SARIF/SBOM compliance, and verifiable benchmarks at $0 under MIT.</div>
         </article>
 
         <article class="vendor-card">
@@ -1179,14 +1182,14 @@
                 <td>Only tool in the comparison with a 6-pass <code>.csproj</code>-aware Roslyn source pipeline.</td>
               </tr>
               <tr>
-                <td class="feat-name">Integrated crash analytics &amp; usage telemetry SaaS</td>
-                <td><strong>SmartAssembly Pro</strong></td>
-                <td>Purpose-built crash portal + auto stack-trace decoding; pair Obfy with Sentry/AppCenter if open-source preferred.</td>
+                <td class="feat-name">Production crash telemetry &amp; stack-trace de-obfuscation</td>
+                <td><span class="pill yes">Obfy</span> or SmartAssembly</td>
+                <td>Obfy ships zero-dep <code>Obfy.Diagnostics</code> bridges for Sentry, App Insights, Datadog &amp; OpenTelemetry + AES-GCM symbol vaults at $0; pick SmartAssembly only if you want Redgate's hosted SaaS portal.</td>
               </tr>
               <tr>
-                <td class="feat-name">Mobile MAUI (iOS / Android) with enterprise RASP compliance</td>
-                <td><strong>Dotfuscator Pro</strong></td>
-                <td>Vendor-supported Android/iOS root/jailbreak RASP and formal enterprise SLA.</td>
+                <td class="feat-name">Mobile MAUI (iOS / Android) with RASP root/Frida defense</td>
+                <td><span class="pill yes">Obfy</span> or Dotfuscator</td>
+                <td>Obfy ships zero-P/Invoke <code>enableMobileRasp</code> (root/jailbreak/Frida/Magisk/Xposed/Substrate) + callbacks at $0; pick Dotfuscator Pro if you require a paid commercial SLA.</td>
               </tr>
               <tr>
                 <td class="feat-name">Unity Editor plugin + UPM / IL2CPP player workflow</td>
@@ -1210,8 +1213,8 @@
               <span>MAUI iOS/Android device builds and hosted Unity Development Player runners remain untested in cloud CI (Windows MAUI, Blazor WASM Playwright browser E2E, and Roslyn-compiled <code>com.obfy.unity</code> UPM build hooks are verified in CI).</span>
             </li>
             <li class="gap-item">
-              <strong>Out-of-Scope ISV Add-Ons</strong>
-              <span>Hosted crash-reporting SaaS (use Sentry/Application Insights + <code>obfy decode-trace</code>) and kernel-mode anti-cheat drivers remain intentionally outside scope. Offline RSA-3072 licensing (<code>Obfy.Licensing</code>) is now built in and free under MIT.</span>
+              <strong>Out-of-Scope Vendor SaaS / Kernel Drivers</strong>
+              <span>Vendor-hosted crash-reporting SaaS portals (Obfy instead ships zero-dep <code>Obfy.Diagnostics</code> bridges for Sentry, Application Insights, Datadog &amp; OpenTelemetry + AES-256-GCM <code>OBFYMAP1</code> symbol vaults) and kernel-mode anti-cheat drivers remain intentionally outside scope. Offline RSA-3072 licensing (<code>Obfy.Licensing</code> + Desktop Licensing Studio) is built in and free under MIT.</span>
             </li>
           </ul>
         </div>
@@ -1402,8 +1405,8 @@
         ]},
 
         // ADVANCED & NATIVE
-        { cat: 'advanced', name: 'Code Virtualization (Managed + Native VM)', cells: [
-          ['yes', 'Yes', 'Native C11 VM (4 RIDs, ONV1 AES-GCM) + Tier-3+ polymorphic VM (125 ops, .ctor, Nullable, filter EH, open generics)'],
+        { cat: 'advanced', name: 'Code Virtualization (Managed Multi-VM + Native C11 VM)', cells: [
+          ['unique', 'Unique', 'ObfyVM v2 Multi-VM (1–4 independent per-build ISAs) + Native C11 VM (4 RIDs, ONV1 AES-GCM) + 125 ops (.ctor, Nullable, filter EH, open generics)'],
           ['yes', 'Yes', 'AOT-capable VM + Integrity Virt (7.7)'],
           ['yes', 'Yes', 'Ultimate managed VM (no MAUI/Blazor)'],
           ['yes', 'Yes', 'Polymorphic VM per build'],
@@ -1494,8 +1497,8 @@
           ['no', '—'],
           ['yes', 'Yes', 'Via licensing SDK']
         ]},
-        { cat: 'enterprise', name: 'Built-in Licensing / HWID / Trial DRM SDK', cells: [
-          ['yes', 'Yes', 'Free MIT Obfy.Licensing: offline RSA-3072 signed .obfylic, feature flags, maxMajorVersion, HWID, [ObfyRequireLicense] obfuscated gates & obfy license CLI'],
+        { cat: 'enterprise', name: 'Built-in Licensing / HWID / Trial DRM SDK + Studio UI', cells: [
+          ['unique', 'Unique', 'Free MIT Obfy.Licensing (RSA-3072 .obfylic, features, maxMajorVersion, HWID, obfuscated [ObfyRequireLicense] gates) + obfy license CLI + Visual Licensing Studio in Desktop UI'],
           ['yes', 'Yes', 'RSA-3072 keys, HWID, trials'],
           ['partial', 'Partial', 'Separate paid SKU'],
           ['no', '—'],
@@ -1503,8 +1506,44 @@
           ['no', '—'],
           ['yes', 'Yes', 'Virtualized HWID/RSA licensing']
         ]},
-        { cat: 'enterprise', name: 'Hosted Crash / Error Analytics', cells: [
-          ['no', '—', 'Out of scope (pair Sentry + decode-trace)'],
+        { cat: 'enterprise', name: 'Crash Telemetry Bridges & Encrypted Symbol Vaults', cells: [
+          ['unique', 'Unique', 'Zero-dep Obfy.Diagnostics: Sentry, Azure App Insights, Datadog & OpenTelemetry bridges + AES-256-GCM OBFYMAP1 symbol vaults'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['partial', 'Partial', 'Redgate hosted crash portal only'],
+          ['no', '—']
+        ]},
+        { cat: 'enterprise', name: 'Compliance Reports (SARIF 2.1.0 & CycloneDX 1.5 SBOM)', cells: [
+          ['unique', 'Unique', 'GitHub Code Scanning SARIF 2.1.0 (.sarif) + CycloneDX 1.5 JSON SBOM (.cdx.json) with SHA-256 & protection posture'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['partial', 'Partial', 'Enterprise compliance reports'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'enterprise', name: 'Public Reproducible Decompiler-Resistance Benchmark Suite', cells: [
+          ['unique', 'Unique', 'Tests/Obfy.Benchmarks (ILSpy 11.2 + Roslyn recompile + 25/25 live execution): 99.0/100 score in docs/Benchmark-Report.html'],
+          ['no', '—', 'Closed vendor claims'],
+          ['no', '—', 'Closed vendor claims'],
+          ['no', '—', 'Closed vendor claims'],
+          ['no', '—', 'Closed vendor claims'],
+          ['no', '—', 'Closed vendor claims'],
+          ['no', '—', 'Closed vendor claims']
+        ]},
+        { cat: 'enterprise', name: 'Mobile RASP (Android/iOS Root, Jailbreak & Frida Hooking)', cells: [
+          ['yes', 'Yes', 'Zero-P/Invoke inline-encrypted enableMobileRasp: Android su/Magisk, iOS Cydia/Substrate & /proc/self/maps Frida/Xposed scans'],
+          ['no', '—'],
+          ['no', '—'],
+          ['no', '—'],
+          ['yes', 'Yes', 'Enterprise Android/iOS RASP'],
+          ['no', '—'],
+          ['no', '—']
+        ]},
+        { cat: 'enterprise', name: 'Hosted Crash / Error Analytics SaaS Portal', cells: [
+          ['no', '—', 'Out of scope (use Obfy.Diagnostics + Sentry/App Insights/Datadog/OTel)'],
           ['no', '—'],
           ['no', '—'],
           ['no', '—'],
@@ -1530,8 +1569,8 @@
           ['yes', 'Yes', 'PDB for crash reports'],
           ['partial', 'Partial', 'Debug info fix (AOT)']
         ]},
-        { cat: 'enterprise', name: 'Framework Auto-Exclusions & Reflection Risk Analyzer', cells: [
-          ['unique', 'Unique', 'EF Core, ASP.NET, SignalR, gRPC, Protobuf, MessagePack, MediatR, LINQ, Avalonia + pre-flight obfy analyze UI/CLI'],
+        { cat: 'enterprise', name: 'Framework Auto-Exclusions, Risk Analyzer & obfy trace', cells: [
+          ['unique', 'Unique', 'EF Core, ASP.NET, SignalR, gRPC, Protobuf, MessagePack, MediatR, Dapper, Godot C#, Refit, MassTransit, FluentValidation, LINQ, Avalonia + obfy analyze & obfy trace lockfiles'],
           ['partial', 'Partial', 'AI Optimize Renaming (7.7)'],
           ['partial', 'Partial', 'Framework rules'],
           ['partial', 'Partial', 'Auto-preservation heuristics'],
@@ -1604,8 +1643,8 @@
           ['no', '—'],
           ['yes', 'Yes', 'Unity name preservation']
         ]},
-        { cat: 'platforms', name: 'MAUI (Desktop + iOS / Android)', cells: [
-          ['partial', 'Partial', 'Windows MAUI tested + XAML rewrite; iOS/Android CI untested'],
+        { cat: 'platforms', name: 'MAUI (Desktop + iOS / Android) & ReadyToRun (R2R)', cells: [
+          ['partial', 'Partial', 'Windows MAUI + XAML rewrite + zero-P/Invoke Mobile RASP + ReadyToRun stale-header stripping; iOS/Android cloud device CI untested'],
           ['partial', 'Partial', 'Timing/integration notes'],
           ['yes', 'Yes', 'No code encryption'],
           ['yes', 'Yes', 'MAUI supported'],

@@ -1662,7 +1662,7 @@ public sealed class RunCoordinatorTests : IDisposable
             var addTask = Task.Run(() => intake.AddPathsAsync([sln], CancellationToken.None));
             analyzeEntered.Wait(Guard).ShouldBeTrue();
 
-            var refused = await Task.Run(run.TryRefuseNewRuns).WaitAsync(TimeSpan.FromSeconds(2));
+            var refused = await Task.Run(run.TryRefuseNewRuns).WaitAsync(Guard);
             refused.ShouldBeTrue();
             run.AllowNewRuns();
 

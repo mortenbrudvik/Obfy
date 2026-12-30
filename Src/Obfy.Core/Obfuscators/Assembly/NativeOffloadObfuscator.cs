@@ -276,12 +276,37 @@ public class NativeOffloadObfuscator : IObfuscator
     private static TypeSig ToBlittableNativeSig(ModuleDef module, TypeSig sig)
     {
         var stripped = sig.RemovePinnedAndModifiers() ?? sig;
+        if (stripped is ByRefSig or PtrSig)
+            return module.CorLibTypes.IntPtr;
         return stripped.ElementType switch
         {
             ElementType.Char => module.CorLibTypes.UInt16,
             ElementType.Boolean => module.CorLibTypes.Byte,
             _ => sig
         };
+    }
+
+    private static void EmitNativeCallArgs(CilBody body, MethodDef method, MethodSig origSig)
+    {
+        for (var i = 0; i < origSig.Params.Count; i++)
+        {
+            var paramSig = origSig.Params[i].RemovePinnedAndModifiers();
+            if (paramSig is ByRefSig)
+            {
+                // Pin managed ref/out parameter across unmanaged calli so GC cannot relocate target.
+                var pinnedLocal = new Local(new PinnedSig(origSig.Params[i]));
+                body.Variables.Add(pinnedLocal);
+                body.InitLocals = true;
+                body.Instructions.Add(CreateLdarg(method.Parameters[i], i));
+                body.Instructions.Add(Instruction.Create(OpCodes.Stloc, pinnedLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Ldloc, pinnedLocal));
+                body.Instructions.Add(Instruction.Create(OpCodes.Conv_I));
+            }
+            else
+            {
+                body.Instructions.Add(CreateLdarg(method.Parameters[i], i));
+            }
+        }
     }
 
     private static void ReplaceWithCalliStub(
@@ -309,8 +334,7 @@ public class NativeOffloadObfuscator : IObfuscator
 
         if (!hasDivRem)
         {
-            for (var i = 0; i < origSig.Params.Count; i++)
-                body.Instructions.Add(CreateLdarg(method.Parameters[i], i));
+            EmitNativeCallArgs(body, method, origSig);
 
             body.Instructions.Add(Instruction.Create(OpCodes.Ldsfld, fnsField));
             body.Instructions.Add(Instruction.CreateLdcI4(index));
@@ -335,8 +359,7 @@ public class NativeOffloadObfuscator : IObfuscator
             body.Variables.Add(resultLocal);
         }
 
-        for (var i = 0; i < origSig.Params.Count; i++)
-            body.Instructions.Add(CreateLdarg(method.Parameters[i], i));
+        EmitNativeCallArgs(body, method, origSig);
 
         body.Instructions.Add(Instruction.Create(OpCodes.Ldloca_S, faultLocal));
         body.Instructions.Add(Instruction.Create(OpCodes.Conv_U));

@@ -701,7 +701,8 @@ public class Wave12CNativeOffloadTests : IDisposable
 
         var result = await RunObfuscateAsync(input, output, settings);
         result.Success.ShouldBeTrue(result.ErrorMessage);
-        result.Statistics.ProtectionsApplied.ShouldBe(3);
+        // EligibleLeaf, FloatMath, DoubleMath, and ByRefParam (supported since NativeOffload v2)
+        result.Statistics.ProtectionsApplied.ShouldBe(4);
 
         var reasons = result.SkippedItems.Select(static s => $"{s.ItemName}: {s.Details}").ToList();
         reasons.ShouldContain(r => r.Contains("ReturnsString", StringComparison.Ordinal));
@@ -709,7 +710,6 @@ public class Wave12CNativeOffloadTests : IDisposable
         reasons.ShouldContain(r => r.Contains("TakesStruct", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("FloatRem", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("DecimalMath", StringComparison.Ordinal));
-        reasons.ShouldContain(r => r.Contains("ByRefParam", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("WithEh", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("GenericMethod", StringComparison.Ordinal));
         reasons.ShouldContain(r => r.Contains("CallsHelper", StringComparison.Ordinal));
@@ -722,6 +722,9 @@ public class Wave12CNativeOffloadTests : IDisposable
             {
                 t.GetMethod("EligibleLeaf")!.Invoke(null, [4, 7]).ShouldBe(29);
                 t.GetMethod("CallsHelper")!.Invoke(null, [5]).ShouldBe(15);
+                var refArgs = new object?[] { 10 };
+                t.GetMethod("ByRefParam")!.Invoke(null, refArgs).ShouldBe(15);
+                refArgs[0].ShouldBe(15);
             }
             else
             {

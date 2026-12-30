@@ -193,6 +193,126 @@ internal static class IlToArm64Compiler
                         break;
                     }
 
+                case Code.Ldarga:
+                case Code.Ldarga_S:
+                    {
+                        IlToX64Compiler.TryGetArgIndex(instr, code, paramCount, out var argIdx, out _);
+                        var rAddr = PickScratchReg();
+                        asm.AddImm64(rAddr, Arm64Reg.Sp, paramOff[argIdx]);
+                        asm.Str64(rAddr, Arm64Reg.Sp, evalOff[depth]);
+                        break;
+                    }
+
+                case Code.Ldloca:
+                case Code.Ldloca_S:
+                    {
+                        IlToX64Compiler.TryGetLocalIndex(instr, code, localCount, out var locIdx, out _);
+                        var rAddr = PickScratchReg();
+                        asm.AddImm64(rAddr, Arm64Reg.Sp, localOff[locIdx]);
+                        asm.Str64(rAddr, Arm64Reg.Sp, evalOff[depth]);
+                        break;
+                    }
+
+                case Code.Ldind_I1:
+                case Code.Ldind_U1:
+                case Code.Ldind_I2:
+                case Code.Ldind_U2:
+                case Code.Ldind_I4:
+                case Code.Ldind_U4:
+                case Code.Ldind_I8:
+                case Code.Ldind_I:
+                    {
+                        PickTwoScratchRegs(out var rAddr, out var rVal);
+                        asm.Ldr64(rAddr, Arm64Reg.Sp, evalOff[depth - 1]);
+                        switch (code)
+                        {
+                            case Code.Ldind_I1: asm.Ldrsb32(rVal, rAddr); break;
+                            case Code.Ldind_U1: asm.Ldrb(rVal, rAddr); break;
+                            case Code.Ldind_I2: asm.Ldrsh32(rVal, rAddr); break;
+                            case Code.Ldind_U2: asm.Ldrh(rVal, rAddr); break;
+                            case Code.Ldind_I4:
+                            case Code.Ldind_U4: asm.Ldr32(rVal, rAddr, 0); break;
+                            default: asm.Ldr64(rVal, rAddr, 0); break;
+                        }
+                        asm.Str64(rVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                        break;
+                    }
+
+                case Code.Ldind_R4:
+                    {
+                        var rAddr = PickScratchReg();
+                        var fVal = PickScratchFp();
+                        asm.Ldr64(rAddr, Arm64Reg.Sp, evalOff[depth - 1]);
+                        asm.LdrS(fVal, rAddr, 0);
+                        asm.StrS(fVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                        break;
+                    }
+
+                case Code.Ldind_R8:
+                    {
+                        var rAddr = PickScratchReg();
+                        var fVal = PickScratchFp();
+                        asm.Ldr64(rAddr, Arm64Reg.Sp, evalOff[depth - 1]);
+                        asm.LdrD(fVal, rAddr, 0);
+                        asm.StrD(fVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                        break;
+                    }
+
+                case Code.Stind_I1:
+                case Code.Stind_I2:
+                case Code.Stind_I4:
+                case Code.Stind_I8:
+                case Code.Stind_I:
+                    {
+                        PickTwoScratchRegs(out var rAddr, out var rVal);
+                        asm.Ldr64(rAddr, Arm64Reg.Sp, evalOff[depth - 2]);
+                        asm.Ldr64(rVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                        switch (code)
+                        {
+                            case Code.Stind_I1: asm.Strb(rVal, rAddr); break;
+                            case Code.Stind_I2: asm.Strh(rVal, rAddr); break;
+                            case Code.Stind_I4: asm.Str32(rVal, rAddr, 0); break;
+                            default: asm.Str64(rVal, rAddr, 0); break;
+                        }
+                        break;
+                    }
+
+                case Code.Stind_R4:
+                    {
+                        var rAddr = PickScratchReg();
+                        var fVal = PickScratchFp();
+                        asm.Ldr64(rAddr, Arm64Reg.Sp, evalOff[depth - 2]);
+                        if (entry.Stack[depth - 1] == NativeStackKind.R8)
+                        {
+                            asm.LdrD(fVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                            asm.FcvtD2S(fVal, fVal);
+                        }
+                        else
+                        {
+                            asm.LdrS(fVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                        }
+                        asm.StrS(fVal, rAddr, 0);
+                        break;
+                    }
+
+                case Code.Stind_R8:
+                    {
+                        var rAddr = PickScratchReg();
+                        var fVal = PickScratchFp();
+                        asm.Ldr64(rAddr, Arm64Reg.Sp, evalOff[depth - 2]);
+                        if (entry.Stack[depth - 1] == NativeStackKind.R4)
+                        {
+                            asm.LdrS(fVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                            asm.FcvtS2D(fVal, fVal);
+                        }
+                        else
+                        {
+                            asm.LdrD(fVal, Arm64Reg.Sp, evalOff[depth - 1]);
+                        }
+                        asm.StrD(fVal, rAddr, 0);
+                        break;
+                    }
+
                 case Code.Ldc_I4:
                 case Code.Ldc_I4_S:
                 case Code.Ldc_I4_0:
@@ -260,10 +380,14 @@ internal static class IlToArm64Compiler
                             EmitFloatBinaryOp(asm, code, lhsKind, rhsKind, evalOff[depth - 2], evalOff[depth - 1]);
                             break;
                         }
-                        var is64 = lhsKind == NativeStackKind.I8;
+                        var is64 = lhsKind == NativeStackKind.I8 || rhsKind == NativeStackKind.I8;
                         PickFourScratchRegs(out var rLhs, out var rRhs, out var rT1, out var rT2);
                         asm.Ldr64(rLhs, Arm64Reg.Sp, evalOff[depth - 2]);
                         asm.Ldr64(rRhs, Arm64Reg.Sp, evalOff[depth - 1]);
+                        if (is64 && lhsKind == NativeStackKind.I4)
+                            asm.Sxtw(rLhs, rLhs);
+                        if (is64 && rhsKind == NativeStackKind.I4)
+                            asm.Sxtw(rRhs, rRhs);
                         EmitMbaBinaryOp(asm, code, is64, rLhs, rRhs, rT1, rT2);
                         asm.Str64(rT1, Arm64Reg.Sp, evalOff[depth - 2]);
                         break;
@@ -278,10 +402,14 @@ internal static class IlToArm64Compiler
                             EmitFloatBinaryOp(asm, code, lhsKind, rhsKind, evalOff[depth - 2], evalOff[depth - 1]);
                             break;
                         }
-                        var is64 = lhsKind == NativeStackKind.I8;
+                        var is64 = lhsKind == NativeStackKind.I8 || rhsKind == NativeStackKind.I8;
                         PickTwoScratchRegs(out var rLhs, out var rRhs);
                         asm.Ldr64(rLhs, Arm64Reg.Sp, evalOff[depth - 2]);
                         asm.Ldr64(rRhs, Arm64Reg.Sp, evalOff[depth - 1]);
+                        if (is64 && lhsKind == NativeStackKind.I4)
+                            asm.Sxtw(rLhs, rLhs);
+                        if (is64 && rhsKind == NativeStackKind.I4)
+                            asm.Sxtw(rRhs, rRhs);
                         if (is64) asm.Mul64(rLhs, rLhs, rRhs); else asm.Mul32(rLhs, rLhs, rRhs);
                         asm.Str64(rLhs, Arm64Reg.Sp, evalOff[depth - 2]);
                         break;

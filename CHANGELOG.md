@@ -24,8 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Added zero-dependency `Obfy.Diagnostics` library (`netstandard2.0` + `net10.0`) with AES-256-GCM + PBKDF2-SHA256 `OBFYMAP1` encrypted symbol-map vaults (`ObfySymbolMapVault`), `ObfyCrashDeobfuscator`, and plug-in telemetry bridges for **Sentry**, **Azure Application Insights**, **Datadog**, and **OpenTelemetry**
 - Added Compliance & Security Audit Reports (`BEST-05`):
   - Added `SarifReportGenerator` (**SARIF 2.1.0**, GitHub Code Scanning compatible, `--report *.sarif`) and `CycloneDxSbomGenerator` (**CycloneDX 1.5 JSON SBOM** with SHA-256 digests and protection posture properties, `--report *.cdx.json`)
-- Added Visual Licensing Studio inside Obfy Desktop UI (`BEST-07`):
+- Added Expanded Native Compilation (`NativeOffload v2`, `BEST-06`):
+  - Extended `IlToX64Compiler`, `IlToArm64Compiler`, `X64Assembler`, `Arm64Assembler`, and `NativeOffloadObfuscator` with unmanaged pointer parameters (`byte*`, `int*`, `long*`, `double*`, `void*`), GC-pinned managed `ref`/`out` primitive parameters (`PinnedSig`), indirect loads/stores (`ldind.*`/`stind.*`), and frame-slot addressing (`ldloca`/`ldarga`) across Win64, SysV AMD64, and ARM64 ABIs
+- Added Visual Licensing Studio & Side-by-Side Preview Inspector inside Obfy Desktop UI (`BEST-07`):
   - Added the **Licensing** screen (`Src/WebApp/src/features/licensing/LicensingPage.tsx`) backed by `Obfy.App` Mediator requests (`licensing.generateKeyPair`, `sign`, `verify`, `hardwareId`) for 100% offline RSA-3072 keypair generation, token issuance, HWID lookup, and verification
+  - Added **Side-by-Side (Before vs. After)** decompiled C# comparison and line-expansion badges in `Results → Preview` (`ResultsStore`, `PreviewResult`, `PreviewTab.tsx`)
 - Added Mobile RASP & ReadyToRun (R2R) Support (`BEST-08`):
   - Added `protection.rasp.enableMobileRasp` injecting zero-P/Invoke, inline-encrypted Android/iOS root/jailbreak path checks and `/proc/self/maps` Frida/Magisk/Xposed/Substrate hooking scans inside `<AntiDebug>`
   - Added `ReadyToRunInspector` detecting ReadyToRun (`RTR\0`) PE `ManagedNativeHeader`s in `AssemblyProcessor` with clear warnings and deterministic stale-R2R header stripping so obfuscated IL is never bypassed by stale native images

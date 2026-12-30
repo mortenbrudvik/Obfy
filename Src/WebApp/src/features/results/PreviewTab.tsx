@@ -15,18 +15,29 @@ interface PreviewTabProps {
   getPreview: (path: string) => Promise<PreviewResult>;
 }
 
-type Loaded = { path: string; text: string; error: string | null };
+type Loaded = {
+  path: string;
+  text: string;
+  error: string | null;
+  originalPath: string | null;
+  originalText: string | null;
+  originalError: string | null;
+};
+
+type ViewMode = "obfuscated" | "sideBySide";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() || path;
 const initialChoice = (paths: readonly string[], selectedPath: string | null) =>
   selectedPath && paths.includes(selectedPath) ? selectedPath : "";
+const countLines = (value: string) => (value.length === 0 ? 0 : value.split("\n").length);
 
-/** The decompiled C# of one output assembly. Nothing is decompiled until one is chosen. */
+/** The decompiled C# of one output assembly, with optional side-by-side Before vs. After inspection. */
 export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0, getPreview }: PreviewTabProps) {
   const text = strings.results.preview;
   const pathsKey = paths.join("\0");
   const [chosen, setChosen] = useState<string>(() => initialChoice(paths, selectedPath));
   const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [viewMode, setViewMode] = useState<ViewMode>("sideBySide");
   // Asking for the same assembly again changes nothing the effect depends on, so a retry counts attempts.
   const [attempt, setAttempt] = useState(0);
   const [seen, setSeen] = useState({ pathsKey, selectedPath, symbolsGeneration });
@@ -49,10 +60,28 @@ export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0,
     let cancelled = false;
     getPreview(chosen).then(
       (result) => {
-        if (!cancelled) setLoaded({ path: chosen, text: result.text, error: result.error });
+        if (!cancelled) {
+          setLoaded({
+            path: chosen,
+            text: result.text,
+            error: result.error,
+            originalPath: result.originalPath ?? null,
+            originalText: result.originalText ?? null,
+            originalError: result.originalError ?? null,
+          });
+        }
       },
       (err) => {
-        if (!cancelled) setLoaded({ path: chosen, text: "", error: failure(text.failed, err) });
+        if (!cancelled) {
+          setLoaded({
+            path: chosen,
+            text: "",
+            error: failure(text.failed, err),
+            originalPath: null,
+            originalText: null,
+            originalError: null,
+          });
+        }
       },
     );
     return () => {
@@ -69,6 +98,12 @@ export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0,
 
   if (paths.length === 0) return <p className="help">{text.noAssemblies}</p>;
 
+  const hasOriginal = Boolean(current && !current.error && (current.originalText !== null || current.originalError !== null));
+  const showSideBySide = hasOriginal && viewMode === "sideBySide";
+  const origLines = current?.originalText ? countLines(current.originalText) : 0;
+  const obfLines = current?.text ? countLines(current.text) : 0;
+  const expansion = origLines > 0 ? (obfLines / origLines).toFixed(1) : null;
+
   return (
     <>
       <div className="row previewbar">
@@ -82,6 +117,31 @@ export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0,
             ...paths.map((path) => ({ value: path, label: baseName(path) })),
           ]}
         />
+        {hasOriginal && (
+          <div className="preview-mode" role="group" aria-label="Preview view mode">
+            <button
+              type="button"
+              className={`btn${viewMode === "sideBySide" ? " btn-primary" : ""}`}
+              aria-pressed={viewMode === "sideBySide"}
+              onClick={() => setViewMode("sideBySide")}
+            >
+              Side-by-Side
+            </button>
+            <button
+              type="button"
+              className={`btn${viewMode === "obfuscated" ? " btn-primary" : ""}`}
+              aria-pressed={viewMode === "obfuscated"}
+              onClick={() => setViewMode("obfuscated")}
+            >
+              Obfuscated Only
+            </button>
+          </div>
+        )}
+        {hasOriginal && expansion && (
+          <span className="preview-diff-pill" data-testid="preview-diff-stats">
+            {origLines} → {obfLines} lines ({expansion}x)
+          </span>
+        )}
         <span className="help">{text.help}</span>
       </div>
       {chosen && !current && <p className="help" role="status">{text.decompiling}</p>}
@@ -95,7 +155,38 @@ export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0,
           </div>
         </>
       )}
-      {current && !current.error && (
+      {current && !current.error && showSideBySide && (
+        <div className="preview-split" data-testid="preview-side-by-side">
+          <div className="preview-pane">
+            <div className="preview-pane-head">
+              <strong>Original (Before)</strong>
+              <span className="help">{current.originalPath ? baseName(current.originalPath) : ""}</span>
+            </div>
+            {current.originalError ? (
+              <Notice tone="warn">{current.originalError}</Notice>
+            ) : (
+              <pre
+                className="code"
+                role="region"
+                tabIndex={0}
+                aria-label={`Original: ${current.originalPath ? baseName(current.originalPath) : baseName(current.path)}`}
+              >
+                {current.originalText || text.empty}
+              </pre>
+            )}
+          </div>
+          <div className="preview-pane">
+            <div className="preview-pane-head">
+              <strong>Obfuscated (After)</strong>
+              <span className="help">{baseName(current.path)}</span>
+            </div>
+            <pre className="code" role="region" tabIndex={0} aria-label={`${text.assembly}: ${baseName(current.path)}`}>
+              {current.text || text.empty}
+            </pre>
+          </div>
+        </div>
+      )}
+      {current && !current.error && !showSideBySide && (
         <pre className="code" role="region" tabIndex={0} aria-label={`${text.assembly}: ${baseName(current.path)}`}>
           {current.text || text.empty}
         </pre>

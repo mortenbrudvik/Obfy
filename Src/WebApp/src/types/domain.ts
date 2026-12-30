@@ -340,5 +340,8 @@ export interface PreviewResult {
   path: string | null;
   text: string;
   error: string | null;
+  originalPath?: string | null;
+  originalText?: string | null;
+  originalError?: string | null;
   hasPreview: boolean;
 }

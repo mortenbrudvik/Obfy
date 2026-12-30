@@ -63,7 +63,8 @@ public sealed class BenchmarkRunner
             {
                 var s = new ObfySettings { Level = ObfuscationLevel.Standard };
                 s.ApplyLevel();
-                if (Debugger.IsAttached)
+                s.Level = ObfuscationLevel.Custom;
+                if (!CanSafelyExecuteAntiDebugInProcess())
                     s.Protection.AntiDebug = false;
                 return s;
             }),
@@ -76,6 +77,7 @@ public sealed class BenchmarkRunner
             {
                 var s = new ObfySettings { Level = ObfuscationLevel.Aggressive };
                 s.ApplyLevel();
+                s.Level = ObfuscationLevel.Custom;
                 s.ConstantEncryption.EnableMbaExpressions = true;
                 s.Protection.AntiDecompiler.PolymorphicConfusion = true;
                 // Managed MethodEncryption uses Windows VirtualProtect; keep cross-platform runs green on Linux/macOS.
@@ -84,7 +86,7 @@ public sealed class BenchmarkRunner
                     s.Protection.MethodEncryption = false;
                     s.Protection.AntiDump = false;
                 }
-                if (Debugger.IsAttached)
+                if (!CanSafelyExecuteAntiDebugInProcess())
                     s.Protection.AntiDebug = false;
                 return s;
             }),
@@ -97,6 +99,7 @@ public sealed class BenchmarkRunner
             {
                 var s = new ObfySettings { Level = ObfuscationLevel.Aggressive };
                 s.ApplyLevel();
+                s.Level = ObfuscationLevel.Custom;
                 s.ConstantEncryption.EnableMbaExpressions = true;
                 s.ControlFlow.OutlineMethods = true;
                 s.SymbolRenaming.OverloadInduction = true;
@@ -109,7 +112,7 @@ public sealed class BenchmarkRunner
                     s.Protection.MethodEncryption = false;
                     s.Protection.AntiDump = false;
                 }
-                if (Debugger.IsAttached)
+                if (!CanSafelyExecuteAntiDebugInProcess())
                     s.Protection.AntiDebug = false;
                 if (workload.EnableLicensing && !string.IsNullOrWhiteSpace(publicKeyPem))
                 {
@@ -239,8 +242,11 @@ public sealed class BenchmarkRunner
                     }
                     catch (Exception ex)
                     {
+                        var root = ex is TargetInvocationException tie && tie.InnerException is not null
+                            ? tie.InnerException
+                            : ex;
                         functionalPassed = false;
-                        errorMessage = $"{ex.GetType().Name}: {ex.Message}";
+                        errorMessage = $"{root.GetType().Name}: {root.Message}";
                     }
 
                     var decompile = profile.Id == "baseline"
@@ -391,6 +397,13 @@ public sealed class BenchmarkRunner
 
         return Math.Round(Math.Clamp(score, 0.0, 100.0), 1);
     }
+
+    private static bool CanSafelyExecuteAntiDebugInProcess() =>
+        !Debugger.IsAttached &&
+        !Debugger.IsLogging() &&
+        Environment.GetEnvironmentVariable("CORECLR_ENABLE_PROFILING") != "1" &&
+        Environment.GetEnvironmentVariable("COR_ENABLE_PROFILING") != "1" &&
+        string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_STARTUP_HOOKS"));
 
     private static int CountActiveLayers(ObfySettings s)
     {

@@ -44,9 +44,13 @@ public sealed class ResultsStore
     private long _elapsedMs;
     private ObfuscationReport? _report;
     private List<string> _previewPaths = [];
+    private Dictionary<string, string> _originalPathByOutput = new(StringComparer.OrdinalIgnoreCase);
     private string? _selectedPreviewPath;
     private string _previewText = string.Empty;
     private string? _previewError;
+    private string? _originalPreviewPath;
+    private string? _originalPreviewText;
+    private string? _originalPreviewError;
 
     /// <param name="events">Where <c>results.changed</c> goes after every change; null for a store nobody listens to.</param>
     /// <param name="decompiler">What decompiles an assembly; null uses <see cref="AssemblyPreviewDecompiler"/>. Tests pass a fake to see which thread it runs on.</param>
@@ -86,7 +90,13 @@ public sealed class ResultsStore
     public PreviewResult GetPreview()
     {
         lock (_gate)
-            return new PreviewResult(_selectedPreviewPath, _previewText, _previewError);
+            return new PreviewResult(
+                _selectedPreviewPath,
+                _previewText,
+                _previewError,
+                _originalPreviewPath,
+                _originalPreviewText,
+                _originalPreviewError);
     }
 
     /// <summary>
@@ -111,9 +121,13 @@ public sealed class ResultsStore
             _elapsedMs = 0;
             _report = null;
             _previewPaths = [];
+            _originalPathByOutput = new(StringComparer.OrdinalIgnoreCase);
             _selectedPreviewPath = null;
             _previewText = string.Empty;
             _previewError = null;
+            _originalPreviewPath = null;
+            _originalPreviewText = null;
+            _originalPreviewError = null;
             _state = state;
             _revision++;
         }
@@ -164,9 +178,13 @@ public sealed class ResultsStore
             _elapsedMs = (long)elapsedTime.TotalMilliseconds;
             _report = report;
             _previewPaths = distinctPreviewPaths;
+            _originalPathByOutput = BuildOriginalPathMap(report);
             _selectedPreviewPath = null;
             _previewText = string.Empty;
             _previewError = null;
+            _originalPreviewPath = null;
+            _originalPreviewText = null;
+            _originalPreviewError = null;
             _state = ResultsState.Finished;
             _revision++;
         }
@@ -182,6 +200,7 @@ public sealed class ResultsStore
         lock (_gate)
         {
             _report = report;
+            _originalPathByOutput = BuildOriginalPathMap(report);
             _revision++;
         }
 
@@ -238,6 +257,7 @@ public sealed class ResultsStore
     private async Task<PreviewResult> LoadPreviewCoreAsync(string? assemblyPath, bool requireKnownPath)
     {
         int version;
+        string? originalPath = null;
         lock (_gate)
         {
             if (requireKnownPath && (string.IsNullOrWhiteSpace(assemblyPath)
@@ -246,10 +266,12 @@ public sealed class ResultsStore
                 throw new ObfyApiException("preview.unknownPath", "That file is not one of this run's output assemblies.");
             }
 
+            if (!string.IsNullOrWhiteSpace(assemblyPath))
+                _originalPathByOutput.TryGetValue(assemblyPath, out originalPath);
             version = ++_previewVersion;
         }
 
-        var result = await Task.Run(() => ResolvePreview(assemblyPath)).ConfigureAwait(false);
+        var result = await Task.Run(() => ResolvePreview(assemblyPath, originalPath)).ConfigureAwait(false);
 
         lock (_gate)
         {
@@ -259,6 +281,9 @@ public sealed class ResultsStore
             _selectedPreviewPath = assemblyPath;
             _previewText = result.Text;
             _previewError = result.Error;
+            _originalPreviewPath = result.OriginalPath;
+            _originalPreviewText = result.OriginalText;
+            _originalPreviewError = result.OriginalError;
             _revision++;
         }
 
@@ -266,7 +291,7 @@ public sealed class ResultsStore
         return result;
     }
 
-    private PreviewResult ResolvePreview(string? assemblyPath)
+    private PreviewResult ResolvePreview(string? assemblyPath, string? originalPath)
     {
         if (string.IsNullOrWhiteSpace(assemblyPath))
             return new PreviewResult(assemblyPath, string.Empty, "Preview unavailable: no output path was recorded.");
@@ -277,14 +302,60 @@ public sealed class ResultsStore
         if (!File.Exists(assemblyPath))
             return new PreviewResult(assemblyPath, string.Empty, "Preview unavailable: output file not found:" + Environment.NewLine + assemblyPath);
 
+        string obfText;
         try
         {
-            return new PreviewResult(assemblyPath, _decompiler.Decompile(assemblyPath), null);
+            obfText = _decompiler.Decompile(assemblyPath);
         }
         catch (Exception ex)
         {
             return new PreviewResult(assemblyPath, string.Empty, "Preview failed: " + ex.Message);
         }
+
+        string? resolvedOriginalPath = null;
+        string? origText = null;
+        string? origError = null;
+        if (!string.IsNullOrWhiteSpace(originalPath) &&
+            !string.Equals(Path.GetFullPath(originalPath), Path.GetFullPath(assemblyPath), StringComparison.OrdinalIgnoreCase) &&
+            File.Exists(originalPath) &&
+            !Directory.Exists(originalPath))
+        {
+            resolvedOriginalPath = originalPath;
+            try
+            {
+                origText = _decompiler.Decompile(originalPath);
+            }
+            catch (Exception ex)
+            {
+                origError = "Original preview failed: " + ex.Message;
+            }
+        }
+
+        return new PreviewResult(assemblyPath, obfText, null, resolvedOriginalPath, origText, origError);
+    }
+
+    private static Dictionary<string, string> BuildOriginalPathMap(ObfuscationReport? report)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (report is null)
+            return map;
+
+        if (!string.IsNullOrWhiteSpace(report.FileInfo?.OutputPath) &&
+            !string.IsNullOrWhiteSpace(report.FileInfo.InputPath))
+        {
+            map[report.FileInfo.OutputPath] = report.FileInfo.InputPath;
+        }
+
+        if (report.Files is not null)
+        {
+            foreach (var f in report.Files)
+            {
+                if (!string.IsNullOrWhiteSpace(f.OutputPath) && !string.IsNullOrWhiteSpace(f.InputPath))
+                    map[f.OutputPath] = f.InputPath;
+            }
+        }
+
+        return map;
     }
 
     /// <summary>

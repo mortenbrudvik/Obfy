@@ -144,14 +144,14 @@ internal static class IlToX64Compiler
         if (method.Parameters.Count > MaxParameters)
             return Fail($"more than {MaxParameters} parameters", out skipReason);
 
-        if (!TryGetPrimitiveType(method.MethodSig.RetType, allowVoid: true, out var retType))
+        if (!TryGetPrimitiveType(method.MethodSig.RetType, allowVoid: true, allowPointer: true, allowByRef: false, out var retType))
             return Fail($"unsupported return type '{method.MethodSig.RetType}'", out skipReason);
 
         var paramTypes = new ElementType[method.Parameters.Count];
         for (var i = 0; i < method.Parameters.Count; i++)
         {
             var pType = method.Parameters[i].Type;
-            if (!TryGetPrimitiveType(pType, allowVoid: false, out paramTypes[i]))
+            if (!TryGetPrimitiveType(pType, allowVoid: false, allowPointer: true, allowByRef: true, out paramTypes[i]))
                 return Fail($"unsupported parameter type '{pType}'", out skipReason);
         }
 
@@ -159,7 +159,7 @@ internal static class IlToX64Compiler
         for (var i = 0; i < method.Body.Variables.Count; i++)
         {
             var lType = method.Body.Variables[i].Type;
-            if (!TryGetPrimitiveType(lType, allowVoid: false, out localTypes[i]))
+            if (!TryGetPrimitiveType(lType, allowVoid: false, allowPointer: true, allowByRef: true, out localTypes[i]))
                 return Fail($"unsupported local variable type '{lType}'", out skipReason);
         }
 
@@ -389,6 +389,122 @@ internal static class IlToX64Compiler
                     break;
                 }
 
+            case Code.Ldarga:
+            case Code.Ldarga_S:
+                {
+                    if (!TryGetArgIndex(instr, code, paramTypes.Length, out _, out error))
+                        return false;
+                    stack.Add(NativeStackKind.I8);
+                    break;
+                }
+
+            case Code.Ldloca:
+            case Code.Ldloca_S:
+                {
+                    if (!TryGetLocalIndex(instr, code, localTypes.Length, out _, out error))
+                        return false;
+                    stack.Add(NativeStackKind.I8);
+                    break;
+                }
+
+            case Code.Ldind_I1:
+            case Code.Ldind_U1:
+            case Code.Ldind_I2:
+            case Code.Ldind_U2:
+            case Code.Ldind_I4:
+            case Code.Ldind_U4:
+                {
+                    if (!Pop(out var addrKind, out error))
+                        return false;
+                    if (addrKind != NativeStackKind.I8)
+                    {
+                        error = $"ldind address must be native int (I8) at IL index {idx}";
+                        return false;
+                    }
+                    stack.Add(NativeStackKind.I4);
+                    break;
+                }
+
+            case Code.Ldind_I8:
+            case Code.Ldind_I:
+                {
+                    if (!Pop(out var addrKind, out error))
+                        return false;
+                    if (addrKind != NativeStackKind.I8)
+                    {
+                        error = $"ldind address must be native int (I8) at IL index {idx}";
+                        return false;
+                    }
+                    stack.Add(NativeStackKind.I8);
+                    break;
+                }
+
+            case Code.Ldind_R4:
+                {
+                    if (!Pop(out var addrKind, out error))
+                        return false;
+                    if (addrKind != NativeStackKind.I8)
+                    {
+                        error = $"ldind.r4 address must be native int (I8) at IL index {idx}";
+                        return false;
+                    }
+                    stack.Add(NativeStackKind.R4);
+                    break;
+                }
+
+            case Code.Ldind_R8:
+                {
+                    if (!Pop(out var addrKind, out error))
+                        return false;
+                    if (addrKind != NativeStackKind.I8)
+                    {
+                        error = $"ldind.r8 address must be native int (I8) at IL index {idx}";
+                        return false;
+                    }
+                    stack.Add(NativeStackKind.R8);
+                    break;
+                }
+
+            case Code.Stind_I1:
+            case Code.Stind_I2:
+            case Code.Stind_I4:
+                {
+                    if (!Pop(out var valKind, out error) || !Pop(out var addrKind, out error))
+                        return false;
+                    if (addrKind != NativeStackKind.I8 || valKind != NativeStackKind.I4)
+                    {
+                        error = $"stind type mismatch at IL index {idx} (addr={addrKind}, val={valKind})";
+                        return false;
+                    }
+                    break;
+                }
+
+            case Code.Stind_I8:
+            case Code.Stind_I:
+                {
+                    if (!Pop(out var valKind, out error) || !Pop(out var addrKind, out error))
+                        return false;
+                    if (addrKind != NativeStackKind.I8 || valKind != NativeStackKind.I8)
+                    {
+                        error = $"stind.i8 type mismatch at IL index {idx} (addr={addrKind}, val={valKind})";
+                        return false;
+                    }
+                    break;
+                }
+
+            case Code.Stind_R4:
+            case Code.Stind_R8:
+                {
+                    if (!Pop(out var valKind, out error) || !Pop(out var addrKind, out error))
+                        return false;
+                    if (addrKind != NativeStackKind.I8 || !IsFloat(valKind))
+                    {
+                        error = $"stind float type mismatch at IL index {idx} (addr={addrKind}, val={valKind})";
+                        return false;
+                    }
+                    break;
+                }
+
             case Code.Ldc_I4:
             case Code.Ldc_I4_S:
             case Code.Ldc_I4_0:
@@ -452,6 +568,14 @@ internal static class IlToX64Compiler
                         stack.Add(lhs == NativeStackKind.R8 || rhs == NativeStackKind.R8
                             ? NativeStackKind.R8
                             : NativeStackKind.R4);
+                        break;
+                    }
+                    if (!IsFloat(lhs) && !IsFloat(rhs) &&
+                        code is Code.Add or Code.Sub or Code.Mul &&
+                        lhs != rhs)
+                    {
+                        // ECMA-335 III.1.5: native int +/-/* int32 yields native int (I8).
+                        stack.Add(NativeStackKind.I8);
                         break;
                     }
                     if (IsFloat(lhs) || IsFloat(rhs) || lhs != rhs)
@@ -916,6 +1040,126 @@ internal static class IlToX64Compiler
                         break;
                     }
 
+                case Code.Ldarga:
+                case Code.Ldarga_S:
+                    {
+                        TryGetArgIndex(instr, code, paramCount, out var argIdx, out _);
+                        var rAddr = PickScratchReg();
+                        asm.LeaR64FromRbp(rAddr, paramDisp[argIdx]);
+                        asm.MovRbpFromR64(evalDisp[depth], rAddr);
+                        break;
+                    }
+
+                case Code.Ldloca:
+                case Code.Ldloca_S:
+                    {
+                        TryGetLocalIndex(instr, code, localCount, out var locIdx, out _);
+                        var rAddr = PickScratchReg();
+                        asm.LeaR64FromRbp(rAddr, localDisp[locIdx]);
+                        asm.MovRbpFromR64(evalDisp[depth], rAddr);
+                        break;
+                    }
+
+                case Code.Ldind_I1:
+                case Code.Ldind_U1:
+                case Code.Ldind_I2:
+                case Code.Ldind_U2:
+                case Code.Ldind_I4:
+                case Code.Ldind_U4:
+                case Code.Ldind_I8:
+                case Code.Ldind_I:
+                    {
+                        PickTwoScratchRegs(out var rAddr, out var rVal);
+                        asm.MovR64FromRbp(rAddr, evalDisp[depth - 1]);
+                        switch (code)
+                        {
+                            case Code.Ldind_I1: asm.MovsxR32FromPtr8(rVal, rAddr); break;
+                            case Code.Ldind_U1: asm.MovzxR32FromPtr8(rVal, rAddr); break;
+                            case Code.Ldind_I2: asm.MovsxR32FromPtr16(rVal, rAddr); break;
+                            case Code.Ldind_U2: asm.MovzxR32FromPtr16(rVal, rAddr); break;
+                            case Code.Ldind_I4:
+                            case Code.Ldind_U4: asm.MovR32FromPtr(rVal, rAddr); break;
+                            default: asm.MovR64FromPtr(rVal, rAddr); break;
+                        }
+                        asm.MovRbpFromR64(evalDisp[depth - 1], rVal);
+                        break;
+                    }
+
+                case Code.Ldind_R4:
+                    {
+                        var rAddr = PickScratchReg();
+                        var xVal = PickScratchXmm();
+                        asm.MovR64FromRbp(rAddr, evalDisp[depth - 1]);
+                        asm.MovssLoadPtr(xVal, rAddr);
+                        asm.MovssStore(X64Reg.Rbp, evalDisp[depth - 1], xVal);
+                        break;
+                    }
+
+                case Code.Ldind_R8:
+                    {
+                        var rAddr = PickScratchReg();
+                        var xVal = PickScratchXmm();
+                        asm.MovR64FromRbp(rAddr, evalDisp[depth - 1]);
+                        asm.MovsdLoadPtr(xVal, rAddr);
+                        asm.MovsdStore(X64Reg.Rbp, evalDisp[depth - 1], xVal);
+                        break;
+                    }
+
+                case Code.Stind_I1:
+                case Code.Stind_I2:
+                case Code.Stind_I4:
+                case Code.Stind_I8:
+                case Code.Stind_I:
+                    {
+                        PickTwoScratchRegs(out var rAddr, out var rVal);
+                        asm.MovR64FromRbp(rAddr, evalDisp[depth - 2]);
+                        asm.MovR64FromRbp(rVal, evalDisp[depth - 1]);
+                        switch (code)
+                        {
+                            case Code.Stind_I1: asm.MovPtrFromR8(rAddr, rVal); break;
+                            case Code.Stind_I2: asm.MovPtrFromR16(rAddr, rVal); break;
+                            case Code.Stind_I4: asm.MovPtrFromR32(rAddr, rVal); break;
+                            default: asm.MovPtrFromR64(rAddr, rVal); break;
+                        }
+                        break;
+                    }
+
+                case Code.Stind_R4:
+                    {
+                        var rAddr = PickScratchReg();
+                        var xVal = PickScratchXmm();
+                        asm.MovR64FromRbp(rAddr, evalDisp[depth - 2]);
+                        if (entry.Stack[depth - 1] == NativeStackKind.R8)
+                        {
+                            asm.MovsdLoad(xVal, X64Reg.Rbp, evalDisp[depth - 1]);
+                            asm.Cvtsd2ss(xVal, xVal);
+                        }
+                        else
+                        {
+                            asm.MovssLoad(xVal, X64Reg.Rbp, evalDisp[depth - 1]);
+                        }
+                        asm.MovssStorePtr(rAddr, xVal);
+                        break;
+                    }
+
+                case Code.Stind_R8:
+                    {
+                        var rAddr = PickScratchReg();
+                        var xVal = PickScratchXmm();
+                        asm.MovR64FromRbp(rAddr, evalDisp[depth - 2]);
+                        if (entry.Stack[depth - 1] == NativeStackKind.R4)
+                        {
+                            asm.MovssLoad(xVal, X64Reg.Rbp, evalDisp[depth - 1]);
+                            asm.Cvtss2sd(xVal, xVal);
+                        }
+                        else
+                        {
+                            asm.MovsdLoad(xVal, X64Reg.Rbp, evalDisp[depth - 1]);
+                        }
+                        asm.MovsdStorePtr(rAddr, xVal);
+                        break;
+                    }
+
                 case Code.Ldc_I4:
                 case Code.Ldc_I4_S:
                 case Code.Ldc_I4_0:
@@ -983,10 +1227,14 @@ internal static class IlToX64Compiler
                             EmitFloatBinaryOp(asm, code, lhsKind, rhsKind, evalDisp[depth - 2], evalDisp[depth - 1]);
                             break;
                         }
-                        var is64 = lhsKind == NativeStackKind.I8;
+                        var is64 = lhsKind == NativeStackKind.I8 || rhsKind == NativeStackKind.I8;
                         PickFourScratchRegs(out var rLhs, out var rRhs, out var rT1, out var rT2);
                         asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
+                        if (is64 && lhsKind == NativeStackKind.I4)
+                            asm.MovsxR64R32(rLhs, rLhs);
+                        if (is64 && rhsKind == NativeStackKind.I4)
+                            asm.MovsxR64R32(rRhs, rRhs);
                         EmitMbaBinaryOp(asm, code, is64, rLhs, rRhs, rT1, rT2);
                         asm.MovRbpFromR64(evalDisp[depth - 2], rT1);
                         break;
@@ -1001,10 +1249,14 @@ internal static class IlToX64Compiler
                             EmitFloatBinaryOp(asm, code, lhsKind, rhsKind, evalDisp[depth - 2], evalDisp[depth - 1]);
                             break;
                         }
-                        var is64 = lhsKind == NativeStackKind.I8;
+                        var is64 = lhsKind == NativeStackKind.I8 || rhsKind == NativeStackKind.I8;
                         PickTwoScratchRegs(out var rLhs, out var rRhs);
                         asm.MovR64FromRbp(rLhs, evalDisp[depth - 2]);
                         asm.MovR64FromRbp(rRhs, evalDisp[depth - 1]);
+                        if (is64 && lhsKind == NativeStackKind.I4)
+                            asm.MovsxR64R32(rLhs, rLhs);
+                        if (is64 && rhsKind == NativeStackKind.I4)
+                            asm.MovsxR64R32(rRhs, rRhs);
                         if (is64) asm.Imul64(rLhs, rRhs); else asm.Imul32(rLhs, rRhs);
                         asm.MovRbpFromR64(evalDisp[depth - 2], rLhs);
                         break;
@@ -2139,10 +2391,49 @@ internal static class IlToX64Compiler
         return true;
     }
 
-    internal static bool TryGetPrimitiveType(TypeSig? sig, bool allowVoid, out ElementType elementType)
+    internal static bool TryGetPrimitiveType(
+        TypeSig? sig,
+        bool allowVoid,
+        out ElementType elementType) =>
+        TryGetPrimitiveType(sig, allowVoid, allowPointer: false, allowByRef: false, out elementType);
+
+    internal static bool TryGetPrimitiveType(
+        TypeSig? sig,
+        bool allowVoid,
+        bool allowPointer,
+        bool allowByRef,
+        out ElementType elementType)
     {
         elementType = ElementType.End;
-        if (sig is not CorLibTypeSig corlib)
+        var unwrapped = sig?.RemovePinnedAndModifiers();
+        if (unwrapped is PtrSig ptr)
+        {
+            if (!allowPointer)
+                return false;
+            var inner = ptr.Next?.RemovePinnedAndModifiers();
+            if (inner is CorLibTypeSig ptrCorlib &&
+                (ptrCorlib.ElementType == ElementType.Void || TryGetPrimitiveType(ptrCorlib, allowVoid: false, out _)))
+            {
+                elementType = ElementType.I;
+                return true;
+            }
+            return false;
+        }
+
+        if (unwrapped is ByRefSig byRef)
+        {
+            if (!allowByRef)
+                return false;
+            var inner = byRef.Next?.RemovePinnedAndModifiers();
+            if (inner is CorLibTypeSig refCorlib && TryGetPrimitiveType(refCorlib, allowVoid: false, out _))
+            {
+                elementType = ElementType.I;
+                return true;
+            }
+            return false;
+        }
+
+        if (unwrapped is not CorLibTypeSig corlib)
             return false;
 
         var et = corlib.ElementType;
@@ -2206,6 +2497,12 @@ internal static class IlToX64Compiler
         Code.Starg or Code.Starg_S => true,
         Code.Ldloc or Code.Ldloc_S or Code.Ldloc_0 or Code.Ldloc_1 or Code.Ldloc_2 or Code.Ldloc_3 => true,
         Code.Stloc or Code.Stloc_S or Code.Stloc_0 or Code.Stloc_1 or Code.Stloc_2 or Code.Stloc_3 => true,
+        Code.Ldarga or Code.Ldarga_S or Code.Ldloca or Code.Ldloca_S => true,
+        Code.Ldind_I1 or Code.Ldind_U1 or Code.Ldind_I2 or Code.Ldind_U2 or
+            Code.Ldind_I4 or Code.Ldind_U4 or Code.Ldind_I8 or Code.Ldind_I or
+            Code.Ldind_R4 or Code.Ldind_R8 => true,
+        Code.Stind_I1 or Code.Stind_I2 or Code.Stind_I4 or Code.Stind_I8 or Code.Stind_I or
+            Code.Stind_R4 or Code.Stind_R8 => true,
         Code.Ldc_I4 or Code.Ldc_I4_S or Code.Ldc_I4_M1 or
             Code.Ldc_I4_0 or Code.Ldc_I4_1 or Code.Ldc_I4_2 or Code.Ldc_I4_3 or Code.Ldc_I4_4 or
             Code.Ldc_I4_5 or Code.Ldc_I4_6 or Code.Ldc_I4_7 or Code.Ldc_I4_8 => true,

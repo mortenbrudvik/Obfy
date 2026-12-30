@@ -277,7 +277,9 @@ public class RequestJsonContractTests
     public void PreviewAndExportResults_HaveTheFieldsThePageReads()
     {
         // hasPreview is computed on the C# side and is part of the wire shape.
-        ShouldHaveKeys(Json(new PreviewResult("C:\\a.dll", "class A {}", null)), "path", "text", "error", "hasPreview");
+        ShouldHaveKeys(
+            Json(new PreviewResult("C:\\a.dll", "class A {}", null)),
+            "path", "text", "error", "originalPath", "originalText", "originalError", "hasPreview");
         Json(new PreviewResult("C:\\a.dll", "class A {}", null)).GetProperty("hasPreview").GetBoolean().ShouldBeTrue();
         ShouldHaveKeys(Json(new ExportResult(true, "C:\\m.json")), "exported", "path");
     }

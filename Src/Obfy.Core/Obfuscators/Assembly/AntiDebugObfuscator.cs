@@ -791,19 +791,16 @@ public class AntiDebugObfuscator : IObfuscator
 
         var indicatorPaths = new[]
         {
-            // Android root & Magisk indicators
+            // Android-specific root & Magisk indicators (never present on standard desktop Linux)
             "/system/app/Superuser.apk",
-            "/sbin/su",
             "/system/bin/su",
             "/system/xbin/su",
             "/data/local/xbin/su",
             "/sbin/.magisk",
             "/data/adb/magisk",
-            // iOS jailbreak & hooking indicators
+            // iOS-specific jailbreak & hooking indicators (never present on desktop macOS/Linux)
             "/Applications/Cydia.app",
             "/Library/MobileSubstrate/MobileSubstrate.dylib",
-            "/usr/sbin/sshd",
-            "/etc/apt",
             "/private/var/lib/apt",
             "/usr/lib/libfrida-gadget.dylib"
         };

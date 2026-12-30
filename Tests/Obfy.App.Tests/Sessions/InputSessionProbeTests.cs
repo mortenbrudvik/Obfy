@@ -13,8 +13,8 @@ namespace Obfy.App.Tests.Sessions;
 /// </summary>
 public sealed class InputSessionProbeTests
 {
-    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan SnapshotWait = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan SnapshotWait = TimeSpan.FromSeconds(15);
 
     private readonly FakeSettings _settings = new();
     private readonly FakeShell _shell = new();

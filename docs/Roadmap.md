@@ -218,8 +218,8 @@ Strategic differentiators designed to put Obfy decisively ahead of every commerc
 | BEST-03 | Deep Framework Auto-Analyzer (Dapper, Godot C#, Refit, MassTransit, FluentValidation) & `obfy trace` zero-breakage exclusion lockfile generator (`ExclusionLockfileGenerator` + `--merge-config`) | P1 | High | Very High | ✅ Done |
 | BEST-04 | Zero-Touch Crash Telemetry Bridges (`Obfy.Diagnostics` zero-dep NuGet package for Sentry, Azure Application Insights, Datadog, and OpenTelemetry + AES-256-GCM `OBFYMAP1` encrypted symbol-map vaults) | P1 | Medium-High | Very High | ✅ Done |
 | BEST-05 | Compliance & Security Audit Reports (`SarifReportGenerator` SARIF 2.1.0 for GitHub Code Scanning & `CycloneDxSbomGenerator` CycloneDX 1.5 JSON SBOM) | P2 | Medium | High | ✅ Done |
-| BEST-06 | Expanded Native Compilation (`NativeOffload v2`: loops, structs, arrays, encrypted native stubs, and broader x64/ARM64 IL coverage) | P2 | Very High | High | Open |
-| BEST-07 | Visual Licensing Studio inside Obfy Desktop UI (`Licensing` screen + Mediator endpoints `licensing.generateKeyPair` / `sign` / `verify` / `hardwareId` for 100% offline RSA-3072 keypairs, tokens, and HWIDs) | P2 | High | High | ✅ Done |
+| BEST-06 | Expanded Native Compilation (`NativeOffload v2`: unmanaged pointers `byte*`/`int*`/`long*`/`double*`, pinned managed `ref`/`out` primitive parameters, `ldind.*`/`stind.*`, and `ldloca`/`ldarga` across Win64, SysV AMD64, and ARM64) | P2 | Very High | High | ✅ Done |
+| BEST-07 | Visual Licensing Studio (`Licensing` screen + offline RSA-3072 endpoints) & Side-by-Side Original vs. Obfuscated Preview Inspector (`Results → Preview` Before/After split view + line-expansion stats) inside Obfy Desktop UI | P2 | High | High | ✅ Done |
 | BEST-08 | Mobile RASP (`protection.rasp.enableMobileRasp`: zero-P/Invoke Android/iOS root/jailbreak + `/proc/self/maps` Frida/Magisk/Xposed/Substrate hooking detection) & ReadyToRun (`ReadyToRunInspector` PE R2R detection & stale header stripping) | P2 | High | High | ✅ Done |
 
 ---

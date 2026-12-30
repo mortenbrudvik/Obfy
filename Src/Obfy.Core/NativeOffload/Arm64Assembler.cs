@@ -306,6 +306,62 @@ internal sealed class Arm64Assembler
         EmitWord(0xF9000000u | ((uint)(offset >> 3) << 10) | ((uint)baseReg << 5) | (uint)src);
     }
 
+    /// <summary>LDRB Wt, [Xn, #offset] (unsigned 12-bit offset in [0, 4095]).</summary>
+    public void Ldrb(Arm64Reg dst, Arm64Reg baseReg, int offset = 0)
+    {
+        if (offset < 0 || offset > 4095)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        EmitWord(0x39400000u | ((uint)offset << 10) | ((uint)baseReg << 5) | (uint)dst);
+    }
+
+    /// <summary>LDRSB Wt, [Xn, #offset] (sign-extending byte load to 32-bit).</summary>
+    public void Ldrsb32(Arm64Reg dst, Arm64Reg baseReg, int offset = 0)
+    {
+        if (offset < 0 || offset > 4095)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        EmitWord(0x39C00000u | ((uint)offset << 10) | ((uint)baseReg << 5) | (uint)dst);
+    }
+
+    /// <summary>STRB Wt, [Xn, #offset].</summary>
+    public void Strb(Arm64Reg src, Arm64Reg baseReg, int offset = 0)
+    {
+        if (offset < 0 || offset > 4095)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        EmitWord(0x39000000u | ((uint)offset << 10) | ((uint)baseReg << 5) | (uint)src);
+    }
+
+    /// <summary>LDRH Wt, [Xn, #offset] (unsigned scaled 12-bit offset, multiple of 2 in [0, 8190]).</summary>
+    public void Ldrh(Arm64Reg dst, Arm64Reg baseReg, int offset = 0)
+    {
+        if ((offset & 1) != 0 || offset < 0 || offset > 8190)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        EmitWord(0x79400000u | ((uint)(offset >> 1) << 10) | ((uint)baseReg << 5) | (uint)dst);
+    }
+
+    /// <summary>LDRSH Wt, [Xn, #offset] (sign-extending 16-bit load to 32-bit).</summary>
+    public void Ldrsh32(Arm64Reg dst, Arm64Reg baseReg, int offset = 0)
+    {
+        if ((offset & 1) != 0 || offset < 0 || offset > 8190)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        EmitWord(0x79C00000u | ((uint)(offset >> 1) << 10) | ((uint)baseReg << 5) | (uint)dst);
+    }
+
+    /// <summary>STRH Wt, [Xn, #offset].</summary>
+    public void Strh(Arm64Reg src, Arm64Reg baseReg, int offset = 0)
+    {
+        if ((offset & 1) != 0 || offset < 0 || offset > 8190)
+            throw new ArgumentOutOfRangeException(nameof(offset));
+        EmitWord(0x79000000u | ((uint)(offset >> 1) << 10) | ((uint)baseReg << 5) | (uint)src);
+    }
+
+    /// <summary>ADD Xd, Xn, #imm12 (supports SP as Xn for frame-slot addressing).</summary>
+    public void AddImm64(Arm64Reg dst, Arm64Reg src, int imm12)
+    {
+        if (imm12 < 0 || imm12 > 4095)
+            throw new ArgumentOutOfRangeException(nameof(imm12));
+        EmitWord(0x91000000u | ((uint)imm12 << 10) | ((uint)src << 5) | (uint)dst);
+    }
+
     /// <summary>LDR Wt, [Xn, Xm] (unscaled register offset).</summary>
     public void Ldr32RegOffset(Arm64Reg dst, Arm64Reg baseReg, Arm64Reg indexReg) =>
         EmitWord(0xB8606800u | ((uint)indexReg << 16) | ((uint)baseReg << 5) | (uint)dst);

@@ -210,6 +210,150 @@ internal sealed class X64Assembler
         EmitInt32(disp32);
     }
 
+    public void LeaR64FromRbp(X64Reg dst, int disp32)
+    {
+        EmitRexW(dst, X64Reg.Rax, X64Reg.Rbp);
+        EmitByte(0x8D);
+        EmitModRm(0b10, dst, X64Reg.Rbp);
+        EmitInt32(disp32);
+    }
+
+    public void MovR64FromPtr(X64Reg dst, X64Reg baseReg)
+    {
+        EmitRexW(dst, X64Reg.Rax, baseReg);
+        EmitByte(0x8B);
+        EmitMemBase0(dst, baseReg);
+    }
+
+    public void MovR32FromPtr(X64Reg dst, X64Reg baseReg)
+    {
+        EmitRexOpt(dst, X64Reg.Rax, baseReg);
+        EmitByte(0x8B);
+        EmitMemBase0(dst, baseReg);
+    }
+
+    public void MovzxR32FromPtr8(X64Reg dst, X64Reg baseReg)
+    {
+        EmitRexOpt(dst, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0xB6);
+        EmitMemBase0(dst, baseReg);
+    }
+
+    public void MovsxR32FromPtr8(X64Reg dst, X64Reg baseReg)
+    {
+        EmitRexOpt(dst, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0xBE);
+        EmitMemBase0(dst, baseReg);
+    }
+
+    public void MovzxR32FromPtr16(X64Reg dst, X64Reg baseReg)
+    {
+        EmitRexOpt(dst, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0xB7);
+        EmitMemBase0(dst, baseReg);
+    }
+
+    public void MovsxR32FromPtr16(X64Reg dst, X64Reg baseReg)
+    {
+        EmitRexOpt(dst, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0xBF);
+        EmitMemBase0(dst, baseReg);
+    }
+
+    public void MovPtrFromR64(X64Reg baseReg, X64Reg src)
+    {
+        EmitRexW(src, X64Reg.Rax, baseReg);
+        EmitByte(0x89);
+        EmitMemBase0(src, baseReg);
+    }
+
+    public void MovPtrFromR32(X64Reg baseReg, X64Reg src)
+    {
+        EmitRexOpt(src, X64Reg.Rax, baseReg);
+        EmitByte(0x89);
+        EmitMemBase0(src, baseReg);
+    }
+
+    public void MovPtrFromR16(X64Reg baseReg, X64Reg src)
+    {
+        EmitByte(0x66);
+        EmitRexOpt(src, X64Reg.Rax, baseReg);
+        EmitByte(0x89);
+        EmitMemBase0(src, baseReg);
+    }
+
+    public void MovPtrFromR8(X64Reg baseReg, X64Reg src)
+    {
+        byte rex = 0x40;
+        if (IsExt(src)) rex |= 0x04;
+        if (IsExt(baseReg)) rex |= 0x01;
+        if (rex != 0x40 || src is X64Reg.Rsp or X64Reg.Rbp or X64Reg.Rsi or X64Reg.Rdi)
+            EmitByte(rex);
+        EmitByte(0x88);
+        EmitMemBase0(src, baseReg);
+    }
+
+    public void MovssLoadPtr(X64XmmReg dst, X64Reg baseReg)
+    {
+        EmitByte(0xF3);
+        EmitRexOpt((X64Reg)(int)dst, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x10);
+        EmitMemBase0((X64Reg)(int)dst, baseReg);
+    }
+
+    public void MovsdLoadPtr(X64XmmReg dst, X64Reg baseReg)
+    {
+        EmitByte(0xF2);
+        EmitRexOpt((X64Reg)(int)dst, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x10);
+        EmitMemBase0((X64Reg)(int)dst, baseReg);
+    }
+
+    public void MovssStorePtr(X64Reg baseReg, X64XmmReg src)
+    {
+        EmitByte(0xF3);
+        EmitRexOpt((X64Reg)(int)src, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x11);
+        EmitMemBase0((X64Reg)(int)src, baseReg);
+    }
+
+    public void MovsdStorePtr(X64Reg baseReg, X64XmmReg src)
+    {
+        EmitByte(0xF2);
+        EmitRexOpt((X64Reg)(int)src, X64Reg.Rax, baseReg);
+        EmitByte(0x0F);
+        EmitByte(0x11);
+        EmitMemBase0((X64Reg)(int)src, baseReg);
+    }
+
+    private void EmitMemBase0(X64Reg reg, X64Reg baseReg)
+    {
+        var low = Low3(baseReg);
+        if (low == 4)
+        {
+            // RSP/R12 require SIB byte 0x24 ([base])
+            EmitModRm(0b00, reg, baseReg);
+            EmitByte(0x24);
+        }
+        else if (low == 5)
+        {
+            // RBP/R13 require disp8=0 ([base + 0])
+            EmitModRm(0b01, reg, baseReg);
+            EmitByte(0x00);
+        }
+        else
+        {
+            EmitModRm(0b00, reg, baseReg);
+        }
+    }
+
     public void MovDwordPtrR64Imm32(X64Reg baseReg, int imm)
     {
         if (Low3(baseReg) is 4 or 5)

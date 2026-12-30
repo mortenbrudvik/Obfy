@@ -44,8 +44,14 @@ public sealed record ResultsSnapshot(
     string? PreviewError,
     int SymbolsGeneration = 0);
 
-/// <summary>The decompiled C# of one output assembly, answering <c>preview.get</c>. Failures are in <paramref name="Error"/>, never thrown.</summary>
-public sealed record PreviewResult(string? Path, string Text, string? Error)
+/// <summary>The decompiled C# of one output assembly (and optional original input assembly for side-by-side comparison), answering <c>preview.get</c>. Failures are in <paramref name="Error"/>, never thrown.</summary>
+public sealed record PreviewResult(
+    string? Path,
+    string Text,
+    string? Error,
+    string? OriginalPath = null,
+    string? OriginalText = null,
+    string? OriginalError = null)
 {
     public bool HasPreview => Error is null && Text.Length > 0;
 }

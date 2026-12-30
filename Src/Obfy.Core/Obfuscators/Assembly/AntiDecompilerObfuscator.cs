@@ -57,7 +57,7 @@ public class AntiDecompilerObfuscator : IObfuscator
 
         try
         {
-            var confusedMethods = InjectLiveMethodConfusion(context, module, cancellationToken);
+            var confusedMethods = InjectLiveMethodConfusion(context, module, settings, cancellationToken);
             stats.ProtectionsApplied += confusedMethods;
             if (confusedMethods > 0)
                 _logger.LogDebug("Injected anti-decompiler IL confusion into {Count} methods", confusedMethods);
@@ -109,6 +109,7 @@ public class AntiDecompilerObfuscator : IObfuscator
     private static int InjectLiveMethodConfusion(
         PipelineContext context,
         ModuleDef module,
+        AntiDecompilerSettings settings,
         CancellationToken cancellationToken)
     {
         var vmSelected = VirtualizationObfuscator.SelectSet(context);
@@ -144,7 +145,8 @@ public class AntiDecompilerObfuscator : IObfuscator
                 if (!IsLiveConfusionCandidate(method))
                     continue;
 
-                ApplyLiveMethodConfusion(module, method, getTickCount);
+                var family = settings.PolymorphicConfusion ? ObfyRandom.GetInt32(5) : 0;
+                ApplyLiveMethodConfusion(module, method, getTickCount, family, settings.PolymorphicConfusion);
                 applied++;
             }
         }
@@ -175,7 +177,12 @@ public class AntiDecompilerObfuscator : IObfuscator
         return true;
     }
 
-    private static void ApplyLiveMethodConfusion(ModuleDef module, MethodDef method, IMethod getTickCount)
+    private static void ApplyLiveMethodConfusion(
+        ModuleDef module,
+        MethodDef method,
+        IMethod getTickCount,
+        int predicateFamily = 0,
+        bool polymorphic = false)
     {
         var body = method.Body;
         body.SimplifyBranches();
@@ -204,13 +211,15 @@ public class AntiDecompilerObfuscator : IObfuscator
         var trapHead = Instruction.Create(OpCodes.Ldloc, stateLocal);
         var arm0 = Instruction.Create(OpCodes.Ldloc, stateLocal);
         var arm1 = Instruction.Create(OpCodes.Ldloc, stateLocal);
+        var arm2 = polymorphic ? Instruction.Create(OpCodes.Ldloc, stateLocal) : null;
         var trapThrow = Instruction.Create(OpCodes.Ldnull);
         var filterStart = Instruction.Create(OpCodes.Pop);
         var handlerStart = Instruction.Create(OpCodes.Pop);
 
         // Keep seed outside the EH region so later preambles (e.g. AntiTamper Verify on entry points)
-        // or entry-point transfers never cross an EH boundary; ((v * (v + 1)) & 1) == 0 always holds
-        // for all Int32 values while the unreachable filter + irreducible 2-entry switch disrupts decompilers.
+        // or entry-point transfers never cross an EH boundary. All 5 predicate families evaluate to 0
+        // identically across all 2^32 Int32 values under two's-complement wrap-around arithmetic while
+        // diversifying IL shape per method to resist signature-based deobfuscators.
         var preamble = new List<Instruction>
         {
             intParam is not null
@@ -218,45 +227,67 @@ public class AntiDecompilerObfuscator : IObfuscator
                 : Instruction.Create(OpCodes.Call, getTickCount),
             Instruction.Create(OpCodes.Stloc, stateLocal),
 
-            tryStart,
-            Instruction.Create(OpCodes.Dup),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Add),
-            Instruction.Create(OpCodes.Mul),
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Brtrue, trapHead),
-            Instruction.Create(OpCodes.Leave, originalStart),
-
-            trapHead,
-            Instruction.Create(OpCodes.Ldc_I4_3),
-            Instruction.Create(OpCodes.And),
-            Instruction.Create(OpCodes.Switch, new[] { arm0, arm1, trapThrow }),
-
-            arm0,
-            Instruction.Create(OpCodes.Ldc_I4_2),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Stloc, stateLocal),
-            Instruction.Create(OpCodes.Br, trapHead),
-
-            arm1,
-            Instruction.Create(OpCodes.Ldc_I4_1),
-            Instruction.Create(OpCodes.Xor),
-            Instruction.Create(OpCodes.Stloc, stateLocal),
-            Instruction.Create(OpCodes.Br, arm0),
-
-            trapThrow,
-            Instruction.Create(OpCodes.Throw),
-
-            filterStart,
-            Instruction.Create(OpCodes.Ldloc, stateLocal),
-            Instruction.Create(OpCodes.Ldc_I4_0),
-            Instruction.Create(OpCodes.Cgt),
-            Instruction.Create(OpCodes.Endfilter),
-
-            handlerStart,
-            Instruction.Create(OpCodes.Leave, originalStart)
+            tryStart
         };
+
+        AppendAlwaysZeroPredicate(preamble, stateLocal, predicateFamily);
+        preamble.Add(Instruction.Create(OpCodes.Brtrue, trapHead));
+        preamble.Add(Instruction.Create(OpCodes.Leave, originalStart));
+
+        var mask0 = polymorphic ? (ObfyRandom.GetInt32(1, 0x7FFF) | 1) : 2;
+        var mask1 = polymorphic ? (ObfyRandom.GetInt32(1, 0x7FFF) | 2) : 1;
+        var includeArm2 = polymorphic && (ObfyRandom.GetInt32(2) == 1);
+        var switchTargets = includeArm2
+            ? new[] { arm0, arm1, arm2!, trapThrow }
+            : new[] { arm0, arm1, trapThrow };
+
+        preamble.Add(trapHead);
+        preamble.Add(Instruction.CreateLdcI4(3));
+        preamble.Add(Instruction.Create(OpCodes.And));
+        preamble.Add(Instruction.Create(OpCodes.Switch, switchTargets));
+
+        preamble.Add(arm0);
+        preamble.Add(Instruction.CreateLdcI4(mask0));
+        preamble.Add(Instruction.Create(polymorphic && (mask0 & 2) != 0 ? OpCodes.Add : OpCodes.Xor));
+        preamble.Add(Instruction.Create(OpCodes.Stloc, stateLocal));
+        preamble.Add(Instruction.Create(OpCodes.Br, trapHead));
+
+        preamble.Add(arm1);
+        preamble.Add(Instruction.CreateLdcI4(mask1));
+        preamble.Add(Instruction.Create(OpCodes.Xor));
+        preamble.Add(Instruction.Create(OpCodes.Stloc, stateLocal));
+        preamble.Add(Instruction.Create(OpCodes.Br, arm0));
+
+        if (includeArm2)
+        {
+            preamble.Add(arm2!);
+            preamble.Add(Instruction.CreateLdcI4(mask0 ^ mask1));
+            preamble.Add(Instruction.Create(OpCodes.Sub));
+            preamble.Add(Instruction.Create(OpCodes.Stloc, stateLocal));
+            preamble.Add(Instruction.Create(OpCodes.Br, arm1));
+        }
+
+        preamble.Add(trapThrow);
+        preamble.Add(Instruction.Create(OpCodes.Throw));
+
+        var filterCompareOp = polymorphic
+            ? ObfyRandom.GetInt32(3) switch
+            {
+                0 => OpCodes.Cgt,
+                1 => OpCodes.Clt,
+                _ => OpCodes.Ceq
+            }
+            : OpCodes.Cgt;
+        var filterThreshold = polymorphic ? ObfyRandom.GetInt32(-16, 17) : 0;
+
+        preamble.Add(filterStart);
+        preamble.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+        preamble.Add(Instruction.CreateLdcI4(filterThreshold));
+        preamble.Add(Instruction.Create(filterCompareOp));
+        preamble.Add(Instruction.Create(OpCodes.Endfilter));
+
+        preamble.Add(handlerStart);
+        preamble.Add(Instruction.Create(OpCodes.Leave, originalStart));
 
         for (var i = 0; i < preamble.Count; i++)
             body.Instructions.Insert(i, preamble[i]);
@@ -273,6 +304,81 @@ public class AntiDecompilerObfuscator : IObfuscator
 
         body.OptimizeBranches();
         body.UpdateInstructionOffsets();
+    }
+
+    /// <summary>
+    /// Appends instructions assuming <paramref name="stateLocal"/> is already on top of the stack
+    /// (loaded by <c>tryStart</c>) and leaving an <c>int32</c> guaranteed to equal <c>0</c> for all
+    /// <c>2^32</c> values of <paramref name="stateLocal"/>.
+    /// </summary>
+    private static void AppendAlwaysZeroPredicate(List<Instruction> preamble, Local stateLocal, int family)
+    {
+        switch (family % 5)
+        {
+            case 0:
+                // ((v * (v + 1)) & 1) == 0 for all Int32 v
+                preamble.Add(Instruction.Create(OpCodes.Dup));
+                preamble.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                preamble.Add(Instruction.Create(OpCodes.Add));
+                preamble.Add(Instruction.Create(OpCodes.Mul));
+                preamble.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                preamble.Add(Instruction.Create(OpCodes.And));
+                break;
+
+            case 1:
+                // (((v * v) - v) & 1) == 0 for all Int32 v
+                preamble.Add(Instruction.Create(OpCodes.Dup));
+                preamble.Add(Instruction.Create(OpCodes.Mul));
+                preamble.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+                preamble.Add(Instruction.Create(OpCodes.Sub));
+                preamble.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                preamble.Add(Instruction.Create(OpCodes.And));
+                break;
+
+            case 2:
+            {
+                // ((v | k) - (v & k)) - (v ^ k) == 0 for all Int32 v and any Int32 constant k
+                var k = ObfyRandom.GetInt32(int.MinValue, int.MaxValue);
+                preamble.Add(Instruction.CreateLdcI4(k));
+                preamble.Add(Instruction.Create(OpCodes.Or));
+                preamble.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+                preamble.Add(Instruction.CreateLdcI4(k));
+                preamble.Add(Instruction.Create(OpCodes.And));
+                preamble.Add(Instruction.Create(OpCodes.Sub));
+                preamble.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+                preamble.Add(Instruction.CreateLdcI4(k));
+                preamble.Add(Instruction.Create(OpCodes.Xor));
+                preamble.Add(Instruction.Create(OpCodes.Sub));
+                break;
+            }
+
+            case 3:
+                // ((v * v) & 2) == 0 for all Int32 v (squares mod 4 are only 0 or 1)
+                preamble.Add(Instruction.Create(OpCodes.Dup));
+                preamble.Add(Instruction.Create(OpCodes.Mul));
+                preamble.Add(Instruction.Create(OpCodes.Ldc_I4_2));
+                preamble.Add(Instruction.Create(OpCodes.And));
+                break;
+
+            default:
+            {
+                // MBA addition identity: ((v ^ k) + ((v & k) << 1)) - (v + k) == 0 (mod 2^32)
+                var k = ObfyRandom.GetInt32(int.MinValue, int.MaxValue);
+                preamble.Add(Instruction.CreateLdcI4(k));
+                preamble.Add(Instruction.Create(OpCodes.Xor));
+                preamble.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+                preamble.Add(Instruction.CreateLdcI4(k));
+                preamble.Add(Instruction.Create(OpCodes.And));
+                preamble.Add(Instruction.Create(OpCodes.Ldc_I4_1));
+                preamble.Add(Instruction.Create(OpCodes.Shl));
+                preamble.Add(Instruction.Create(OpCodes.Add));
+                preamble.Add(Instruction.Create(OpCodes.Ldloc, stateLocal));
+                preamble.Add(Instruction.CreateLdcI4(k));
+                preamble.Add(Instruction.Create(OpCodes.Add));
+                preamble.Add(Instruction.Create(OpCodes.Sub));
+                break;
+            }
+        }
     }
 
     /// <summary>

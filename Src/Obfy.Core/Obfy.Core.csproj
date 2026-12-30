@@ -30,7 +30,8 @@
   </ItemGroup>
 
   <Target Name="EmbedLicensingNetstandardRuntime" BeforeTargets="AssignTargetPaths">
-    <MSBuild Projects="..\Obfy.Licensing\Obfy.Licensing.csproj"
+    <MSBuild Condition="'$(NoBuild)' != 'true'"
+             Projects="..\Obfy.Licensing\Obfy.Licensing.csproj"
              Properties="TargetFramework=netstandard2.0;Configuration=$(Configuration);Platform=AnyCPU"
              Targets="Build" />
     <ItemGroup>

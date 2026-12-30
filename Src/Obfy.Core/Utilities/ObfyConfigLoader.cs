@@ -206,6 +206,7 @@ public static class ObfyConfigLoader
             || normalized.ConstantEncryption.Algorithm != preset.ConstantEncryption.Algorithm
             || normalized.ConstantEncryption.EnableMbaExpressions != preset.ConstantEncryption.EnableMbaExpressions
             || normalized.Virtualization.Enabled != preset.Virtualization.Enabled
+            || normalized.Virtualization.VmInstances != preset.Virtualization.VmInstances
             || normalized.Virtualization.NativeVm != preset.Virtualization.NativeVm
             || normalized.Virtualization.TargetMode != preset.Virtualization.TargetMode
             || normalized.Packing.Enabled != preset.Packing.Enabled

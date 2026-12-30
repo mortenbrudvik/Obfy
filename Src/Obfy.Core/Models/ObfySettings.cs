@@ -320,6 +320,7 @@ public class ObfySettings
         ConstantEncryption.Algorithm = EncryptionAlgorithm.Xor;
         ConstantEncryption.EnableMbaExpressions = false;
         Virtualization.Enabled = false;
+        Virtualization.VmInstances = 1;
         Virtualization.NativeVm = false;
         Virtualization.TargetMode = ProtectionTargetMode.All;
         Packing.Enabled = false;
@@ -1171,6 +1172,13 @@ public class AntiDecompilerSettings
     [Range(1, 20)]
     public int JunkMethodsPerType { get; set; } = 3;
 
+    /// <summary>
+    /// When <see langword="true"/>, diversifies live-method anti-decompiler traps across 5
+    /// mathematically equivalent MBA/modular opaque-predicate families and randomized switch
+    /// topologies per method (seeded via <c>ObfyRandom</c>) to defeat signature-based deobfuscators.
+    /// </summary>
+    public bool PolymorphicConfusion { get; set; } = true;
+
     public AntiDecompilerSettings Clone() => new()
     {
         Enabled = Enabled,
@@ -1178,7 +1186,8 @@ public class AntiDecompilerSettings
         AddSuppressIldasmAttribute = AddSuppressIldasmAttribute,
         AddDecoyAttributes = AddDecoyAttributes,
         JunkTypeCount = JunkTypeCount,
-        JunkMethodsPerType = JunkMethodsPerType
+        JunkMethodsPerType = JunkMethodsPerType,
+        PolymorphicConfusion = PolymorphicConfusion
     };
 }
 
@@ -1479,6 +1488,15 @@ public class VirtualizationSettings
     public int MaxMethods { get; set; } = 32;
 
     /// <summary>
+    /// Number of independent polymorphic VM interpreter instances to emit into the assembly
+    /// (1–4). When greater than 1 (managed VM mode), virtualized methods are partitioned across
+    /// distinct VM types, each with its own HMAC-derived opcode permutation, switch topology,
+    /// cloned handler set, XOR keystream, and encrypted string/constant pools.
+    /// </summary>
+    [Range(1, 4)]
+    public int VmInstances { get; set; } = 1;
+
+    /// <summary>
     /// When <see langword="true"/> together with native packing (<see cref="PackingSettings.Enabled"/>
     /// with a native RID), moves the VM bytecode decryption, rolling keystream, opcode dispatch,
     /// stack arithmetic/branching, and EH state machine into the C11 <c>vm_core</c> interpreter
@@ -1497,6 +1515,7 @@ public class VirtualizationSettings
     {
         Enabled = Enabled,
         MaxMethods = MaxMethods,
+        VmInstances = VmInstances,
         NativeVm = NativeVm,
         TargetMode = TargetMode
     };

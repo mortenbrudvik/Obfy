@@ -220,7 +220,12 @@
               "description": "Inject ConfusedByAttribute / DotfuscatorAttribute types and assembly attributes. Names are pinned against renaming. Name-based detector bait; does not block de4dot."
             },
             "junkTypeCount": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 },
-            "junkMethodsPerType": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 }
+            "junkMethodsPerType": { "type": "integer", "minimum": 1, "maximum": 20, "default": 3 },
+            "polymorphicConfusion": {
+              "type": "boolean",
+              "default": true,
+              "description": "Diversify live-method anti-decompiler traps across 5 MBA/modular opaque-predicate families and randomized switch topologies per method to defeat signature-based deobfuscators."
+            }
           }
         },
         "rasp": {
@@ -516,6 +521,13 @@
         "$comment": { "type": "string" },
         "enabled": { "type": "boolean", "default": false },
         "maxMethods": { "type": "integer", "minimum": 1, "maximum": 256, "default": 32 },
+        "vmInstances": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "default": 1,
+          "description": "Number of independent polymorphic VM interpreter instances to emit into the assembly (1–4). Partitioned methods each run on a distinct VM type with independent opcode permutations, switch topologies, XOR keystreams, and encrypted pools."
+        },
         "nativeVm": {
           "type": "boolean",
           "default": false,

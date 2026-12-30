@@ -206,6 +206,24 @@ Gap analysis against the top commercial .NET obfuscators (**.NET Reactor**, **Ba
 
 ---
 
+### Next: Undisputed #1 Platform Moat (`BEST-01` – `BEST-09`)
+
+Strategic differentiators designed to put Obfy decisively ahead of every commercial .NET obfuscator across reverse-engineering depth, verifiable proof, zero-friction framework safety, and enterprise operations.
+
+| ID | Feature | Priority | Effort | Value | Status |
+|----|---------|----------|--------|-------|--------|
+| BEST-00 | Free, MIT, 100% offline asymmetric RSA-3072 licensing SDK (`Obfy.Licensing`), `obfy license` CLI, `[ObfyRequireLicense]` attribute, and `LicenseEnforcementObfuscator` engine pass (zero runtime dependency) | P1 | High | Very High | ✅ Done |
+| BEST-01 | Polymorphic `ObfyVM v2` (multi-VM instance partitioning `vmInstances: 1..4` with independent per-instance ISAs, switch permutations, XOR keys, and pools) & polymorphic multi-family anti-deobfuscator hardening (5 MBA/modular opaque-predicate families + randomized trap topologies) | P1 | High | Very High | ✅ Done |
+| BEST-02 | Public reproducible Decompiler-Resistance & Performance Benchmark Suite (`Tests/Obfy.Benchmarks` using real ILSpy 11.2 + Roslyn recompile verification + runtime latency/size telemetry + generated `docs/Benchmark-Report.html` / `.md` / `.json`) | P1 | Medium-High | Very High | ✅ Done |
+| BEST-03 | Deep Framework Auto-Analyzer & Runtime Trace Profiler (`obfy trace` recording reflected types/members during test runs to auto-emit exact zero-breakage exclusion lockfiles) | P1 | High | Very High | In Progress |
+| BEST-04 | Zero-Touch Crash Telemetry Bridges (`Obfy.Diagnostics` integrations for Sentry, Azure Application Insights, Datadog, and OpenTelemetry with CI symbol-map upload) | P1 | Medium-High | Very High | In Progress |
+| BEST-05 | Compliance & Security Audit Reports (SARIF for GitHub Code Scanning, HTML/JSON protection coverage audit, and CycloneDX/SPDX SBOM generation) | P2 | Medium | High | In Progress |
+| BEST-06 | Expanded Native Compilation (`NativeOffload v2`: loops, structs, arrays, encrypted native stubs, and broader x64/ARM64 IL coverage) | P2 | Very High | High | Open |
+| BEST-07 | Visual Licensing Studio & Side-by-Side Protection/Decompile Inspector inside Obfy Desktop UI (keypair manager, `.obfylic` issuer/inspector, interactive per-method protection toggles) | P2 | High | High | In Progress |
+| BEST-08 | Mobile RASP (.NET MAUI Android/iOS root/jailbreak, Frida/Magisk/ptrace hooking, APK/bundle integrity) & first-class ReadyToRun (R2R) pipeline | P2 | High | High | In Progress |
+
+---
+
 ## Why this order
 
 | Tempting item | Why it waits |

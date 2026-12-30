@@ -219,6 +219,17 @@
       "obfy.attributes": {
         "type": "Project"
       },
+      "obfy.benchmarks": {
+        "type": "Project",
+        "dependencies": {
+          "ICSharpCode.Decompiler": "[11.2.0.10050, )",
+          "Microsoft.CodeAnalysis.CSharp": "[5.12.0, )",
+          "Obfy.Attributes": "[2.2.0, )",
+          "Obfy.Core": "[2.2.0, )",
+          "Obfy.Licensing": "[2.2.0, )",
+          "dnlib": "[4.5.0, )"
+        }
+      },
       "obfy.core": {
         "type": "Project",
         "dependencies": {

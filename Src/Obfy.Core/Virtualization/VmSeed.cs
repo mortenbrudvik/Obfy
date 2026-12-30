@@ -77,6 +77,21 @@ public static class VmSeed
         return SHA256.HashData(payload);
     }
 
+    /// <summary>
+    /// Derives an independent 32-byte VM seed for partition <paramref name="instanceIndex"/>
+    /// in multi-VM mode (<see cref="Models.VirtualizationSettings.VmInstances"/> &gt; 1).
+    /// Each instance receives an independent opcode permutation, handler switch layout,
+    /// cloned-opcode mapping, rolling XOR key, masks, and encrypted pool key.
+    /// </summary>
+    public static byte[] DeriveInstanceSeed(byte[] baseSeed, int instanceIndex)
+    {
+        ArgumentNullException.ThrowIfNull(baseSeed);
+        if (instanceIndex < 0)
+            throw new ArgumentOutOfRangeException(nameof(instanceIndex));
+
+        return HMACSHA256.HashData(baseSeed, Encoding.UTF8.GetBytes($"vm-instance-{instanceIndex}"));
+    }
+
     public static byte[] CreateOpMap(byte[] seed)
     {
         ArgumentNullException.ThrowIfNull(seed);

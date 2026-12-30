@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using dnlib.DotNet;
 using Microsoft.Extensions.Logging;
 using Obfy.Core.Models;
@@ -44,6 +47,13 @@ public class VirtualizationObfuscator : IObfuscator
         {
             return Task.FromResult(ObfuscationResult.Failed(
                 $"Virtualization.MaxMethods must be 1-256 (got {max})."));
+        }
+
+        var requestedInstances = context.Settings.Virtualization.VmInstances;
+        if (requestedInstances is < 1 or > 4)
+        {
+            return Task.FromResult(ObfuscationResult.Failed(
+                $"Virtualization.VmInstances must be 1-4 (got {requestedInstances})."));
         }
 
         try
@@ -116,14 +126,169 @@ public class VirtualizationObfuscator : IObfuscator
                 return Task.FromResult(ObfuscationResult.Successful(stats));
             }
 
-            var droppedAtFinal = new List<MethodDef>();
-            var (encoded, tables) = EncodeFinal(selectedForFinal, (method, reason) =>
+            var nativeVm = context.Settings.Virtualization.NativeVm &&
+                           context.Settings.Packing.Enabled &&
+                           context.Settings.Packing.IsNative &&
+                           !staticDispatchOnly;
+
+            if (nativeVm && requestedInstances > 1)
             {
-                droppedAtFinal.Add(method);
-                context.SkippedItems.Add(SkippedItem.UnsupportedMethod(
-                    method.FullName, reason ?? VmSkipReasons.UnsupportedOpcode));
-                _logger.LogDebug("Virtualization dropped a selected method at final encode: {Reason}", reason);
-            }, cancellationToken, staticDispatchOnly: staticDispatchOnly);
+                const string nativeMultiVmWarning =
+                    "Virtualization: vmInstances > 1 is only supported in managed VM mode; nativeVm uses a single native VM instance.";
+                context.Warnings.Add(nativeMultiVmWarning);
+                _logger.LogWarning("{Warning}", nativeMultiVmWarning);
+            }
+
+            var baseSeed = VmSeed.Compute(context);
+            var effectiveInstances = nativeVm ? 1 : Math.Min(requestedInstances, selectedForFinal.Count);
+            var buckets = PartitionForInstances(selectedForFinal, effectiveInstances, baseSeed);
+
+            var droppedAtFinal = new List<MethodDef>();
+            var totalVirtualized = 0;
+            var importedInstances = 0;
+
+            for (var bucketIndex = 0; bucketIndex < buckets.Count; bucketIndex++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var bucketMethods = buckets[bucketIndex];
+                if (bucketMethods.Count == 0)
+                    continue;
+
+                var (encoded, tables) = EncodeFinal(bucketMethods, (method, reason) =>
+                {
+                    droppedAtFinal.Add(method);
+                    context.SkippedItems.Add(SkippedItem.UnsupportedMethod(
+                        method.FullName, reason ?? VmSkipReasons.UnsupportedOpcode));
+                    _logger.LogDebug("Virtualization dropped a selected method at final encode: {Reason}", reason);
+                }, cancellationToken, staticDispatchOnly: staticDispatchOnly);
+
+                if (encoded.Count == 0)
+                    continue;
+
+                var blob = Concat(encoded);
+                var starts = PrefixSums(encoded);
+                var seed = effectiveInstances == 1
+                    ? baseSeed
+                    : VmSeed.DeriveInstanceSeed(baseSeed, bucketIndex);
+                var opMap = VmSeed.CreateOpMap(seed);
+                var cloneEncodedByCanonical = VmSeed.CreateCloneEncodedBytes(seed, opMap);
+                var xorKey = VmSeed.CreateXorKey(seed);
+                var (opMapMask, xorKeyMask, idMask) = VmSeed.CreateMasks(seed);
+                var poolKey = VmSeed.CreatePoolKey(seed);
+                var poolKeyMask = VmSeed.CreatePoolKeyMask(seed);
+                var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
+                var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
+                var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
+                VmSeed.Apply(blob, starts, opMap, xorKey, cloneEncodedByCanonical, seed, ehStarts, ehTable);
+
+                var localCounts = new byte[encoded.Count];
+                var maxStacks = new byte[encoded.Count];
+                for (var i = 0; i < encoded.Count; i++)
+                {
+                    localCounts[i] = encoded[i].LocalCount >= 255 ? (byte)255 : (byte)encoded[i].LocalCount;
+                    maxStacks[i] = (byte)encoded[i].MaxStack;
+                }
+
+                MethodDef run;
+                try
+                {
+                    // Strip modifiers like the parameters below: init-only setters return void modreq(IsExternalInit),
+                    // and a custom modifier does not belong in the ldtoken type signature.
+                    // Also replace open generic parameters (!0 / !!0) with System.Object because Vm.<cctor> is non-generic;
+                    // WriteStub boxes/unboxes !0/!!0 at the boundary so the VM treats them as opaque reference slots.
+                    var returnTypeSigs = encoded
+                        .Select(e => NormalizeVmMetadataSig(e.Method.MethodSig.RetType, module))
+                        .ToList();
+                    var returnTypes = returnTypeSigs
+                        .Select(s => s.ToTypeDefOrRef())
+                        .ToList();
+                    var argumentCounts = new int[encoded.Count];
+                    var argumentTypeSigs = new List<TypeSig>();
+                    var argumentTypes = new List<ITypeDefOrRef>();
+                    for (var i = 0; i < encoded.Count; i++)
+                    {
+                        var parameters = encoded[i].Method.Parameters;
+                        argumentCounts[i] = parameters.Count;
+                        foreach (var parameter in parameters)
+                        {
+                            var signature = NormalizeVmMetadataSig(parameter.Type, module);
+                            argumentTypeSigs.Add(signature);
+                            argumentTypes.Add(signature.ToTypeDefOrRef());
+                        }
+                    }
+
+                    var (localKindCounts, localKinds) = VmEncoder.PackLocalKinds(encoded);
+
+                    if (nativeVm)
+                    {
+                        var nativeOpMap = (byte[])opMap.Clone();
+                        for (var c = 0; c < VmSeed.CloneSlotCount; c++)
+                        {
+                            var canonical = (byte)VmSeed.CloneableOps[c];
+                            var wire = cloneEncodedByCanonical[canonical];
+                            if (wire != 0)
+                                nativeOpMap[wire] = canonical;
+                        }
+
+                        var nativeReturnKinds = new byte[encoded.Count];
+                        for (var i = 0; i < encoded.Count; i++)
+                        {
+                            nativeReturnKinds[i] = VmStaticDispatchRules.TryClassifyTypeSig(returnTypeSigs[i], module, out var rk, out _, out _)
+                                ? rk
+                                : VmStaticDispatchRules.VmKindRef;
+                        }
+
+                        var methodSigInfo = new ushort[tables.Methods.Count];
+                        for (var i = 0; i < tables.Methods.Count; i++)
+                        {
+                            var msig = tables.Methods[i].MethodSig;
+                            var pcnt = msig?.Params.Count ?? 0;
+                            var hasThis = msig?.HasThis == true ? 1 : 0;
+                            methodSigInfo[i] = (ushort)((pcnt & 0xFF) | (hasThis << 8));
+                        }
+
+                        context.NativeVmPayload = new NativeVmPayload
+                        {
+                            Code = (byte[])blob.Clone(),
+                            Starts = (int[])starts.Clone(),
+                            OpMap = nativeOpMap,
+                            XorKey = (byte[])xorKey.Clone(),
+                            OpMapMask = opMapMask,
+                            XorKeyMask = xorKeyMask,
+                            IdMask = idMask,
+                            LocalCounts = (byte[])localCounts.Clone(),
+                            MaxStacks = (byte[])maxStacks.Clone(),
+                            ReturnKinds = nativeReturnKinds,
+                            ArgumentCounts = (int[])argumentCounts.Clone(),
+                            MethodSigInfo = methodSigInfo,
+                            EhStarts = (int[])ehStarts.Clone(),
+                            EhTable = (int[])ehTable.Clone(),
+                            HostFlags = context.Settings.Protection.AntiDebug ? NativePacker.OverlayHeader.FlagAntiDebug : 0u
+                        };
+                    }
+
+                    var vmType = VmImporter.Import(
+                        context, blob, starts, opMap, xorKey,
+                        tables.Methods, tables.Fields, tables.Types, returnTypes,
+                        argumentTypes, argumentCounts, localCounts, maxStacks,
+                        opMapMask, xorKeyMask, idMask, tables.FieldIsStatic, staticDispatchOnly,
+                        returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags,
+                        strPoolBlob, constPoolBlob, poolKey, poolKeyMask, ehStarts, ehTable, seed,
+                        localKindCounts, localKinds, cloneEncodedByCanonical, nativeVm);
+                    run = vmType.FindMethod("Run")
+                        ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    return Task.FromResult(ObfuscationResult.Failed($"Virtualization failed: {ex.Message}", ex));
+                }
+
+                for (var i = 0; i < encoded.Count; i++)
+                    VmImporter.WriteStub(encoded[i].Method, run, i, idMask, encoded[i].PrologueInstructionCount);
+
+                totalVirtualized += encoded.Count;
+                importedInstances++;
+            }
 
             if (droppedAtFinal.Count > 0)
             {
@@ -133,7 +298,7 @@ public class VirtualizationObfuscator : IObfuscator
                     stats.StringsEncrypted += context.StringEncryptionFallback.EncryptDroppedMethods(droppedAtFinal, cancellationToken);
             }
 
-            if (encoded.Count == 0)
+            if (totalVirtualized == 0)
             {
                 const string none = "Virtualization was enabled but no eligible methods were encoded.";
                 context.Warnings.Add(none);
@@ -141,131 +306,8 @@ public class VirtualizationObfuscator : IObfuscator
                 return Task.FromResult(ObfuscationResult.Successful(stats));
             }
 
-            var blob = Concat(encoded);
-            var starts = PrefixSums(encoded);
-            var seed = VmSeed.Compute(context);
-            var opMap = VmSeed.CreateOpMap(seed);
-            var cloneEncodedByCanonical = VmSeed.CreateCloneEncodedBytes(seed, opMap);
-            var xorKey = VmSeed.CreateXorKey(seed);
-            var (opMapMask, xorKeyMask, idMask) = VmSeed.CreateMasks(seed);
-            var poolKey = VmSeed.CreatePoolKey(seed);
-            var poolKeyMask = VmSeed.CreatePoolKeyMask(seed);
-            var strPoolBlob = VmSeed.EncryptStringPool(tables.StringPool, poolKey);
-            var constPoolBlob = VmSeed.EncryptConstantPool(tables.ConstantPool, poolKey);
-            var (ehStarts, ehTable) = VmEncoder.PackEhTables(encoded);
-            VmSeed.Apply(blob, starts, opMap, xorKey, cloneEncodedByCanonical, seed, ehStarts, ehTable);
-
-            var localCounts = new byte[encoded.Count];
-            var maxStacks = new byte[encoded.Count];
-            for (var i = 0; i < encoded.Count; i++)
-            {
-                localCounts[i] = encoded[i].LocalCount >= 255 ? (byte)255 : (byte)encoded[i].LocalCount;
-                maxStacks[i] = (byte)encoded[i].MaxStack;
-            }
-
-            MethodDef run;
-            try
-            {
-                // Strip modifiers like the parameters below: init-only setters return void modreq(IsExternalInit),
-                // and a custom modifier does not belong in the ldtoken type signature.
-                // Also replace open generic parameters (!0 / !!0) with System.Object because Vm.<cctor> is non-generic;
-                // WriteStub boxes/unboxes !0/!!0 at the boundary so the VM treats them as opaque reference slots.
-                var returnTypeSigs = encoded
-                    .Select(e => NormalizeVmMetadataSig(e.Method.MethodSig.RetType, module))
-                    .ToList();
-                var returnTypes = returnTypeSigs
-                    .Select(s => s.ToTypeDefOrRef())
-                    .ToList();
-                var argumentCounts = new int[encoded.Count];
-                var argumentTypeSigs = new List<TypeSig>();
-                var argumentTypes = new List<ITypeDefOrRef>();
-                for (var i = 0; i < encoded.Count; i++)
-                {
-                    var parameters = encoded[i].Method.Parameters;
-                    argumentCounts[i] = parameters.Count;
-                    foreach (var parameter in parameters)
-                    {
-                        var signature = NormalizeVmMetadataSig(parameter.Type, module);
-                        argumentTypeSigs.Add(signature);
-                        argumentTypes.Add(signature.ToTypeDefOrRef());
-                    }
-                }
-
-                var (localKindCounts, localKinds) = VmEncoder.PackLocalKinds(encoded);
-                var nativeVm = context.Settings.Virtualization.NativeVm &&
-                               context.Settings.Packing.Enabled &&
-                               context.Settings.Packing.IsNative &&
-                               !staticDispatchOnly;
-
-                if (nativeVm)
-                {
-                    var nativeOpMap = (byte[])opMap.Clone();
-                    for (var c = 0; c < VmSeed.CloneSlotCount; c++)
-                    {
-                        var canonical = (byte)VmSeed.CloneableOps[c];
-                        var wire = cloneEncodedByCanonical[canonical];
-                        if (wire != 0)
-                            nativeOpMap[wire] = canonical;
-                    }
-
-                    var nativeReturnKinds = new byte[encoded.Count];
-                    for (var i = 0; i < encoded.Count; i++)
-                    {
-                        nativeReturnKinds[i] = VmStaticDispatchRules.TryClassifyTypeSig(returnTypeSigs[i], module, out var rk, out _, out _)
-                            ? rk
-                            : VmStaticDispatchRules.VmKindRef;
-                    }
-
-                    var methodSigInfo = new ushort[tables.Methods.Count];
-                    for (var i = 0; i < tables.Methods.Count; i++)
-                    {
-                        var msig = tables.Methods[i].MethodSig;
-                        var pcnt = msig?.Params.Count ?? 0;
-                        var hasThis = msig?.HasThis == true ? 1 : 0;
-                        methodSigInfo[i] = (ushort)((pcnt & 0xFF) | (hasThis << 8));
-                    }
-
-                    context.NativeVmPayload = new NativeVmPayload
-                    {
-                        Code = (byte[])blob.Clone(),
-                        Starts = (int[])starts.Clone(),
-                        OpMap = nativeOpMap,
-                        XorKey = (byte[])xorKey.Clone(),
-                        OpMapMask = opMapMask,
-                        XorKeyMask = xorKeyMask,
-                        IdMask = idMask,
-                        LocalCounts = (byte[])localCounts.Clone(),
-                        MaxStacks = (byte[])maxStacks.Clone(),
-                        ReturnKinds = nativeReturnKinds,
-                        ArgumentCounts = (int[])argumentCounts.Clone(),
-                        MethodSigInfo = methodSigInfo,
-                        EhStarts = (int[])ehStarts.Clone(),
-                        EhTable = (int[])ehTable.Clone(),
-                        HostFlags = context.Settings.Protection.AntiDebug ? NativePacker.OverlayHeader.FlagAntiDebug : 0u
-                    };
-                }
-
-                var vmType = VmImporter.Import(
-                    context, blob, starts, opMap, xorKey,
-                    tables.Methods, tables.Fields, tables.Types, returnTypes,
-                    argumentTypes, argumentCounts, localCounts, maxStacks,
-                    opMapMask, xorKeyMask, idMask, tables.FieldIsStatic, staticDispatchOnly,
-                    returnTypeSigs, argumentTypeSigs, tables.MethodCallFlags,
-                    strPoolBlob, constPoolBlob, poolKey, poolKeyMask, ehStarts, ehTable, seed,
-                    localKindCounts, localKinds, cloneEncodedByCanonical, nativeVm);
-                run = vmType.FindMethod("Run")
-                    ?? throw new InvalidOperationException("Virtualization failed: Run missing.");
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                return Task.FromResult(ObfuscationResult.Failed($"Virtualization failed: {ex.Message}", ex));
-            }
-
-            for (var i = 0; i < encoded.Count; i++)
-                VmImporter.WriteStub(encoded[i].Method, run, i, idMask, encoded[i].PrologueInstructionCount);
-
-            stats.ProtectionsApplied = encoded.Count;
-            _logger.LogInformation("Virtualized {Count} methods", encoded.Count);
+            stats.ProtectionsApplied = totalVirtualized;
+            _logger.LogInformation("Virtualized {Count} methods across {Instances} VM instance(s)", totalVirtualized, importedInstances);
             return Task.FromResult(ObfuscationResult.Successful(stats));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -465,6 +507,45 @@ public class VirtualizationObfuscator : IObfuscator
         }
 
         return blob;
+    }
+
+    private static List<List<MethodDef>> PartitionForInstances(
+        IReadOnlyList<MethodDef> methods,
+        int instanceCount,
+        byte[] baseSeed)
+    {
+        if (instanceCount <= 1)
+            return [methods.ToList()];
+
+        var buckets = new List<List<MethodDef>>(instanceCount);
+        for (var i = 0; i < instanceCount; i++)
+            buckets.Add(new List<MethodDef>());
+
+        // Deterministic seeded shuffle of indices before round-robin assignment so methods from the
+        // same declaring type are spread across independent VM ISAs while every bucket stays balanced.
+        var order = new int[methods.Count];
+        for (var i = 0; i < order.Length; i++)
+            order[i] = i;
+
+        var key = HMACSHA256.HashData(baseSeed, Encoding.UTF8.GetBytes("vm-partition"));
+        var state = BinaryPrimitives.ReadUInt64LittleEndian(key.AsSpan(0, 8));
+        if (state == 0)
+            state = 0x9E3779B97F4A7C15UL;
+
+        for (var i = order.Length - 1; i >= 1; i--)
+        {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            var next = unchecked(state * 0x2545F4914F6CDD1DUL);
+            var j = (int)(next % (ulong)(i + 1));
+            (order[i], order[j]) = (order[j], order[i]);
+        }
+
+        for (var i = 0; i < order.Length; i++)
+            buckets[i % instanceCount].Add(methods[order[i]]);
+
+        return buckets;
     }
 
     private static int[] PrefixSums(List<EncodedMethod> encoded)

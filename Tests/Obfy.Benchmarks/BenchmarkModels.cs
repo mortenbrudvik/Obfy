@@ -1,0 +1,73 @@
+namespace Obfy.Benchmarks;
+
+public sealed record BenchmarkWorkload(
+    string Id,
+    string Name,
+    string Category,
+    string Description,
+    string SourceCode,
+    IReadOnlyList<string> TrackedIdentifiers,
+    IReadOnlyList<string> TrackedSecrets,
+    IReadOnlyList<int> TrackedConstants,
+    bool EnableLicensing = false);
+
+public sealed record WorkloadProfileMetrics(
+    string WorkloadId,
+    string WorkloadName,
+    string Category,
+    string ProfileId,
+    string ProfileName,
+    bool FunctionalPassed,
+    string? ErrorMessage,
+    double BuildTimeMs,
+    long OriginalBytes,
+    long ObfuscatedBytes,
+    double SizeDeltaPercent,
+    double ColdStartMs,
+    double WarmMicrosecondsPerOp,
+    double WarmOverheadRatio,
+    int IdentifiersTotal,
+    int IdentifiersDestroyed,
+    double IdentifierDestructionPct,
+    int SecretsTotal,
+    int SecretsEliminated,
+    double SecretEliminationPct,
+    int ConstantsTotal,
+    int ConstantsEliminated,
+    double ConstantEliminationPct,
+    bool IlSpyDecompileThrew,
+    int IlSpyCompileErrors,
+    int BaselineIlSpyLines,
+    int IlSpyLines,
+    double CodeExpansionRatio,
+    int GotoSwitchCount,
+    int ActiveProtectionLayers,
+    int VmInstanceCount,
+    double CompositeResistanceScore);
+
+public sealed record ProfileSummary(
+    string ProfileId,
+    string ProfileName,
+    string Description,
+    int WorkloadsPassed,
+    int WorkloadsTotal,
+    double AvgResistanceScore,
+    double AvgIdentifierDestructionPct,
+    double AvgSecretEliminationPct,
+    double AvgConstantEliminationPct,
+    double AvgIlSpyCompileErrors,
+    double AvgBuildTimeMs,
+    double AvgSizeDeltaPercent,
+    double AvgColdStartMs,
+    double AvgWarmOverheadRatio);
+
+public sealed record BenchmarkReport(
+    string ObfyVersion,
+    string DotNetVersion,
+    string IlSpyVersion,
+    string OsPlatform,
+    string Seed,
+    int WarmIterations,
+    string GeneratedUtc,
+    IReadOnlyList<ProfileSummary> Summaries,
+    IReadOnlyList<WorkloadProfileMetrics> Results);

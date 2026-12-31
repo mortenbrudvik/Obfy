@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Added open-core foundation for a future commercial edition without changing the MIT core:
+  - Added `docs/Open-Core-Architecture.md` defining the MIT forever boundary (all v2.3 techniques, Studio, CLI, MSBuild, IDE extensions, `Obfy.Licensing`, diagnostics/SARIF/SBOM), Pro-as-net-new-modules-only policy, extension discovery/contract, offline Pro unlock via dogfooded `Obfy.Licensing`, and phased follow-ups (signed builds, Unity/OpenUPM)
+  - Added opt-in `Obfy.Core.Extensions` API (`IObfuscationExtension`, loader, Autofac registration helper). Default CLI/Studio/MSBuild paths do not probe the disk and keep the built-in pipeline unchanged
+  - Added sample no-op extension + loader/registration tests under `Tests/Obfy.Tests/Extensions`
+
 ### Fixed
 - Fixed Desktop UI light-mode theming, button styling, responsive layout, and `v2.3.0` feature parity:
   - Replaced invalid `--surface`/`--bg` dark fallbacks in `LicensingPage.css` with Obfy design tokens (`--card`, `--input`, `--ok`, `--err`, `@media (forced-colors: active)`), fixed `.btn-primary` → `.btn.primary` and `.title`/`.sub` typography in `LicensingPage.tsx`, and added one-click **Copy**, **Load…**, and **Save** actions for PEM keys, HWID, and `.obfylic` tokens

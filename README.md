@@ -1,6 +1,6 @@
 # <img src="docs/images/logo.png" alt="Obfy" width="64" height="64" align="absmiddle"> Obfy
 
-[![NuGet](https://img.shields.io/nuget/v/Obfy.svg)](https://www.nuget.org/packages/Obfy/) [![NuGet Downloads](https://img.shields.io/nuget/dt/Obfy.svg)](https://www.nuget.org/packages/Obfy/) [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![.NET](https://img.shields.io/badge/.NET-10.0-purple.svg)](https://dotnet.microsoft.com/) [![CI](https://github.com/mortenbrudvik/Obfy/actions/workflows/ci.yml/badge.svg)](https://github.com/mortenbrudvik/Obfy/actions/workflows/ci.yml)
+[![NuGet](https://img.shields.io/nuget/v/Obfy.svg)](https://www.nuget.org/packages/Obfy/) [![NuGet Downloads](https://img.shields.io/nuget/dt/Obfy.svg)](https://www.nuget.org/packages/Obfy/) [![Commercial Rubric](https://img.shields.io/badge/2026%20commercial%20rubric-%231%20%C2%B7%2030.0%2F30-2ea043)](https://brudvik.com/obfy/comparison) [![ILSpy Benchmark](https://img.shields.io/badge/ILSpy%2011.2%20benchmark-100.0%2F100-7c3aed)](https://brudvik.com/obfy/benchmark) [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) [![.NET](https://img.shields.io/badge/.NET-8%20%E2%80%93%2011-purple.svg)](https://dotnet.microsoft.com/) [![CI](https://github.com/mortenbrudvik/Obfy/actions/workflows/ci.yml/badge.svg)](https://github.com/mortenbrudvik/Obfy/actions/workflows/ci.yml)
 
 <a href="https://apps.microsoft.com/detail/9NNLPK835QM4">
   <picture>
@@ -9,17 +9,44 @@
   </picture>
 </a>
 
-**Professional .NET obfuscation tool for protecting C# assemblies and source code.**
+**Free, open-source .NET obfuscation, virtualization, and offline licensing — ranked #1 against commercial tools.**
 
-Obfy helps protect your .NET applications from reverse engineering by applying multiple obfuscation techniques including string encryption, constant and resource encryption (with multi-level MBA), control flow obfuscation, method outlining, framework-aware symbol renaming (with WPF BAML / `.xaml` / WinUI `.xbf` v2 rewriting and `[InternalsVisibleTo]` closure), free offline RSA-3072 software licensing (`Obfy.Licensing`), application-aware RASP callbacks (including Android/iOS Mobile RASP) & UTC shelf-life expiration, anti-debugging, anti-dump (with Windows process DACL hardening), anti-tamper, polymorphic anti-decompiler traps, pre-JIT x64/ARM64 native offloading (with pointer & GC-pinned `ref`/`out` support), polymorphic Multi-VM `ObfyVM v2` & native-hosted C11 IL virtualization (`vm_core.c`), 4-RID JIT-hook & generic method IL encryption, reference proxying, metadata removal (with remapped private Portable PDBs, `Obfy.Diagnostics` crash telemetry bridges, & stack-trace decoding), deterministic reproducible builds, SARIF 2.1.0 & CycloneDX 1.5 SBOM compliance reports, watermarking, and 4-RID native packing (with polymorphic key schedules & single-file runtime bundles) — plus 6 `.csproj`-aware Roslyn source-mode passes, `Obfy.MSBuild`, `Obfy.Attributes`, Visual Studio 2022/2026 VSIX (`Obfy.VisualStudio`), JetBrains Rider (`Obfy.Rider`), VS Code (`Obfy.VSCode`), and Unity UPM (`com.obfy.unity`).
+| **#1** · `30.0 / 30` | **`100.0 / 100`** | **`$0` · MIT** | **`.NET 8–11`** |
+|:---:|:---:|:---:|:---:|
+| [2026 Commercial Rubric](https://brudvik.com/obfy/comparison) *(+9.5 pts ahead of #2)* | [Reproducible ILSpy 11.2 Benchmark](https://brudvik.com/obfy/benchmark) *(25/25 live checks)* | No seat fees, no CI licenses, zero telemetry | Windows, Linux, macOS, Blazor, MAUI, NativeAOT & Unity |
 
-See the interactive [Commercial Comparison Report](docs/Commercial-Comparison.html), [Competitive Analysis](docs/Competitive-Analysis.md), and reproducible [Decompiler-Resistance Benchmark Report](docs/Benchmark-Report.html) (**100.0/100** on `Maximum`, 25/25 live runtime checks passing).
+Obfy protects compiled .NET assemblies and C# source code from reverse engineering through one unified engine — available as a **Windows Desktop Studio**, **cross-platform CLI**, **`Obfy.MSBuild` package**, **GitHub Action**, and native extensions for **Visual Studio, JetBrains Rider, VS Code, and Unity**.
+
+It combines string, constant (with multi-level MBA), and resource encryption, control flow flattening & outlining, framework-aware symbol renaming (WPF BAML / `.xaml` / WinUI `.xbf` v2 rewriting and `[InternalsVisibleTo]` closure), free offline RSA-3072 software licensing (`Obfy.Licensing` + Desktop Licensing Studio), desktop & Android/iOS Mobile RASP callbacks & UTC shelf-life checks, anti-debugging, anti-dump (with Windows process DACL hardening), anti-tamper, polymorphic anti-decompiler traps, pre-JIT x64/ARM64 native offloading, polymorphic Multi-VM `ObfyVM v2` (`1–4` independent VMs) & native-hosted C11 IL virtualization (`vm_core.c`), 4-RID JIT-hook & generic method IL encryption, reference proxying, metadata removal (with remapped private Portable PDBs, `Obfy.Diagnostics` crash telemetry bridges for Sentry/App Insights/Datadog/OpenTelemetry, & stack-trace decoding), deterministic reproducible builds, SARIF 2.1.0 & CycloneDX 1.5 SBOM compliance reports, watermarking, 4-RID native packing (with polymorphic key schedules & single-file runtime bundles), and a 6-pass `.csproj`-aware Roslyn source pipeline.
 
 These techniques raise the cost of casual reverse engineering. They are **not** confidentiality: decryption keys live in the output assembly. Do not ship real secrets (API keys, tokens, credentials) inside an assembly and rely on obfuscation.
 
 ![Obfy desktop application](docs/images/ui-overview.png)
 
 *The Files screen on first launch. The desktop app is a WebView2 + React UI, described under [Desktop Application](#desktop-application).*
+
+## How Obfy Compares to Commercial Obfuscators
+
+On the **[2026 30-point commercial rubric](https://brudvik.com/obfy/comparison)** (15 baseline points across core obfuscation, virtualization/anti-debug/anti-tamper, platforms, and IDE integrations + 15 modern 2026 points across Multi-VM/native C11 VM, `NativeOffload v2`, desktop & mobile RASP, offline licensing, crash telemetry bridges, SARIF/SBOM, reproducible benchmarks, and CI automation), **Obfy `v2.3.0` leads the field outright at `30.0 / 30`** — **+9.5 points ahead of the nearest commercial product** — and matches the `15.0 / 15` ceiling on the historical baseline rubric.
+
+| Rank | Tool | License & Price (Single / CI or Site) | 2026 Full Rubric | Baseline Rubric | Standout Gap vs. Obfy |
+|---:|---|---|---:|---:|---|
+| **#1** | **Obfy `v2.3.0`** | **MIT · `$0` (unlimited seats & CI)** | **`30.0 / 30`** | **`15.0 / 15`** | Multi-VM + Native C11 VM, free RSA-3072 licensing, OTel/Sentry/Datadog bridges, SARIF/SBOM, public 100/100 benchmark |
+| #2 | .NET Reactor 7.7 | Commercial · `$249` / `$549` CI | `20.5 / 30` | `15.0 / 15` | No Multi-VM, no crash telemetry bridges, no SARIF/SBOM, no public benchmark, no Roslyn source mode |
+| #3 | Babel Ultimate 12.3 | Commercial · `€1,250` | `17.0 / 30` | `13.0 / 15` | Licensing sold separately; no NativeAOT/Unity/Rider; no Mobile RASP, SARIF/SBOM, or crash bridges |
+| #4 | Eazfuscator.NET 2026.3 | Commercial · `$399` / `$1,699` Site | `16.0 / 30` | `12.0 / 15` | Deterministic builds locked to `$1,699` Site tier; no licensing SDK, anti-tamper, or RASP |
+| #5 | Dotfuscator Pro 7.8 | Subscription · Quote (`~$2k–$4.2k/yr`) | `15.5 / 30` | `9.0 / 15` | No code virtualization, no constant/resource encryption, no .NET 11 statement |
+| #6 | SmartAssembly Pro 8.5 | Subscription · `~$777–$1,200/yr` | `12.5 / 30` | `9.0 / 15` | No code virtualization, no anti-debug, no Blazor/Unity/NativeAOT *(offers hosted crash SaaS)* |
+| #6 | ArmDot 2026.8 | Commercial · `$499` / `$1,799` Site | `12.5 / 30` | `9.0 / 15` | No constant/resource encryption, no stack-trace decoder, no Blazor/Rider |
+
+**Why Obfy stands out:**
+
+- **Dual-layer virtualization & native engine:** Polymorphic `ObfyVM v2` Multi-VM (`1–4` independent per-build ISAs) + native C11 VM (`vm_core.c`), 4-RID native packer & JIT hooks (`win-x64`, `win-arm64`, `linux-x64`, `osx-arm64`), and pre-JIT x64/ARM64 `NativeOffload v2`.
+- **Built-in Licensing & Telemetry at `$0`:** 100% offline RSA-3072 licensing (`Obfy.Licensing` + Desktop Licensing Studio) and zero-dependency crash de-obfuscation bridges (`Obfy.Diagnostics` for Sentry, Application Insights, Datadog & OpenTelemetry).
+- **Proof you can re-run yourself:** Public [ILSpy 11.2 Benchmark Suite](https://brudvik.com/obfy/benchmark) ([`docs/Benchmark-Report.html`](docs/Benchmark-Report.html) — **100.0 / 100** decompiler resistance, **25/25** live runtime checks passing) + **SARIF 2.1.0** & **CycloneDX 1.5 SBOM** audit exports.
+- **Full ecosystem coverage:** Windows Desktop Studio, cross-platform CLI, `Obfy.MSBuild`, `Obfy.Attributes`, Visual Studio VSIX, JetBrains Rider, VS Code, Unity UPM, and official GitHub Action — all sharing one `obfy.json`.
+
+> **Scope note:** Commercial cells reflect vendor-documented capabilities (sampled Dec 2026). Obfy intentionally leaves vendor-hosted crash SaaS portals (SmartAssembly) and paid commercial SLAs out of scope. Explore the **[Interactive 43-Row Commercial Comparison & 5-Year TCO Calculator](https://brudvik.com/obfy/comparison)** ([`docs/Commercial-Comparison.html`](docs/Commercial-Comparison.html)) or read the full markdown breakdown in [`docs/Competitive-Analysis.md`](docs/Competitive-Analysis.md).
 
 ## Why Obfy?
 

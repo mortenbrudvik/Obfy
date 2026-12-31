@@ -5,7 +5,25 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
+
+    <PackageId>Obfy.Core</PackageId>
+    <IsPackable>true</IsPackable>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573;CS1574;CS0419;CS1734</NoWarn>
+
+    <Authors>Obfy Contributors</Authors>
+    <Description>MIT-licensed .NET obfuscation engine and IObfuscationExtension plugin SDK for Obfy: 24 IL/metadata/VM/RASP/native protection passes, deterministic reproducible builds, and opt-in extension contracts.</Description>
+    <PackageTags>obfuscation;obfuscator;dotnet;il;dnlib;security;virtualization;extensions;obfy</PackageTags>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <RepositoryType>git</RepositoryType>
+    <RepositoryUrl>https://github.com/mortenbrudvik/Obfy</RepositoryUrl>
+    <PackageProjectUrl>https://github.com/mortenbrudvik/Obfy</PackageProjectUrl>
   </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Obfy.Tests" />
@@ -24,6 +42,7 @@
     <ProjectReference Include="..\Obfy.Licensing\Obfy.Licensing.csproj" />
     <ProjectReference Include="..\Obfy.VmRuntime\Obfy.VmRuntime.csproj">
       <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <PrivateAssets>all</PrivateAssets>
       <OutputItemType>EmbeddedResource</OutputItemType>
       <LogicalName>Obfy.VmRuntime.dll</LogicalName>
     </ProjectReference>

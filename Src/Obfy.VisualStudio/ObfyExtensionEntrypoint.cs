@@ -17,7 +17,7 @@ public sealed class ObfyExtensionEntrypoint : Extension
         Metadata = new(
             id: ExtensionId,
             version: ExtensionAssemblyVersion,
-            publisherName: "Obfy Contributors",
+            publisherName: "Odinova AS",
             displayName: "Obfy .NET Obfuscator",
             description: "Protect .NET solutions and projects directly from Visual Studio with Obfy: obfuscate solutions, run deterministic reproducible builds, analyze pre-flight reflection risks, and scaffold obfy.json configs.")
         {

@@ -1,3 +1,5 @@
+using Obfy.Core.Obfuscators;
+
 namespace Obfy.Core.Extensions;
 
 /// <summary>

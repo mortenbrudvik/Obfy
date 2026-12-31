@@ -74,20 +74,20 @@ intellijPlatform {
         }
 
         vendor {
-            name = "Obfy"
+            name = "Odinova AS"
+            email = "obfy@odinova.ai"
             url = "https://github.com/mortenbrudvik/Obfy"
         }
     }
 
     signing {
-        // Configure signing for marketplace publishing
-        // certificateChain = providers.fileContents(layout.projectDirectory.file("chain.crt"))
-        // privateKey = providers.fileContents(layout.projectDirectory.file("private.pem"))
-        // password = providers.environmentVariable("PRIVATE_KEY_PASSWORD")
+        certificateChain = providers.environmentVariable("JETBRAINS_CERT_CHAIN")
+        privateKey = providers.environmentVariable("JETBRAINS_PRIVATE_KEY")
+        password = providers.environmentVariable("JETBRAINS_PRIVATE_KEY_PASSWORD")
     }
 
     publishing {
-        // token = providers.environmentVariable("PUBLISH_TOKEN")
+        token = providers.environmentVariable("JETBRAINS_MARKETPLACE_TOKEN")
     }
 }
 

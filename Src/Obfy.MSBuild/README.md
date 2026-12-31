@@ -8,7 +8,7 @@ Add `Obfy.MSBuild` as a development dependency in your `.csproj`:
 
 ```xml
 <ItemGroup>
-  <PackageReference Include="Obfy.MSBuild" Version="2.1.0" PrivateAssets="all" />
+  <PackageReference Include="Obfy.MSBuild" Version="2.3.0" PrivateAssets="all" />
 </ItemGroup>
 ```
 
@@ -57,7 +57,7 @@ All properties can be configured in your `.csproj`, `Directory.Build.props`, or 
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Obfy.MSBuild" Version="2.1.0" PrivateAssets="all" />
+    <PackageReference Include="Obfy.MSBuild" Version="2.3.0" PrivateAssets="all" />
   </ItemGroup>
 
 </Project>

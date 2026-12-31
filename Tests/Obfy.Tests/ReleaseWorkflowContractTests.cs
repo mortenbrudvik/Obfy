@@ -33,6 +33,7 @@ public sealed class ReleaseWorkflowContractTests : IDisposable
         yaml.ShouldContain("Sign-Authenticode.ps1");
         yaml.ShouldContain("New-ReleaseChecksums.ps1");
         yaml.ShouldContain("Obfy.Console.csproj");
+        yaml.ShouldContain("Obfy.Core.csproj");
         yaml.ShouldContain("Obfy.MSBuild.csproj");
         yaml.ShouldContain("Obfy.Attributes.csproj");
         yaml.ShouldContain("Obfy.Licensing.csproj");
@@ -43,8 +44,35 @@ public sealed class ReleaseWorkflowContractTests : IDisposable
         yaml.ShouldContain("Src/Obfy.VSCode");
         yaml.ShouldContain("build-msix.ps1");
         yaml.ShouldContain("build-installer.ps1");
+        yaml.ShouldContain("actions/attest-build-provenance@");
+        yaml.ShouldContain("id-token: write");
+        yaml.ShouldContain("attestations: write");
         yaml.ShouldContain("gh release upload");
         yaml.ShouldContain("OBFY_SIGN_CERT_BASE64");
+        yaml.ShouldContain("OBFY_ARTIFACT_SIGNING_ENDPOINT");
+        yaml.ShouldContain("OBFY_ARTIFACT_SIGNING_ACCOUNT");
+        yaml.ShouldContain("OBFY_ARTIFACT_SIGNING_PROFILE");
+    }
+
+    [Fact]
+    public void MarketplacePublishWorkflow_CoversAllChannelsAndGatesOnSecrets()
+    {
+        var workflowPath = Path.Combine(RepoRoot, ".github", "workflows", "publish-marketplaces.yml");
+        File.Exists(workflowPath).ShouldBeTrue();
+        var yaml = File.ReadAllText(workflowPath);
+
+        yaml.ShouldContain("VSCE_PAT");
+        yaml.ShouldContain("OVSX_PAT");
+        yaml.ShouldContain("VS_MARKETPLACE_PAT");
+        yaml.ShouldContain("JETBRAINS_MARKETPLACE_TOKEN");
+        yaml.ShouldContain("ENABLE_OPENUPM_PUBLISH");
+        yaml.ShouldContain("vs-marketplace-manifest.json");
+        yaml.ShouldContain("VsixPublisher.exe");
+        yaml.ShouldContain("publishPlugin");
+        yaml.ShouldContain("upm/v${RELEASE_VERSION}");
+
+        var manifestPath = Path.Combine(RepoRoot, "Src", "Obfy.VisualStudio", "vs-marketplace-manifest.json");
+        File.Exists(manifestPath).ShouldBeTrue();
     }
 
     [Fact]
@@ -93,6 +121,33 @@ public sealed class ReleaseWorkflowContractTests : IDisposable
         reqExit.ShouldNotBe(0);
     }
 
+    [Fact]
+    public void SignAuthenticodeScript_FailsClosedOnPartialArtifactSigningConfig()
+    {
+        var shell = ResolvePowerShell();
+        if (shell is null)
+            return;
+
+        var dummyExe = Path.Combine(_tempDir, "dummy.exe");
+        File.WriteAllBytes(dummyExe, [0x4D, 0x5A]);
+
+        var script = Path.Combine(RepoRoot, "build", "Sign-Authenticode.ps1");
+        var extraEnv = new Dictionary<string, string>
+        {
+            ["OBFY_ARTIFACT_SIGNING_ENDPOINT"] = "https://weu.codesigning.azure.net"
+        };
+
+        var (exitCode, stdout, stderr) = RunScript(
+            shell,
+            script,
+            ["-Path", dummyExe, "-AllowUnsigned"],
+            clearSignEnv: true,
+            extraEnv: extraEnv);
+
+        exitCode.ShouldNotBe(0);
+        (stdout + stderr).ShouldContain("Partial Microsoft Artifact Signing configuration");
+    }
+
     private static string? ResolvePowerShell()
     {
         foreach (var candidate in new[] { "pwsh", "powershell" })
@@ -128,7 +183,8 @@ public sealed class ReleaseWorkflowContractTests : IDisposable
         string shell,
         string scriptPath,
         string[] extraArgs,
-        bool clearSignEnv = false)
+        bool clearSignEnv = false,
+        IReadOnlyDictionary<string, string>? extraEnv = null)
     {
         var psi = new ProcessStartInfo
         {
@@ -150,6 +206,16 @@ public sealed class ReleaseWorkflowContractTests : IDisposable
         {
             psi.Environment["OBFY_SIGN_CERT_BASE64"] = string.Empty;
             psi.Environment["OBFY_SIGN_CERT_PASSWORD"] = string.Empty;
+            psi.Environment["OBFY_ARTIFACT_SIGNING_ENDPOINT"] = string.Empty;
+            psi.Environment["OBFY_ARTIFACT_SIGNING_ACCOUNT"] = string.Empty;
+            psi.Environment["OBFY_ARTIFACT_SIGNING_PROFILE"] = string.Empty;
+            psi.Environment["OBFY_ARTIFACT_SIGNING_DLIB_PATH"] = string.Empty;
+        }
+
+        if (extraEnv is not null)
+        {
+            foreach (var (key, value) in extraEnv)
+                psi.Environment[key] = value;
         }
 
         using var process = Process.Start(psi)!;

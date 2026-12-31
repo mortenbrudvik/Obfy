@@ -1,0 +1,284 @@
+name: Publish to Marketplaces
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version to publish (2.3.0 or v2.3.0)
+        required: true
+        type: string
+      publish_openupm:
+        description: Push Unity OpenUPM subtree tag (upm/v<version>)
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  vscode-marketplace:
+    name: VS Code Marketplace & Open VSX
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Check VS Code / Open VSX credentials
+      id: gate
+      shell: bash
+      env:
+        VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        OVSX_PAT: ${{ secrets.OVSX_PAT }}
+      run: |
+        if [ -z "$VSCE_PAT" ] && [ -z "$OVSX_PAT" ]; then
+          echo "::notice::Neither VSCE_PAT nor OVSX_PAT is configured; skipping VS Code Marketplace & Open VSX publish."
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Resolve release version
+      if: steps.gate.outputs.enabled == 'true'
+      id: version
+      shell: pwsh
+      env:
+        PACKAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+      run: |
+        $resolved = & ./build/Resolve-PackageVersion.ps1 -RefName $env:PACKAGE_REF -VersionFile ./version.json
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resolved)) {
+          throw "Could not resolve a release version from '$env:PACKAGE_REF'."
+        }
+        "version=$($resolved.Trim())" >> $env:GITHUB_OUTPUT
+
+    - name: Setup Node
+      if: steps.gate.outputs.enabled == 'true'
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      with:
+        node-version: 24
+        cache: npm
+        cache-dependency-path: Src/Obfy.VSCode/package-lock.json
+
+    - name: Build, test, and package VS Code VSIX
+      if: steps.gate.outputs.enabled == 'true'
+      working-directory: Src/Obfy.VSCode
+      env:
+        RELEASE_VERSION: ${{ steps.version.outputs.version }}
+        PUBLISHER_OVERRIDE: ${{ vars.VSCE_PUBLISHER }}
+      run: |
+        npm ci
+        npm test
+        node -e '
+          const fs = require("fs");
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          pkg.version = process.env.RELEASE_VERSION;
+          if (process.env.PUBLISHER_OVERRIDE && process.env.PUBLISHER_OVERRIDE.trim()) {
+            pkg.publisher = process.env.PUBLISHER_OVERRIDE.trim();
+          }
+          fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+        '
+        npx --yes @vscode/vsce package --no-dependencies --out "../../obfy-vscode-${RELEASE_VERSION}.vsix"
+
+    - name: Publish to VS Code Marketplace (Odinova AS)
+      if: steps.gate.outputs.enabled == 'true'
+      env:
+        VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        RELEASE_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        if [ -z "$VSCE_PAT" ]; then
+          echo "::notice::VSCE_PAT secret is not configured; skipping VS Code Marketplace publish."
+          exit 0
+        fi
+        npx --yes @vscode/vsce publish --packagePath "./obfy-vscode-${RELEASE_VERSION}.vsix" --pat "$VSCE_PAT"
+
+    - name: Publish to Open VSX Registry (Odinova AS)
+      if: steps.gate.outputs.enabled == 'true'
+      env:
+        OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        RELEASE_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        if [ -z "$OVSX_PAT" ]; then
+          echo "::notice::OVSX_PAT secret is not configured; skipping Open VSX publish."
+          exit 0
+        fi
+        npx --yes ovsx publish "./obfy-vscode-${RELEASE_VERSION}.vsix" -p "$OVSX_PAT"
+
+  visualstudio-marketplace:
+    name: Visual Studio Marketplace (VSIX)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Check Visual Studio Marketplace credentials
+      id: gate
+      shell: pwsh
+      env:
+        VS_MARKETPLACE_PAT: ${{ secrets.VS_MARKETPLACE_PAT }}
+      run: |
+        if ([string]::IsNullOrWhiteSpace($env:VS_MARKETPLACE_PAT)) {
+          Write-Host "::notice::VS_MARKETPLACE_PAT secret is not configured; skipping Visual Studio Marketplace publish."
+          "enabled=false" >> $env:GITHUB_OUTPUT
+        } else {
+          "enabled=true" >> $env:GITHUB_OUTPUT
+        }
+
+    - name: Resolve release version
+      if: steps.gate.outputs.enabled == 'true'
+      id: version
+      shell: pwsh
+      env:
+        PACKAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+      run: |
+        $resolved = & ./build/Resolve-PackageVersion.ps1 -RefName $env:PACKAGE_REF -VersionFile ./version.json
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resolved)) {
+          throw "Could not resolve a release version from '$env:PACKAGE_REF'."
+        }
+        "version=$($resolved.Trim())" >> $env:GITHUB_OUTPUT
+
+    - name: Setup .NET
+      if: steps.gate.outputs.enabled == 'true'
+      uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+      with:
+        dotnet-version: |
+          10.0.x
+          8.0.106
+
+    - name: Build Visual Studio VSIX
+      if: steps.gate.outputs.enabled == 'true'
+      run: |
+        dotnet restore Src/Obfy.VisualStudio/Obfy.VisualStudio.csproj --locked-mode
+        dotnet build Src/Obfy.VisualStudio/Obfy.VisualStudio.csproj --no-restore -c Release -p:Version=${{ steps.version.outputs.version }}
+
+    - name: Publish VSIX to Visual Studio Marketplace (Odinova AS)
+      if: steps.gate.outputs.enabled == 'true'
+      shell: pwsh
+      env:
+        VS_MARKETPLACE_PAT: ${{ secrets.VS_MARKETPLACE_PAT }}
+        PUBLISHER_OVERRIDE: ${{ vars.VS_MARKETPLACE_PUBLISHER }}
+      run: |
+        $vsixPath = (Resolve-Path 'Src/Obfy.VisualStudio/bin/Release/net8.0-windows/Obfy.VisualStudio.vsix').Path
+        $manifestPath = (Resolve-Path 'Src/Obfy.VisualStudio/vs-marketplace-manifest.json').Path
+
+        if (-not [string]::IsNullOrWhiteSpace($env:PUBLISHER_OVERRIDE)) {
+          $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+          $manifest.publisher = $env:PUBLISHER_OVERRIDE.Trim()
+          $manifest | ConvertTo-Json -Depth 5 | Set-Content -Path $manifestPath -Encoding UTF8
+        }
+
+        $publisherExe = Get-ChildItem -Path "${env:ProgramFiles}\Microsoft Visual Studio" -Filter 'VsixPublisher.exe' -Recurse -ErrorAction SilentlyContinue |
+          Select-Object -First 1 -ExpandProperty FullName
+        if (-not $publisherExe) {
+          throw 'VsixPublisher.exe was not found on the runner.'
+        }
+
+        & $publisherExe publish `
+          -payload $vsixPath `
+          -publishManifest $manifestPath `
+          -personalAccessToken $env:VS_MARKETPLACE_PAT `
+          -ignoreWarnings "VSIXValidatorWarning01,VSIXValidatorWarning02"
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  jetbrains-marketplace:
+    name: JetBrains Marketplace (Rider)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Check JetBrains Marketplace credentials
+      id: gate
+      shell: bash
+      env:
+        JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+      run: |
+        if [ -z "$JETBRAINS_MARKETPLACE_TOKEN" ]; then
+          echo "::notice::JETBRAINS_MARKETPLACE_TOKEN secret is not configured; skipping JetBrains Marketplace publish."
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+      if: steps.gate.outputs.enabled == 'true'
+      with:
+        distribution: temurin
+        java-version: "21"
+        cache: gradle
+        cache-dependency-path: Src/Obfy.Rider/gradle/wrapper/gradle-wrapper.properties
+
+    - name: Build, test, and publish Rider plugin (Odinova AS)
+      if: steps.gate.outputs.enabled == 'true'
+      working-directory: Src/Obfy.Rider
+      env:
+        JETBRAINS_MARKETPLACE_TOKEN: ${{ secrets.JETBRAINS_MARKETPLACE_TOKEN }}
+        JETBRAINS_CERT_CHAIN: ${{ secrets.JETBRAINS_CERT_CHAIN }}
+        JETBRAINS_PRIVATE_KEY: ${{ secrets.JETBRAINS_PRIVATE_KEY }}
+        JETBRAINS_PRIVATE_KEY_PASSWORD: ${{ secrets.JETBRAINS_PRIVATE_KEY_PASSWORD }}
+      run: |
+        chmod +x ./gradlew
+        ./gradlew test buildPlugin publishPlugin -x buildSearchableOptions --no-daemon
+
+  unity-openupm:
+    name: Unity OpenUPM Tag (com.obfy.unity)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+
+    - name: Check OpenUPM publishing gate
+      id: gate
+      shell: bash
+      env:
+        ENABLE_OPENUPM_PUBLISH: ${{ vars.ENABLE_OPENUPM_PUBLISH }}
+        DISPATCH_OPENUPM: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_openupm || 'false' }}
+      run: |
+        if [ "$ENABLE_OPENUPM_PUBLISH" = "true" ] || [ "$DISPATCH_OPENUPM" = "true" ]; then
+          echo "enabled=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::notice::ENABLE_OPENUPM_PUBLISH variable is not true; skipping Unity OpenUPM upm/v* tag push."
+          echo "enabled=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Resolve release version
+      if: steps.gate.outputs.enabled == 'true'
+      id: version
+      shell: pwsh
+      env:
+        PACKAGE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+      run: |
+        $resolved = & ./build/Resolve-PackageVersion.ps1 -RefName $env:PACKAGE_REF -VersionFile ./version.json
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($resolved)) {
+          throw "Could not resolve a release version from '$env:PACKAGE_REF'."
+        }
+        "version=$($resolved.Trim())" >> $env:GITHUB_OUTPUT
+
+    - name: Push UPM subtree tag (upm/v<version>)
+      if: steps.gate.outputs.enabled == 'true'
+      env:
+        RELEASE_VERSION: ${{ steps.version.outputs.version }}
+      run: |
+        PKG_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('Src/Obfy.Unity/package.json', 'utf8')).version")
+        if [ "$PKG_VERSION" != "$RELEASE_VERSION" ]; then
+          echo "Src/Obfy.Unity/package.json version ($PKG_VERSION) does not match release version ($RELEASE_VERSION)." >&2
+          exit 1
+        fi
+        TAG_NAME="upm/v${RELEASE_VERSION}"
+        if git rev-parse -q --verify "refs/tags/${TAG_NAME}" >/dev/null; then
+          echo "::notice::Tag ${TAG_NAME} already exists; skipping push."
+          exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        UPM_COMMIT=$(git subtree split --prefix=Src/Obfy.Unity HEAD)
+        git tag -a "${TAG_NAME}" "${UPM_COMMIT}" -m "com.obfy.unity ${RELEASE_VERSION}"
+        git push origin "refs/tags/${TAG_NAME}"

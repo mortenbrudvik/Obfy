@@ -1,7 +1,7 @@
 <idea-plugin>
     <id>com.obfy.rider</id>
     <name>Obfy .NET Obfuscator</name>
-    <vendor email="obfy@odinova.ai" url="https://github.com/mortenbrudvik/Obfy">Obfy</vendor>
+    <vendor email="obfy@odinova.ai" url="https://github.com/mortenbrudvik/Obfy">Odinova AS</vendor>
 
     <description><![CDATA[
         Obfuscate .NET assemblies directly from JetBrains Rider.

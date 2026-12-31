@@ -3,7 +3,7 @@
   "displayName": "Obfy",
   "description": "Obfuscate .NET assemblies and C# source with Obfy from VS Code: TaskProvider, commands, JSON schema, and problem matcher.",
   "version": "0.2.0",
-  "publisher": "obfy",
+  "publisher": "odinova",
   "license": "MIT",
   "repository": {
     "type": "git",

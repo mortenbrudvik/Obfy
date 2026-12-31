@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json.schemastore.org/vsix-publish",
+  "categories": [
+    "coding",
+    "security"
+  ],
+  "identity": {
+    "internalName": "ObfyVisualStudio"
+  },
+  "overview": "README.md",
+  "priceCategory": "free",
+  "publisher": "odinova",
+  "private": false,
+  "qna": true,
+  "repo": "https://github.com/mortenbrudvik/Obfy"
+}

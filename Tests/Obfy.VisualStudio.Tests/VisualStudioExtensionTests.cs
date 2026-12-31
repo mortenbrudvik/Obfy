@@ -141,7 +141,7 @@ public sealed class VisualStudioExtensionTests : IDisposable
             var identity = metadata.Element(ns + "Identity")!;
 
             identity.Attribute("Id")!.Value.ShouldBe(ObfyExtensionEntrypoint.ExtensionId);
-            identity.Attribute("Publisher")!.Value.ShouldBe("Obfy Contributors");
+            identity.Attribute("Publisher")!.Value.ShouldBe("Odinova AS");
             identity.Attribute("Version")!.Value.ShouldStartWith(expectedVersion);
             metadata.Element(ns + "DisplayName")!.Value.ShouldBe("Obfy .NET Obfuscator");
             metadata.Element(ns + "License")!.Value.ShouldBe("LICENSE");

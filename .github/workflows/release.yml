@@ -66,6 +66,13 @@ jobs:
     - name: Sign native packer hosts (optional)
       shell: pwsh
       env:
+        OBFY_ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.OBFY_ARTIFACT_SIGNING_ENDPOINT }}
+        OBFY_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.OBFY_ARTIFACT_SIGNING_ACCOUNT }}
+        OBFY_ARTIFACT_SIGNING_PROFILE: ${{ secrets.OBFY_ARTIFACT_SIGNING_PROFILE }}
+        OBFY_ARTIFACT_SIGNING_TIMESTAMP_URL: ${{ secrets.OBFY_ARTIFACT_SIGNING_TIMESTAMP_URL }}
+        AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         OBFY_SIGN_CERT_BASE64: ${{ secrets.OBFY_SIGN_CERT_BASE64 }}
         OBFY_SIGN_CERT_PASSWORD: ${{ secrets.OBFY_SIGN_CERT_PASSWORD }}
         OBFY_SIGN_TIMESTAMP_URL: ${{ secrets.OBFY_SIGN_TIMESTAMP_URL }}
@@ -99,6 +106,8 @@ jobs:
         Remove-Item Env:Platform -ErrorAction SilentlyContinue
         New-Item -ItemType Directory -Force -Path ./release-out | Out-Null
         dotnet pack Src/Obfy.Console/Obfy.Console.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        dotnet pack Src/Obfy.Core/Obfy.Core.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         dotnet pack Src/Obfy.MSBuild/Obfy.MSBuild.csproj --no-build -c Release -p:Version=$env:RELEASE_VERSION -o ./release-out
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -135,6 +144,13 @@ jobs:
     - name: Sign installer and MSIX (optional)
       shell: pwsh
       env:
+        OBFY_ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.OBFY_ARTIFACT_SIGNING_ENDPOINT }}
+        OBFY_ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.OBFY_ARTIFACT_SIGNING_ACCOUNT }}
+        OBFY_ARTIFACT_SIGNING_PROFILE: ${{ secrets.OBFY_ARTIFACT_SIGNING_PROFILE }}
+        OBFY_ARTIFACT_SIGNING_TIMESTAMP_URL: ${{ secrets.OBFY_ARTIFACT_SIGNING_TIMESTAMP_URL }}
+        AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+        AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+        AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
         OBFY_SIGN_CERT_BASE64: ${{ secrets.OBFY_SIGN_CERT_BASE64 }}
         OBFY_SIGN_CERT_PASSWORD: ${{ secrets.OBFY_SIGN_CERT_PASSWORD }}
         OBFY_SIGN_TIMESTAMP_URL: ${{ secrets.OBFY_SIGN_TIMESTAMP_URL }}
@@ -224,6 +240,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -240,6 +258,11 @@ jobs:
         ./build/New-ReleaseChecksums.ps1 -Directory ./release-bundle
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         Get-Content ./release-bundle/SHA256SUMS.txt
+
+    - name: Attest build provenance (Sigstore)
+      uses: actions/attest-build-provenance@4d10147df87163daec43916960d750a98f1f5108 # v4.2.2
+      with:
+        subject-path: ./release-bundle/*
 
     - name: Upload combined release bundle
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

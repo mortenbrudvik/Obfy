@@ -1,10 +1,10 @@
 # Open-Core Architecture
 
-**Status:** Draft foundation (v2.3.x)  
+**Status:** Approved foundation (v2.3.x / v2.4.0)  
 **Audience:** Maintainers (Morten / Obfy core), future Obfy.Pro contributors  
 **Goal:** Prepare Obfy for a commercial open-core edition **without paywalling or weakening anything in the MIT core**.
 
-Obfy remains **100% MIT**. Every protection that ships in **v2.3** stays free forever. Future paid value lives in a separate **private** repository (`Obfy.Pro`), discovered as optional extension packages and unlocked with an offline license key. The MIT engine never degrades when a Pro key is missing.
+Obfy remains **100% MIT**. Every protection that ships in **v2.3** stays free forever, and Community + Pro ship on **matched version numbers** (e.g. `Obfy 2.4 Community` + `Obfy 2.4 Pro`) so the public MIT edition never looks frozen. Future paid value lives in a separate **private** repository (`Obfy.Pro`), consuming `Obfy.Core` strictly as a **NuGet package** (never a source reference or submodule), discovered only from user-specified paths (`--extensions-dir` / `OBFY_EXTENSIONS_PATH`), verified by Authenticode/strong-name signature, and unlocked with a portable offline license key. The MIT engine never degrades when a Pro key is missing.
 
 This document is the contract for that split. A minimal, opt-in extension loader already exists in `Obfy.Core.Extensions` (see [Prototype](#prototype-shipped-in-this-pr)); license gating, Paddle, signed CI, and Unity Store packaging are follow-ups.
 
@@ -63,7 +63,7 @@ That strategy interface is the right execution contract. What was missing was **
 
 | Type | Role |
 |------|------|
-| `IObfuscationExtension` | Package entry: `Id`, `DisplayName`, `MinCoreApiVersion`, `Settings`, `CreateObfuscators` |
+| `IObfuscationExtension` | Package entry: `Id`, `DisplayName`, `MinCoreApiVersion`, `Settings`, `CreateObfuscators`, optional `CreatePePostProcessors` |
 | `IObfuscationExtensionContext` | Host services (today: `ILoggerFactory` only) |
 | `ObfuscationExtensionSettingDescriptor` | Metadata for future CLI / Studio / MSBuild surfaces |
 | `ObfyExtensionAttribute` | Assembly marker so probe folders ignore ordinary dependencies |
@@ -97,7 +97,7 @@ Built-in `ProtectionSession` technique ids and `techniques.json` remain the sour
 
 ### 2.4 Pipeline ordering
 
-- Extensions keep using `IObfuscator.Priority` (and may use `IPePostProcessor.Order` in a later iteration).
+- Extensions keep using `IObfuscator.Priority` and optional `IPePostProcessor.Order` (via `IObfuscationExtension.CreatePePostProcessors`).
 - Reserved gaps for third parties (documented, not enforced): **26–29** (after method encryption, before control flow), **41–49** (after reference proxy, before renaming), **91–99** (after metadata cleanup).
 - The sample no-op uses **26**.
 - Colliding priorities are allowed (stable sort by registration order within the same priority); Pro modules should pick a documented slot and publish it.
@@ -109,7 +109,7 @@ Built-in `ProtectionSession` technique ids and `techniques.json` remain the sour
 | **Product** (`version.json`) | SemVer for Obfy releases; MIT features never removed for licensing reasons |
 | **Extension API** (`ObfuscationExtensionApi.Version`) | Major bump = breaking contract change; Pro modules declare `MinCoreApiVersion` |
 | **dnlib / Roslyn** | Extensions must target the same Obfy.Core TFM (`net10.0`) and may reference public Obfy.Core APIs only |
-| **Binary loading** | Strong-name / Authenticode verification of Pro DLLs is a follow-up (pair with Azure Artifact Signing) |
+| **Binary loading** | **Never auto-load DLLs from user-writable folders** (such as `%LOCALAPPDATA%\Obfy\extensions`) to prevent DLL injection into a security tool. Load only when explicitly configured via `--extensions-dir` or `OBFY_EXTENSIONS_PATH`, and **require Pro extension DLLs to be signed with Odinova AS / vendor Authenticode & strong-name keys** before loading |
 
 Compat guarantee for 1.x of the extension API: additive changes only (new optional interface members via new interfaces, not silent renames).
 
@@ -126,9 +126,9 @@ Compat guarantee for 1.x of the extension API: additive changes only (new option
         → on failure: skip module + user-visible message (core continues)
 ```
 
-- **Product claim:** e.g. `obfy.pro` (distinct from customer-app product ids).
-- **Feature claims:** one per module (`pro.policyPack`, …) so SKUs can be mixed.
-- **Key material:** Obfy vendor RSA-3072; public key embedded in the Pro host or Pro loader assembly (not required in MIT builds that never load Pro).
+- **Product claim:** `obfy.pro` (distinct from customer-app product ids).
+- **Feature claims:** code-feature flags only (`pro.unity`, `pro.vm`, `pro.native`, `pro.drm` — no `pro.support`, since support is a service SLA rather than a code feature).
+- **Key material:** Compact **`OBFYLIC2` ECDSA P-256 (`ES256`, 64-byte IEEE P1363 signatures via built-in .NET `ECDsa` — never hand-rolled crypto)** alongside backward-compatible RSA-3072 (`OBFYLIC1`), with embedded revocation sets (`licensing.revokedLicenseIds`) and multi-key rotation (`publicKeys[]`) in MIT core so Community builds can validate Pro keys and revoke refunded/chargeback tokens.
 - **Check site:** inside the Pro-aware host (future `Obfy.Pro.Host` or a thin loader shipped with Pro), **before** Autofac registration — never inside individual MIT obfuscators.
 
 This PR does **not** implement the gate. The loader leaves an obvious seam: filter `ObfuscationExtensionLoadResult` before `RegisterLoadedExtensions`.
@@ -145,13 +145,11 @@ The core never inserts nops, never lowers intensity, never delays runs.
 
 ### 3.3 Future Paddle purchase → key minting
 
-1. Customer buys Obfy Pro (or a module SKU) on Paddle.
+1. Customer buys Obfy Pro (or a module SKU) on **Paddle** (sole Merchant of Record, 5% + $0.50; activated strictly after `≥5` qualified leads).
 2. Paddle webhook hits a minimal **private** fulfillment service (not in this repo).
-3. Service signs an `OBFYLIC1` token with the vendor private key (`ObfyLicenseSigner`): product `obfy.pro`, features[], optional `hwid`, `expiresUtc`, `maxMajorVersion`, customer metadata.
-4. Customer downloads the `.obfylic` file (or receives it by email) and places it next to Obfy / sets `OBFY_PRO_LICENSE`.
-5. Offline forever after minting — same trust model as `Obfy.Licensing` for end-user apps.
-
-HWID-locked seats vs floating seats are a product decision; the token format already supports `hwid` and `features`.
+3. Service signs a compact **`OBFYLIC2` (ECDSA P-256)** token with the vendor private key (`ObfyLicenseSigner`): product `obfy.pro`, `features[]` (`pro.unity`, `pro.vm`, `pro.native`, `pro.drm`), `expiresUtc`, `maxMajorVersion`, customer/org metadata — **portable keys by default** (no fragile machine HWID lock, since CI runners change machines on every build).
+4. Customer downloads the `.obfylic` file (or receives it by email) and sets `OBFY_PRO_LICENSE` (or passes it via config/CI secret).
+5. Offline forever after minting — same trust model as `Obfy.Licensing` for end-user apps, with embedded revocation lists handling refunds and chargebacks.
 
 ---
 
@@ -159,10 +157,10 @@ HWID-locked seats vs floating seats are a product decision; the token format alr
 
 | Item | Status | Notes |
 |------|--------|-------|
-| **Azure Artifact Signing** for released binaries | Follow-up | Extend `build/Sign-Authenticode.ps1` / `release.yml` with Trusted Signing; verify Pro DLLs at load time once signing exists |
-| **Unity package on OpenUPM / Asset Store** | Follow-up | MIT `com.obfy.unity` can publish to OpenUPM as-is; Asset Store listing and any Pro Unity add-on are separate |
-| **Private `Obfy.Pro` repo** | Follow-up | References public Obfy.Core via NuGet or submodule; never required to build MIT |
-| **NuGet** | Keep publishing MIT packages; Pro packages use a private feed or encrypted artifact + license |
+| **Artifact Signing** (`$9.99/mo`) for released binaries | Follow-up (gated on `≥5` leads) | Extend `build/Sign-Authenticode.ps1` / `release.yml` with Microsoft Artifact Signing; verify Pro DLL signatures at load time |
+| **Marketplace publishing** (Odinova AS) | Follow-up | Publish MIT extensions to VS Marketplace, Open VSX, JetBrains Marketplace, and OpenUPM; paid **Unity Pro ($79)** on Unity Asset Store |
+| **Private `Obfy.Pro` repo** | Follow-up | Consumes public `Obfy.Core` **strictly as a NuGet package** (never a source reference or submodule), preventing quiet changes to MIT code; never required to build MIT |
+| **NuGet** | Active | Keep publishing MIT packages (`Obfy`, `Obfy.MSBuild`, `Obfy.Attributes`, `Obfy.Licensing`, `Obfy.Diagnostics`, plus `Obfy.Core` for extension authors); Pro packages ship via private channel + license |
 
 ---
 
@@ -186,12 +184,12 @@ Effort is engineering size (not calendar schedule): **S** ≈ small vertical sli
 | Phase | Work | Effort | Outcome |
 |-------|------|--------|---------|
 | **0 — Foundation (this PR)** | Design doc + `IObfuscationExtension` + loader + Autofac registration helper + sample no-op + tests | **S** | Opt-in API; zero behavior change for default users |
-| **1 — Host probing** | Optional `OBFY_EXTENSIONS_PATH` / `extensions/` probe in CLI; `--list-extensions`; log skips | **S** | Discoverability without Pro |
-| **2 — Settings bridge** | Allowlist extension keys in config validator + schema fragment; Studio append-only cards; MSBuild items | **M** | Users can toggle extension options |
-| **3 — License gate** | Pro loader validates `.obfylic` via `Obfy.Licensing` before registration; clear messages | **S–M** | Unlock path dogfoods existing crypto |
-| **4 — Obfy.Pro repo** | Private modules + packaging + private feed | **M** | First commercial SKU can ship |
-| **5 — Commerce** | Paddle + fulfillment signer + docs | **M** | Purchase → offline key |
-| **6 — Trust & distribution** | Azure Artifact Signing; optional OpenUPM/Asset Store | **M** | Signed supply chain; Unity channel |
+| **1 — Explicit host probing** | Explicit `--extensions-dir` / `OBFY_EXTENSIONS_PATH` in CLI (never auto-probe `%LOCALAPPDATA%`); `--list-extensions`; signature verification hook; log skips | **S** | Safe, opt-in discoverability without DLL-hijacking risk |
+| **2 — Settings bridge** | Allowlist `extensions.<id>.*` keys in `ConfigKeyValidator` + schema fragment; Studio append-only cards; MSBuild items | **M** | Users can toggle extension options |
+| **3 — License gate** | Compact `OBFYLIC2` (ECDSA P-256) + revocation/key rotation in `Obfy.Licensing`; Pro loader validates `.obfylic` + DLL signature before registration | **S–M** | Unlock path dogfoods vetted built-in .NET crypto |
+| **4 — Obfy.Pro plumbing** | Private repo consuming `Obfy.Core` via NuGet + packaging + Unity Pro ($79); hold heavy Pro engine modules until `≥5` qualified leads confirm what buyers want | **M** | Ready to ship without speculative engine waste |
+| **5 — Commerce (after `≥5` leads)** | Paddle (`5% + $0.50`) + fulfillment signer + EULA/procurement docs | **M** | Purchase → portable offline key |
+| **6 — Trust & distribution** | Sigstore build provenance (`$0`, immediate) + Marketplace publishing under Odinova AS; Artifact Signing (`$9.99/mo`) activated after `≥5` leads | **M** | Signed supply chain; official IDE/Unity channels |
 
 ---
 
@@ -207,16 +205,16 @@ Effort is engineering size (not calendar schedule): **S** ≈ small vertical sli
 
 ---
 
-## 8. Open questions for Morten
+## 8. Resolved Decisions (31 Dec 2026)
 
-1. **First Pro SKU:** which net-new module should be the pilot (policy pack vs analytics portal vs industry adapter)?
-2. **DCO vs CLA:** prefer DCO-only for MIT, or CLA up front for dual-license flexibility?
-3. **License product id / feature naming:** settle `obfy.pro` + `pro.*` feature strings before minting any customer keys.
-4. **HWID:** seat-locked keys from day one, or portable keys first?
-5. **Extension probing default:** keep fully opt-in, or auto-probe `%LOCALAPPDATA%\Obfy\extensions` once Pro exists (still no degrade without key)?
-6. **PE post-processors:** expose `IPePostProcessor` contribution on `IObfuscationExtension` in API 1.1, or keep a separate interface?
-7. **Paddle vs alternatives:** confirm Paddle as the only storefront for v1 commerce.
-8. **Unity Asset Store:** publish MIT UPM only, or hold for a Pro-branded add-on?
+1. **First Pro SKU & demand gate:** The initial paid offer is commercial support (with explicitly budgeted support hours), Artifact-Signed binaries, and invoice/EULA/procurement paperwork (+ **Unity Pro `$79`**). Heavy Pro engine modules (async VM, `Span<T>` NativeOffload v3, offline trial/floating DRM) are built only after **`≥5` qualified leads** (`tally.so/r/e5LP7J`) show what buyers actually ask for.
+2. **DCO vs. CLA:** **DCO-only** for MIT contributions. Single-author git history stays unencumbered, and proprietary code lives exclusively in private `Obfy.Pro`.
+3. **License product ID & feature strings:** Product ID `obfy.pro`; code-feature strings: **`pro.unity`**, **`pro.vm`**, **`pro.native`**, **`pro.drm`** (no `pro.support`, because support is a service SLA rather than a code feature).
+4. **Portable vs. HWID-locked Pro keys:** **Portable keys first** — CI build runners change hardware on every run, so Pro keys must not break on ephemeral runners.
+5. **Extension probing & signature security:** **Never auto-load DLLs from user-writable folders** like `%LOCALAPPDATA%\Obfy\extensions` (DLL-injection vector into a protection tool). Load extensions **only** when explicitly pointed to via `--extensions-dir` or `OBFY_EXTENSIONS_PATH`, and **require Pro extension DLLs to be signed with the vendor key** before loading.
+6. **PE post-processors:** Exposed directly on `IObfuscationExtension` via the optional default method `CreatePePostProcessors(IObfuscationExtensionContext)` in API `1.0.0` (registered alongside `IObfuscator` in `ObfuscationExtensionRegistration`).
+7. **Commerce, signing & compact crypto:** **Paddle only** (`5% + $0.50`, activated after `≥5` qualified leads); Microsoft **Artifact Signing** (`$9.99/mo`, activated after `≥5` leads); compact `OBFYLIC2` signatures use **built-in .NET `ECDsa` P-256 (`ES256`, 64-byte signatures)** (or a vetted library — never hand-rolled crypto).
+8. **Unity, Marketplaces & private repo boundary:** Free MIT `com.obfy.unity` on **OpenUPM** + paid **Unity Pro (`$79`)** on Unity Asset Store; marketplace publisher accounts under **Odinova AS** (VS Marketplace, Open VSX, JetBrains, OpenUPM). Private `Obfy.Pro` consumes `Obfy.Core` **strictly as a NuGet package** (never a source reference or submodule), and Community + Pro ship on **matched version numbers** (`2.4 Community` + `2.4 Pro`).
 
 ---
 

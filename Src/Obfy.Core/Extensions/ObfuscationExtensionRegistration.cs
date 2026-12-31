@@ -1,19 +1,22 @@
 using Autofac;
 using Obfy.Core.Obfuscators;
+using Obfy.Core.Services;
 
 namespace Obfy.Core.Extensions;
 
 /// <summary>
-/// Autofac helpers that register obfuscators contributed by loaded extensions.
+/// Autofac helpers that register obfuscators and PE post-processors contributed by loaded extensions.
 /// Built-in <c>ObfuscationModule</c> registrations are unchanged; call these only when a host
-/// has successfully loaded (and, in a future Pro build, licensed) extensions.
+/// has successfully loaded (and, in a future Pro build, verified the signature and license of) extensions.
 /// </summary>
 public static class ObfuscationExtensionRegistration
 {
     /// <summary>
     /// Registers every obfuscator returned by <see cref="IObfuscationExtension.CreateObfuscators"/>
-    /// as <see cref="IObfuscator"/> for the current container. Duplicate extension ids are skipped
-    /// after the first success so a probe folder cannot register the same package twice.
+    /// as <see cref="IObfuscator"/> and every processor returned by
+    /// <see cref="IObfuscationExtension.CreatePePostProcessors"/> as <see cref="IPePostProcessor"/>
+    /// for the current container. Duplicate extension ids are skipped after the first success so
+    /// a probe folder cannot register the same package twice.
     /// </summary>
     public static IReadOnlyList<IObfuscationExtension> RegisterExtensions(
         ContainerBuilder builder,
@@ -36,9 +39,11 @@ public static class ObfuscationExtensionRegistration
                 continue;
 
             IEnumerable<IObfuscator> obfuscators;
+            IEnumerable<IPePostProcessor> postProcessors;
             try
             {
                 obfuscators = extension.CreateObfuscators(ctx) ?? [];
+                postProcessors = extension.CreatePePostProcessors(ctx) ?? [];
             }
             catch
             {
@@ -52,6 +57,16 @@ public static class ObfuscationExtensionRegistration
 
                 builder.RegisterInstance(obfuscator)
                     .As<IObfuscator>()
+                    .ExternallyOwned();
+            }
+
+            foreach (var processor in postProcessors)
+            {
+                if (processor is null)
+                    continue;
+
+                builder.RegisterInstance(processor)
+                    .As<IPePostProcessor>()
                     .ExternallyOwned();
             }
 

@@ -1,15 +1,16 @@
 using Obfy.Core.Obfuscators;
+using Obfy.Core.Services;
 
 namespace Obfy.Core.Extensions;
 
 /// <summary>
-/// External protection-pass package that can contribute <see cref="IObfuscator"/> instances
-/// (and optional settings/UI descriptors) to the Obfy pipeline.
+/// External protection-pass package that can contribute <see cref="IObfuscator"/> and
+/// <see cref="IPePostProcessor"/> instances (plus optional settings/UI descriptors) to the Obfy pipeline.
 /// <para>
-/// Built-in techniques remain registered by <c>ObfuscationModule</c>. Extensions are opt-in:
-/// hosts discover them with <see cref="ObfuscationExtensionLoader"/> and register the returned
-/// obfuscators with Autofac (see <see cref="ObfuscationExtensionRegistration"/>). The default
-/// CLI/Studio/MSBuild path does not probe the disk for extensions.
+/// Built-in techniques remain registered by <c>ObfuscationModule</c>. Extensions are strictly opt-in:
+/// hosts discover them only from explicit paths via <see cref="ObfuscationExtensionLoader"/> and register
+/// the returned instances with Autofac (see <see cref="ObfuscationExtensionRegistration"/>). The default
+/// CLI/Studio/MSBuild path never auto-probes user-writable directories.
 /// </para>
 /// </summary>
 public interface IObfuscationExtension
@@ -42,4 +43,11 @@ public interface IObfuscationExtension
     /// </summary>
     /// <param name="context">Host services available to the extension (logging today).</param>
     IEnumerable<IObfuscator> CreateObfuscators(IObfuscationExtensionContext context);
+
+    /// <summary>
+    /// Creates optional post-write PE processors contributed by this extension. Called once when
+    /// the host registers the extension; returned instances are registered as <see cref="IPePostProcessor"/>.
+    /// </summary>
+    /// <param name="context">Host services available to the extension (logging today).</param>
+    IEnumerable<IPePostProcessor> CreatePePostProcessors(IObfuscationExtensionContext context) => [];
 }

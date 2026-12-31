@@ -6,6 +6,7 @@ using Obfy.Core.Extensions;
 using Obfy.Core.Models;
 using Obfy.Core.Obfuscators;
 using Obfy.Core.Pipeline;
+using Obfy.Core.Services;
 using Shouldly;
 
 namespace Obfy.Tests.Extensions;
@@ -120,6 +121,25 @@ public class ObfuscationExtensionLoaderTests
         context.ProcessingTimes.ShouldContain(e => e.ObfuscatorName == "SampleNoop");
     }
 
+    [Fact]
+    public void RegisterExtensions_RegistersContributedPePostProcessors_WithoutChangingDefaultModule()
+    {
+        using var baseline = BuildDefaultContainer();
+        var defaultCount = baseline.Resolve<IEnumerable<IPePostProcessor>>().Count();
+
+        var builder = new ContainerBuilder();
+        builder.RegisterGeneric(typeof(NullLogger<>)).As(typeof(ILogger<>)).SingleInstance();
+        builder.RegisterModule<ObfuscationModule>();
+
+        var registered = ObfuscationExtensionRegistration.RegisterExtensions(builder, [new SamplePePostProcessorExtension()]);
+        registered.Count.ShouldBe(1);
+
+        using var container = builder.Build();
+        var processors = container.Resolve<IEnumerable<IPePostProcessor>>().ToList();
+        processors.Count.ShouldBe(defaultCount + 1);
+        processors.ShouldContain(p => p is NoopPePostProcessor && p.Order == 25);
+    }
+
     private sealed class DefaultObfuscationExtensionContextForTests : IObfuscationExtensionContext
     {
         public static DefaultObfuscationExtensionContextForTests Instance { get; } = new();
@@ -142,5 +162,21 @@ public class ObfuscationExtensionLoaderTests
         public Version MinCoreApiVersion => new(99, 0, 0);
         public IReadOnlyList<ObfuscationExtensionSettingDescriptor> Settings => [];
         public IEnumerable<IObfuscator> CreateObfuscators(IObfuscationExtensionContext context) => [];
+    }
+
+    private sealed class SamplePePostProcessorExtension : IObfuscationExtension
+    {
+        public string Id => "obfy.test.pe-post";
+        public string DisplayName => "Sample PE Post-Processor";
+        public Version MinCoreApiVersion => new(1, 0, 0);
+        public IReadOnlyList<ObfuscationExtensionSettingDescriptor> Settings => [];
+        public IEnumerable<IObfuscator> CreateObfuscators(IObfuscationExtensionContext context) => [];
+        public IEnumerable<IPePostProcessor> CreatePePostProcessors(IObfuscationExtensionContext context) => [new NoopPePostProcessor()];
+    }
+
+    private sealed class NoopPePostProcessor : IPePostProcessor
+    {
+        public int Order => 25;
+        public void Process(string pePath, PipelineContext context) { }
     }
 }

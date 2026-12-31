@@ -3,10 +3,10 @@
 **App name:** Obfy  
 **Publisher:** Morten Brudvik  
 **Microsoft Store product ID:** 9NNLPK835QM4  
-**Last updated:** 23 November 2026  
+**Last updated:** 31 December 2026  
 **Web version:** [https://brudvik.com/obfy/privacy](https://brudvik.com/obfy/privacy)
 
-This privacy policy applies to the **Obfy** desktop application distributed through the Microsoft Store (a native WPF shell that shows its window with Microsoft Edge WebView2, and the bundled `obfy` command-line tool). It also covers the command-line tool from NuGet, and the installer on GitHub. It describes what information Obfy processes and how that information is handled, and it describes version 2.0.0.
+This privacy policy applies to the **Obfy** desktop application distributed through the Microsoft Store (a native WPF shell that shows its window with Microsoft Edge WebView2, including Licensing Studio, and the bundled `obfy` command-line tool). It also covers the command-line tool from NuGet, IDE extensions (Visual Studio, JetBrains Rider, VS Code, Unity), and the installer on GitHub. It describes what information Obfy processes and how that information is handled, and it describes version 2.3.0.
 
 Obfy is a local .NET obfuscation tool. It does **not** create accounts, does **not** include advertising, and does **not** send telemetry, analytics, crash reports, or usage data to Morten Brudvik or to any third party. It makes no network requests of its own, and it has no update check and no license check.
 
@@ -32,7 +32,7 @@ Obfy stores the following **locally** so the app can remember your preferences a
 | Optional incremental cache | Next to an output you generate (`*.obfycache`) | Skip unchanged work on later runs. Off by default (`--incremental`). It holds the cache key, a SHA-256 fingerprint of the input, the settings, the Obfy build, and any signing key file or embedded dependency (a hash only, never the signing key itself); the counts of what each protection did; three further counts (symbol-map entries, skipped items, warnings); and the length and SHA-256 fingerprint of the output file and, for a packed output, of the files packing writes beside it (the `.runtimeconfig.json` for a native-packed output; the `.launcher.exe` and its `.runtimeconfig.json` for a portable one), so a later run can tell the output is still the one Obfy wrote. It holds no names, paths, or code, and no symbol map |
 | WebView2 working files | `%LOCALAPPDATA%\Obfy\WebView2\` | Microsoft Edge WebView2's own working files for the app window |
 | Temporary files | `%TEMP%` | Work files while Obfy runs, deleted afterwards (a crash can leave some behind). When a run of several files or a solution replaces files already in its output folder, a hidden `.obfyprev` backup sits beside each until the run has finished |
-| Output you request | Folders you choose | Obfuscated assemblies, optional symbol maps (they list the original name of every renamed symbol, so keep them as private as your source), HTML or JSON reports, and the launcher files that go with a packed output |
+| Output you request | Folders you choose | Obfuscated assemblies, optional symbol maps (they list the original name of every renamed symbol, so keep them as private as your source), optional remapped private Portable PDBs, HTML/JSON/SARIF/CycloneDX reports, offline RSA-3072 keys or `.obfylic` license files generated locally in Licensing Studio, and the launcher files that go with a packed output |
 
 **What the logs contain.** Log files record what Obfy did: when it ran, which obfuscator stages ran and for how long, counts, and exception types. They do **not** record input, output, key, report, or profile file paths, Windows user names, exception messages, file contents, string literals, keys, or passwords, and what the app's window sends to Obfy is logged only by operation name and payload length, never what you typed. At Debug, Information, and Warning levels, core obfuscator logs in `Obfy.Core` can still record type, method, and resource names being processed (Debug and Warning), as well as `watermark.id` when re-watermarking (Information and Warning). The desktop app and the command line each start a new log file every day they run. Obfy keeps the newest 31 of each and deletes older ones. Nothing in them is sent anywhere.
 
@@ -49,7 +49,7 @@ This window was introduced in version 2.0.0. Earlier 1.3.0 releases had a native
 ## Settings, clipboard, and links
 
 - Obfy reads one Windows setting, whether apps should be light or dark, so that its window matches.
-- The only thing Obfy puts on your clipboard is the run log, when you press Copy in the Log tab. It never reads your clipboard.
+- Obfy puts text on your clipboard only when you press a Copy button (for example in the Log tab, Decode trace, About build details, or Licensing Studio). It never reads your clipboard.
 - Obfy opens a web page only for its online guide, and only when you press one of the guide links described next. It starts File Explorer only when you ask it to open the output folder, show a file in its folder, or open the log folder.
 
 ## The online guide

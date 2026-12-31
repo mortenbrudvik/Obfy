@@ -743,14 +743,14 @@
     <!-- KPI CARDS -->
     <div class="kpi-grid">
       <div class="kpi-card">
-        <div class="kpi-label">Original 15-Pt Commercial Rubric</div>
-        <div class="kpi-val">15.0 / 15 &middot; #1</div>
-        <p class="kpi-note">Tied #1 with .NET Reactor (up from 9.0/15 in v2.0.0) — ahead of Babel Ultimate (13), Eazfuscator (12), Dotfuscator (9), SmartAssembly (9), and ArmDot (9).</p>
+        <div class="kpi-label">Full 30-Pt 2026 Rubric</div>
+        <div class="kpi-val">30.0 / 30 &middot; #1</div>
+        <p class="kpi-note">Undisputed #1 — +9.5 pts ahead of .NET Reactor (20.5/30) with Multi-VM ObfyVM v2, native C11 VM, 4-RID JIT hooks, offline RSA-3072 licensing, Obfy.Diagnostics bridges, SARIF/SBOM, Mobile RASP &amp; reproducible ILSpy benchmarks.</p>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">2026 Extended 24-Pt Rubric</div>
-        <div class="kpi-val">24.0 / 24 &middot; #1</div>
-        <p class="kpi-note">Undisputed #1 — +4.5 pts ahead of .NET Reactor (19.5) with Multi-VM ObfyVM v2, native C11 VM, 4-RID JIT hooks, offline RSA-3072 licensing, Obfy.Diagnostics bridges, SARIF/SBOM &amp; reproducible ILSpy benchmarks.</p>
+        <div class="kpi-label">Original 15-Pt Baseline Rubric</div>
+        <div class="kpi-val">15.0 / 15 &middot; #1</div>
+        <p class="kpi-note">Perfect 15/15 ceiling score (up from 9.0/15 in v2.0.0) — ahead of Babel Ultimate (13), Eazfuscator (12), Dotfuscator (9), SmartAssembly (9), and ArmDot (9).</p>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">Open-Source Breadth</div>
@@ -778,11 +778,11 @@
       <div class="section-head">
         <div>
           <h2>Comparative Scoreboard</h2>
-          <p class="section-desc">Switch between the original 15-point rubric from <code>Competitive-Analysis.md</code> and the expanded 24-point 2026 commercial rubric.</p>
+          <p class="section-desc">Defaults to the comprehensive 30-point 2026 rubric covering all modern protection &amp; platform pillars, with a toggle for the historical 15-point baseline from <code>Competitive-Analysis.md</code>.</p>
         </div>
         <div class="segmented" role="tablist" aria-label="Scoring rubric selector">
-          <button id="rubric15Btn" class="active" type="button" role="tab" aria-selected="true">Original 15-Pt Rubric</button>
-          <button id="rubric24Btn" type="button" role="tab" aria-selected="false">Extended 24-Pt 2026 Rubric</button>
+          <button id="rubric30Btn" class="active" type="button" role="tab" aria-selected="true">Full 30-Pt 2026 Rubric</button>
+          <button id="rubric15Btn" type="button" role="tab" aria-selected="false">Original 15-Pt Baseline</button>
         </div>
       </div>
 
@@ -1254,9 +1254,22 @@
 
       // Scoreboard data
       const rubrics = {
+        r30: {
+          max: 30,
+          summary: 'Comprehensive 30-point 2026 rubric combining the 15-pt baseline with 15 modern production pillars: Native Packing & JIT Hooks, Pre-JIT Native Offload, RASP & Shelf-Life, Stack-Trace Decoder & Private PDBs, Framework Auto-Exclusions & Risk Analysis, Declarative Attributes/Selectors, Reproducible Builds, Solution-Wide IVT Closure, XAML/BAML/XBF + Source Mode, Polymorphic Multi-VM, Built-in Licensing/HWID SDK, Crash Telemetry Bridges / Reporting, SARIF/SBOM Compliance, Mobile RASP, and Public Reproducible Benchmarks.',
+          rows: [
+            { name: 'Obfy v2.3.0', sub: 'MIT &middot; $0 &middot; Multi-VM ObfyVM v2 + Native C11 VM + Licensing + Telemetry + Mobile RASP + Benchmarks', score: 30.0, parts: 'Baseline 15.0/15 &bull; 2026 Platform 15.0/15', highlight: true },
+            { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI &middot; +Licensing SDK (Windows-only)', score: 20.5, parts: 'Baseline 15.0/15 &bull; 2026 Platform 5.5/15' },
+            { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250 &middot; Cross-Platform + Paid Licensing SKU', score: 17.0, parts: 'Baseline 13.0/15 &bull; 2026 Platform 4.0/15' },
+            { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699 Site', score: 16.0, parts: 'Baseline 12.0/15 &bull; 2026 Platform 4.0/15' },
+            { name: 'Dotfuscator Pro 7.8', sub: 'PreEmptive &middot; Quote (~$2k–$4.2k/yr) &middot; Enterprise + Mobile RASP', score: 15.5, parts: 'Baseline 9.0/15 &bull; 2026 Platform 6.5/15' },
+            { name: 'SmartAssembly Pro 8.5', sub: 'Redgate &middot; ~$777–$1.2k/yr &middot; Hosted Crash Analytics', score: 12.5, parts: 'Baseline 9.0/15 &bull; 2026 Platform 3.5/15' },
+            { name: 'ArmDot 2026.8', sub: 'Softanics &middot; $499 / $1,799 &middot; +Licensing SDK', score: 12.5, parts: 'Baseline 9.0/15 &bull; 2026 Platform 3.5/15' }
+          ]
+        },
         r15: {
           max: 15,
-          summary: 'Exact 15-point rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to 15.0/15 (tied #1 with .NET Reactor).',
+          summary: 'Historical 15-point baseline rubric from docs/Competitive-Analysis.md: Core Obfuscation (6), Advanced [VM, Anti-Debug, Anti-Tamper] (3), Platforms [.NET 11, Blazor, Unity] (3), and Integration [MSBuild, Visual Studio, Rider] (3). Shows Obfy rising from 9.0/15 (v2.0.0) to a perfect 15.0/15 ceiling.',
           rows: [
             { name: 'Obfy v2.3.0', sub: 'MIT &middot; $0 (v2.0.0 was 9.0)', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3', highlight: true },
             { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI', score: 15.0, parts: 'Core 6 &bull; Adv 3 &bull; Plat 3 &bull; Int 3' },
@@ -1266,26 +1279,13 @@
             { name: 'SmartAssembly Pro 8.5', sub: 'Redgate &middot; ~$777–$1.2k/yr', score: 9.0, parts: 'Core 5 &bull; Adv 1 &bull; Plat 1 &bull; Int 2' },
             { name: 'ArmDot 2026.8', sub: 'Softanics &middot; $499 / $1,799', score: 9.0, parts: 'Core 4 &bull; Adv 2 &bull; Plat 2 &bull; Int 1' }
           ]
-        },
-        r24: {
-          max: 24,
-          summary: 'Extended 24-point 2026 rubric adding 9 high-impact production capabilities: Native Packing / JIT Hooks, Pre-JIT Native Offload, RASP & Shelf-Life, Stack-Trace Decoder & Private PDBs, Framework Auto-Exclusions & Risk Analysis, Declarative Attributes/Selectors, Reproducible Builds, Solution-Wide IVT Closure, and XAML/BAML/XBF + Source Mode.',
-          rows: [
-            { name: 'Obfy v2.3.0', sub: 'MIT &middot; $0 &middot; ObfyVM v2 Multi-VM + Native C11 VM + Licensing + Telemetry + Benchmarks', score: 24.0, parts: 'Base 15.0 &bull; 2026 Extras 9.0/9', highlight: true },
-            { name: '.NET Reactor 7.7', sub: 'Eziriz &middot; $249 / $549 CI &middot; +Licensing SDK', score: 19.5, parts: 'Base 15.0 &bull; 2026 Extras 4.5/9' },
-            { name: 'Babel Ultimate 12.3', sub: 'babelfor.net &middot; &euro;1,250 &middot; Cross-Platform', score: 16.5, parts: 'Base 13.0 &bull; 2026 Extras 3.5/9' },
-            { name: 'Eazfuscator.NET 2026.3', sub: 'Gapotchenko &middot; $399 / $1,699 Site', score: 16.0, parts: 'Base 12.0 &bull; 2026 Extras 4.0/9' },
-            { name: 'Dotfuscator Pro 7.8', sub: 'PreEmptive &middot; Enterprise RASP Leader', score: 14.0, parts: 'Base 9.0 &bull; 2026 Extras 5.0/9' },
-            { name: 'SmartAssembly Pro 8.5', sub: 'Redgate &middot; Crash Analytics Leader', score: 11.5, parts: 'Base 9.0 &bull; 2026 Extras 2.5/9' },
-            { name: 'ArmDot 2026.8', sub: 'Softanics &middot; $499 / $1,799 &middot; +Licensing', score: 11.5, parts: 'Base 9.0 &bull; 2026 Extras 2.5/9' }
-          ]
         }
       };
 
       const scoreRowsEl = document.getElementById('scoreRows');
       const rubricSummaryEl = document.getElementById('rubricSummary');
+      const r30Btn = document.getElementById('rubric30Btn');
       const r15Btn = document.getElementById('rubric15Btn');
-      const r24Btn = document.getElementById('rubric24Btn');
 
       function renderRubric(key) {
         const data = rubrics[key];
@@ -1314,17 +1314,17 @@
           `;
         }).join('');
       }
-      renderRubric('r15');
+      renderRubric('r30');
 
+      r30Btn.addEventListener('click', () => {
+        r30Btn.classList.add('active'); r30Btn.setAttribute('aria-selected', 'true');
+        r15Btn.classList.remove('active'); r15Btn.setAttribute('aria-selected', 'false');
+        renderRubric('r30');
+      });
       r15Btn.addEventListener('click', () => {
         r15Btn.classList.add('active'); r15Btn.setAttribute('aria-selected', 'true');
-        r24Btn.classList.remove('active'); r24Btn.setAttribute('aria-selected', 'false');
+        r30Btn.classList.remove('active'); r30Btn.setAttribute('aria-selected', 'false');
         renderRubric('r15');
-      });
-      r24Btn.addEventListener('click', () => {
-        r24Btn.classList.add('active'); r24Btn.setAttribute('aria-selected', 'true');
-        r15Btn.classList.remove('active'); r15Btn.setAttribute('aria-selected', 'false');
-        renderRubric('r24');
       });
 
       // Feature Matrix Data

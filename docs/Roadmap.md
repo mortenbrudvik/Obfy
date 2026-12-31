@@ -10,6 +10,8 @@ A strategic development plan. Pipeline protection through **2.1.0** — includin
 
 **Target:** Cover typical obfuscation needs with protection that survives casual decompilation (ILSpy / dnSpy / de4dot-class tools), without claiming confidentiality or virtualization-grade resistance.
 
+**Commercial (open-core) direction:** Obfy stays 100% MIT. A future paid edition adds **net-new** modules only from a private `Obfy.Pro` repo, loaded through the opt-in `Obfy.Core.Extensions` contract and unlocked with offline keys (dogfooding `Obfy.Licensing`). See [Open-Core-Architecture.md](Open-Core-Architecture.md).
+
 ---
 
 ## Current position

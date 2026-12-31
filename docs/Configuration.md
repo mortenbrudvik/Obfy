@@ -24,7 +24,8 @@ Complete JSON configuration schema for Obfy.
   "signing": { "enabled": false, "keyFile": null, "passwordEnvironmentVariable": null },
   "incremental": { "enabled": false },
   "packing": { "enabled": false, "rid": "win-x64", "hostPath": null, "selfContained": false, "singleFileBundle": false, "polymorphicKeySchedule": false, "runtimeRoot": null },
-  "virtualization": { "enabled": false, "maxMethods": 32, "nativeVm": false, "targetMode": "All" },
+  "virtualization": { "enabled": false, "vmInstances": 1, "maxMethods": 32, "nativeVm": false, "targetMode": "All" },
+  "licensing": { "enabled": false, "publicKeyPem": null, "publicKeyFile": null, "expectedProduct": null, "licenseFile": "license.obfylic", "enforceHardwareId": false, "hardwareSalt": null, "failCallback": null },
   "reproducible": false,
   "seed": null,
   "postBuildEnabled": false
@@ -133,7 +134,8 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
       "addSuppressIldasmAttribute": true,
       "addDecoyAttributes": true,
       "junkTypeCount": 5,
-      "junkMethodsPerType": 3
+      "junkMethodsPerType": 3,
+      "polymorphicConfusion": true
     },
     "rasp": {
       "debugCallback": null,
@@ -141,6 +143,7 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
       "expirationCallback": null,
       "expirationWarningCallback": null,
       "suppressDefaultAction": false,
+      "enableMobileRasp": false,
       "expirationDateUtc": null,
       "expirationWarningDays": 0,
       "checkExpirationAtEntryPoint": true,
@@ -228,9 +231,21 @@ The following block is a grammar of keys and enum values, not a valid `obfy.json
 
   "virtualization": {
     "enabled": false,
+    "vmInstances": 1,
     "maxMethods": 32,
     "nativeVm": false,
     "targetMode": "All | AttributedOnly"
+  },
+
+  "licensing": {
+    "enabled": false,
+    "publicKeyPem": null,
+    "publicKeyFile": null,
+    "expectedProduct": null,
+    "licenseFile": "license.obfylic",
+    "enforceHardwareId": false,
+    "hardwareSalt": null,
+    "failCallback": null
   },
 
   "reproducible": false,

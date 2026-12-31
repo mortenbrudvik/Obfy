@@ -46,8 +46,7 @@ obfy Assembly-CSharp.dll -c obfy.json -o Build/Obfuscated/
 
 ## Limits
 
-- Do not claim IL2CPP “protection” beyond renaming/strings that survive `global-metadata.dat`.
-- Test a Development Player after obfuscation; reflection-heavy plugins often need extra exclusions.
-- This is a recipe, not a Unity Editor plugin.
+- Do not claim IL2CPP “protection” beyond renaming/strings/static-VM/MBA transforms that survive `global-metadata.dat` and C++ compilation.
+- Test a Development Player after obfuscation; reflection-heavy plugins or third-party assets may still need extra exclusions (run `obfy analyze` or `obfy trace` to generate a lockfile).
 
-**Tested:** `UnitySampleTests` builds a committed stub assembly with `UnityEngine` types, obfuscates with `examples/unity/obfy.json`, keeps `MonoBehaviour`, and invokes an excluded entry type. Editor plugin and a real Development Player are still out of scope.
+**Tested:** `UnityPackageTests` compiles `Src/Obfy.Unity` (`Obfy.Unity.Runtime` + `Obfy.Unity.Editor`) via Roslyn and verifies build hooks, settings serialization, stripped attributes, and `link.xml` merging in CI; `UnitySampleTests` obfuscates a stub assembly with `UnityEngine` types, preserves `MonoBehaviour`, and runs an excluded entry type. Hosted Unity Editor Development Player cloud runners remain external.

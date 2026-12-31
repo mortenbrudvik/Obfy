@@ -12,18 +12,19 @@ Obfy applies techniques in a specific order (priority):
 | 10 | String Encryption | Salted ARX / AES-256 string encryption, caller-derived salts, optional `inlineStrings` / `unmanagedStrings` / `cacheStrings` |
 | 11 | Constant Encryption | Stateless 4-round ARX (`Xor`) or `.cctor`-cached (`Aes256`) constants + opt-in Int32 binary arithmetic MBA & Int32/Int64 constant-splitting MBA |
 | 15 | Resource Encryption | Encrypted embedded resources with hashed names, per-resource keys, and `OBF-016` key bridge |
+| 16 | License Enforcement | Opt-in offline RSA-3072 `.obfylic` enforcement (`Obfy.Licensing` + `[ObfyRequireLicense]`): injects a self-contained XOR-masked-public-key verifier with zero runtime dependency on `Obfy.Licensing.dll` |
 | 17 | Shelf-Life / Expiration | Opt-in UTC expiration & 24h clock-rollback checks (`protection.rasp.expirationDateUtc`) + warning & expiration RASP callbacks across all 4 profiles |
-| 18 | Anti-Debug | Targeted cross-platform debugger/profiler/hook checks (500ms throttle), opt-in `antiDebugStealth`, and RASP `debugCallback` |
+| 18 | Anti-Debug | Targeted cross-platform debugger/profiler/hook checks (500ms throttle), opt-in `antiDebugStealth`, opt-in `enableMobileRasp` (Android/iOS root/jailbreak + `/proc/self/maps` Frida/Magisk/Xposed/Substrate), and RASP `debugCallback` |
 | 19 | Anti-Dump | Expanded PE header wipe; atomic `dbghelp`/`dbgcore` `MiniDumpWriteDump` patch; Windows process DACL hardening (`advapi32!SetSecurityInfo`) & `SetErrorMode` (Windows x86/x64/ARM64) |
-| 20 | Anti-Decompiler | Live-method `Filter`/`endfilter` IL + dead `Switch` loops, junk types, SuppressIldasm, decoy attributes |
+| 20 | Anti-Decompiler | Live-method `Filter`/`endfilter` IL + dead `Switch` loops with 5-family `polymorphicConfusion` MBA/modular opaque predicates, junk types, SuppressIldasm, decoy attributes |
 | 21 | Watermark | Pinned `WatermarkAttribute` or opt-in `steganographic` HMAC-SHA256 `HasFieldRVA` blob |
 | 22 | Anti-Tamper | Per-build marker, metadata/RVA patch, Authenticode-safe SHA-256, `OBF-016` bridge, opt-in `verifyInMemoryIl`, and RASP `tamperCallback` |
-| 23 | Native Offload | Opt-in pre-JIT IL-to-x64/ARM64 leaf compiler (Win64 + SysV AMD64 + AAPCS64, integer & scalar `float`/`double`) with encrypted `HasFieldRVA` + `W^X` `calli` stubs (`Default` profile only) |
-| 24 | Virtualization | Tier-3+ polymorphic IL VM (125 opcodes, `.ctor`, `Nullable<T>`, `nint`, open generics, `filter` EH, rolling keystream) across all 4 profiles + opt-in native-hosted C11 VM (`vm_core.c` / `ONV1` AES-GCM) |
+| 23 | Native Offload (`v2`) | Opt-in pre-JIT IL-to-x64/ARM64 leaf compiler (Win64 + SysV AMD64 + AAPCS64: integer, scalar `float`/`double`, unmanaged pointers `byte*`/`int*`/`long*`/`double*`/`void*`, and GC-pinned managed `ref`/`out` primitive params) with encrypted `HasFieldRVA` + `W^X` `calli` stubs (`Default` profile only) |
+| 24 | Virtualization (`ObfyVM v2`) | Polymorphic Multi-VM (`vmInstances: 1–4` independent per-build ISAs, 125 opcodes, `.ctor`, `Nullable<T>`, `nint`, open generics, `filter` EH, rolling keystream) across all 4 profiles + opt-in native-hosted C11 VM (`vm_core.c` / `ONV1` AES-GCM) |
 | 25 | Method Encryption | v2 CSPRNG ARX stream cipher (including generic types/methods) + encrypted RVA table + scrubbing + opt-in `lazyMethodEncryption` / 4-RID `jitHookMethodEncryption` |
 | 30 | Control Flow | Shuffled `OpCodes.Switch` + XOR-delta transitions + EH-internal flattening + opaque predicates + opt-in `outlineMethods` |
 | 40 | Reference Proxy | Masked `_ftn`/`_fm` pointer tables, `newobj` factories, arg permutation/dummy args, `.cctor`-safe dispersal |
-| 50 | Symbol Renaming | Identifiers + generic params + opt-in `overloadInduction`, `renameEntryPoint`, `renameInternalVirtuals`, `rewriteXaml` (BAML/`.xaml`/WinUI `.xbf` v2); `autoDetectFrameworks`, `[InternalsVisibleTo]` closure, Webcil + Unity `link.xml` |
+| 50 | Symbol Renaming | Identifiers + generic params + opt-in `overloadInduction`, `renameEntryPoint`, `renameInternalVirtuals`, `rewriteXaml` (BAML/`.xaml`/WinUI `.xbf` v2); `autoDetectFrameworks` (incl. Dapper, Godot, Refit, MassTransit, FluentValidation), `[InternalsVisibleTo]` closure, `obfy trace` lockfiles, Webcil + Unity `link.xml`, and ReadyToRun (`RTR\0`) stale-header stripping |
 | 90 | Metadata Removal | Debug info, 14 attributes, split `stripNullabilityAttributes`, opt-in assembly/param/pruning, remapped private Portable PDBs (`emitPrivatePdb`), `stripObfyAttributes` + `antiMetadataAnalysis` |
 
 **Encryption is obfuscation, not confidentiality.** String, constant, resource, method-IL, native-offload, virtualization, and packing “encryption” embed the key or interpreter in the output. Multi-RID packing hides the managed PE on disk inside an AES-256-GCM overlay with an encrypted embedded `BOOTSTRAP`; the decryption key shares still live in the binary. Anyone who runs or inspects the binary can recover IL or native code. Do not ship real secrets (API keys, tokens, credentials) inside an assembly and rely on Obfy to keep them secret.
@@ -1048,7 +1049,16 @@ Packing hides the managed PE on disk; the decryption key shares live in the bina
 
 Packing requires an entry point; class libraries fail the run. Native hosts require a payload targeting **.NET 8 or later** (`Microsoft.NETCore.App`); .NET Framework, .NET Standard, and older .NET Core assemblies fail before any file is changed (use `portable` or retarget). Source inputs skip packing with a warning. `NativeAot`, `UnityIl2Cpp`, and `BlazorWasm` turn packing off with a warning. Closed-set / solution / multi-assembly runs pack each entry-point output and leave libraries managed. Merge packs the merged entry-point assembly. Signing hashes the managed PE **before** pack, so native binaries are not strong-named. Runtimeconfig TFM prefers the assembly `TargetFrameworkAttribute` (then the input sibling JSON), otherwise the Obfy process version.
 
+### ReadyToRun (`RTR\0`) Inspection & Stale-Header Stripping
+
+ReadyToRun (R2R) assemblies embed precompiled native code inside the PE `ManagedNativeHeader`. If an obfuscated assembly retains a stale R2R header, the CLR can execute the precompiled unobfuscated native image instead of the obfuscated IL. `ReadyToRunInspector` automatically detects `RTR\0` headers in `AssemblyProcessor`, emits a clear report warning, and deterministically clears the stale `ManagedNativeHeader` directory so the CLR always JIT-compiles the protected IL.
+
+### Offline Software Licensing (`Obfy.Licensing`)
+
+`LicenseEnforcementObfuscator` (`ObfuscationPhase.LicenseEnforcement = 16`) reads `[ObfyRequireLicense(Feature = ...)]` attributes and `licensing.*` config settings, injects a self-contained RSA-3072-SHA256 `.obfylic` verifier with an XOR-masked public key directly into the protected assembly (zero runtime dependency on `Obfy.Licensing.dll`), and triggers `ObfyRaspEvent.LicenseInvalid` callbacks on invalid/expired/HWID-mismatched licenses. Subsequent passes (String Encryption, Control Flow, Symbol Renaming) harden the injected gate automatically.
+
 ## See Also
 
 - [Configuration](Configuration.md) - Full settings reference
-- [Advanced](Advanced.md) - Exclusions and best practices
+- [Advanced](Advanced.md) - Exclusions, `obfy trace`, `Obfy.Diagnostics`, and best practices
+- [Benchmark Report](Benchmark-Report.html) - Reproducible ILSpy 11.2 decompiler-resistance & performance suite

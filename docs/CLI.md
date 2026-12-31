@@ -9,7 +9,9 @@ Install the CLI as a .NET tool (`dotnet tool install --global Obfy`) or via the 
 ```
 obfy <input>... [options]
 obfy analyze <input>... [options]
+obfy trace <input>... [options]
 obfy decode-trace --map <path>... [options]
+obfy license <keygen|sign|verify|hwid> [options]
 obfy config generate [options]
 obfy config wizard [options]
 ```
@@ -63,7 +65,7 @@ obfy <input>... [options]
 | `--internalize` | | When merging: make merged types internal. `--internalize false` keeps them public. Only applied when typed: without it, `assemblyMerge.internalize` from the `-c` file is used, and `true` when there is no file | On (when merging) |
 | `--map <file>` | | Output symbol mapping to file. The path must not be a file the run reads or writes (see [Map and report paths](#map-and-report-paths)) | None |
 | `--private-pdb <dir>` | | Emit remapped private Portable PDBs (`<AssemblyName>.pdb`) into `<dir>` when a sibling input `.pdb` is present, keeping only a filename-only CodeView record in the public PE | None |
-| `--report <file>` | | Generate an obfuscation report (HTML or JSON based on extension). A multi-file run includes every successful file. The same rule as `--map` applies to the path | None |
+| `--report <file>` | | Generate an obfuscation report: HTML (`.html`), JSON (`.json`), **SARIF 2.1.0** (`.sarif`, GitHub Code Scanning compatible), or **CycloneDX 1.5 JSON SBOM** (`.cdx.json`) based on extension. A multi-file run includes every successful file. The same rule as `--map` applies to the path | None |
 | `--analyze` | | Run pre-flight framework auto-detection and reflection compatibility risk analysis without modifying outputs (writes JSON when `--report <file>.json` is passed, otherwise text) | Off |
 | `--rasp-debug-callback <method>` | | Static RASP callback method (`Namespace.Type.Method` or `Type.Method`) invoked on anti-debug detection (also enables `protection.antiDebug`) | None |
 | `--rasp-tamper-callback <method>` | | Static RASP callback method invoked on anti-tamper detection (also enables `protection.antiTamper.enabled`) | None |
@@ -82,9 +84,9 @@ obfy <input>... [options]
 - **Strings & constants:** `stringEncryption.inlineStrings`, `stringEncryption.cacheStrings`, `stringEncryption.unmanagedStrings`, `constantEncryption.enableMbaExpressions`, encryption algorithms, `minStringLength`, thresholds.
 - **Control flow:** `controlFlow.outlineMethods`, mode, intensity.
 - **Symbol renaming:** `symbolRenaming.preserveXaml`, `symbolRenaming.rewriteXaml`, `symbolRenaming.overloadInduction`, `symbolRenaming.renameEntryPoint`, `symbolRenaming.renameInternalVirtuals`, `symbolRenaming.autoDetectFrameworks`, `symbolRenaming.preserveInternalsVisibleTo`, naming mode.
-- **Protection & RASP:** `protection.antiDebugStealth`, `protection.antiMetadataAnalysis`, `protection.antiTamper.verifyInMemoryIl`, `protection.lazyMethodEncryption`, `protection.jitHookMethodEncryption`, `protection.nativeOffload`, `protection.nativeOffloadAbi` (`All` | `Win64` | `SysVAmd64` | `Arm64`), `protection.nativeOffloadTargetMode`, `protection.methodEncryptionTargetMode`, `protection.rasp.expirationWarningCallback`, `protection.rasp.expirationWarningDays`, `protection.rasp.checkExpirationAtEntryPoint`, `protection.rasp.checkExpirationAtModuleInitializer`, `protection.rasp.checkClockRollback`, nested anti-decompiler junk counts.
+- **Protection, RASP & Licensing:** `protection.antiDebugStealth`, `protection.antiMetadataAnalysis`, `protection.antiDecompiler.polymorphicConfusion`, `protection.antiTamper.verifyInMemoryIl`, `protection.lazyMethodEncryption`, `protection.jitHookMethodEncryption`, `protection.nativeOffload`, `protection.nativeOffloadAbi` (`All` | `Win64` | `SysVAmd64` | `Arm64`), `protection.nativeOffloadTargetMode`, `protection.methodEncryptionTargetMode`, `protection.rasp.enableMobileRasp`, `protection.rasp.expirationWarningCallback`, `protection.rasp.expirationWarningDays`, `protection.rasp.checkExpirationAtEntryPoint`, `protection.rasp.checkExpirationAtModuleInitializer`, `protection.rasp.checkClockRollback`, `licensing.*` (`enabled`, `publicKeyPem`, `publicKeyFile`, `expectedProduct`, `licenseFile`, `enforceHardwareId`, `hardwareSalt`, `failCallback`), nested anti-decompiler junk counts.
 - **Metadata & watermark:** `metadata.removeAttributes`, `metadata.stripDocumentation`, `metadata.stripAssemblyMetadata`, `metadata.stripParameterNames`, `metadata.pruneUnusedMetadata`, `metadata.stripNullabilityAttributes`, `metadata.stripObfyAttributes`, `watermark.steganographic` (CLI only exposes `--watermark-id`, `--strip-metadata`, and `--private-pdb`).
-- **Packing, virtualization & rules:** `packing.enabled`, `packing.rid` (`win-x64` | `win-arm64` | `linux-x64` | `osx-arm64` | `portable`), `packing.hostPath`, `packing.selfContained`, `packing.singleFileBundle`, `packing.runtimeRoot`, `signing`, `runtimeProfile`, `dependencyEmbedding`, `inclusions` (incl. `inclusions.rules`), `exclusions` (incl. `exclusions.rules`), `virtualization.maxMethods`, `virtualization.targetMode`, and cache behavior (`--virtualize` and `--incremental` only toggle enabled on). There is no `--pack` or `--single-file-bundle` CLI flag.
+- **Packing, virtualization & rules:** `packing.enabled`, `packing.rid` (`win-x64` | `win-arm64` | `linux-x64` | `osx-arm64` | `portable`), `packing.hostPath`, `packing.selfContained`, `packing.singleFileBundle`, `packing.runtimeRoot`, `signing`, `runtimeProfile`, `dependencyEmbedding`, `inclusions` (incl. `inclusions.rules`), `exclusions` (incl. `exclusions.rules`), `virtualization.vmInstances` (`1–4` Multi-VM), `virtualization.maxMethods`, `virtualization.targetMode`, and cache behavior (`--virtualize` and `--incremental` only toggle enabled on). There is no `--pack` or `--single-file-bundle` CLI flag.
 
 **Packing output & sidecars:** `packing.enabled` defaults to `win-x64`, replacing the obfuscated PE with a native CLR-host stub and `{name}.runtimeconfig.json`. Other native RIDs (`win-arm64`, `linux-x64`, `osx-arm64`) emit native hosts for that target; POSIX targets (`linux-x64`, `osx-arm64`) produce **extensionless** binaries (cross-packing from Windows logs a `chmod +x` reminder). Setting `packing.selfContained: true` configures the native host to resolve a bundled .NET runtime strictly from app-local locations (app directory or `runtime/` subfolder) and fail closed rather than using a machine-wide runtime; adding `packing.singleFileBundle: true` embeds the compressed, SHA-256-authenticated runtime archive (`OBB1`/`OBR1`) directly inside the native executable and extracts it once on first launch to a content-addressed local cache. Set `packing.polymorphicKeySchedule: true` (or `--polymorphic-host`) to embed a unique per-build 64-byte ARX/S-box key-schedule program authenticated in AES-256-GCM AAD. Set `packing.rid` to `portable` for the compressed, AES-256-GCM encrypted, 5-stage self-obfuscated managed `{name}.launcher.exe` sidecar. Closed-set / solution / `obfy A.dll B.dll` packs each entry-point output.
 
@@ -112,7 +114,37 @@ obfy analyze <input>... [options]
 | `--format <fmt>` | `-f` | Output format: `text` or `json` | `text` |
 | `--output <file>` | `-o` | Write analysis report to file instead of stdout | Stdout |
 
-Reports auto-detected frameworks (EF Core, ASP.NET Core MVC/Web API, SignalR, MessagePack/MemoryPack/ProtoBuf/gRPC/DataContract/XmlSerializer, MediatR, AutoMapper, Orleans, LINQ expression trees, Avalonia UI) alongside `High`/`Medium`/`Info` reflection risks and suggested exclusion patterns. You can also invoke the same scan from the root command via `obfy <input>... --analyze`.
+Reports auto-detected frameworks (EF Core, ASP.NET Core MVC/Web API, SignalR, MessagePack/MemoryPack/ProtoBuf/gRPC/DataContract/XmlSerializer, MediatR, AutoMapper, Orleans, Dapper, Godot C#, Refit, MassTransit, FluentValidation, LINQ expression trees, Avalonia UI) alongside `High`/`Medium`/`Info` reflection risks and suggested exclusion patterns. You can also invoke the same scan from the root command via `obfy <input>... --analyze`.
+
+### trace
+
+Generate a deterministic zero-breakage exclusion lockfile (`obfy.exclusions.lock.json`) by combining static framework auto-detection, reflection risk analysis, and optional live command execution (`--exec`).
+
+```bash
+obfy trace <input>... [options]
+```
+
+**Options:**
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `--out <file>` | Write the deterministic exclusion lockfile JSON | `obfy.exclusions.lock.json` |
+| `--merge-config <file>` | Merge discovered exclusions directly into an existing `obfy.json` | None |
+| `--exec <command>` | Optional test/smoke command to run while tracing runtime reflection targets | None |
+| `--json` | Emit summary output as JSON | Off |
+
+### license
+
+100% offline, MIT-licensed asymmetric RSA-3072 software licensing (`Obfy.Licensing`) — generate keypairs, sign `.obfylic` tokens, verify tokens offline, and compute salted machine hardware IDs.
+
+```bash
+obfy license keygen [--bits 2048|3072|4096] [--out-private <file>] [--out-public <file>]
+obfy license sign --private-key <file> --product <name> --customer <name> [--email <addr>] [--expires <iso-utc>] [--max-major <n>] [--feature <name>...] [--hwid <id>] [--out <file>]
+obfy license verify --token <token-or-file> --public-key <file> [--product <name>] [--feature <name>] [--enforce-hwid] [--salt <salt>]
+obfy license hwid [--salt <salt>]
+```
+
+Pair signed `.obfylic` tokens with `[ObfyRequireLicense]` (from `Obfy.Attributes`) and `licensing.*` in `obfy.json` to inject self-contained XOR-masked-public-key enforcement gates with zero runtime dependency on `Obfy.Licensing.dll`. The Windows Desktop app also includes a visual **Licensing Studio** for all four operations.
 
 ### decode-trace
 

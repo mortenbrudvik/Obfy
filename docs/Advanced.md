@@ -468,9 +468,48 @@ The obfuscated code gets bundled into the single-file output.
 </Target>
 ```
 
+## Production Diagnostics, Telemetry Bridges & Compliance (`v2.3.0`)
+
+### Exclusion Lockfiles (`obfy trace`)
+
+Generate a deterministic, zero-breakage exclusion lockfile combining framework auto-detection (EF Core, ASP.NET Core, SignalR, gRPC/Protobuf, MessagePack, MediatR, AutoMapper, Orleans, Dapper, Godot C#, Refit, MassTransit, FluentValidation, LINQ, Avalonia) and reflection risk analysis:
+
+```bash
+obfy trace MyApp.sln --out obfy.exclusions.lock.json
+# Or merge discovered exclusions directly into obfy.json:
+obfy trace MyApp.sln --merge-config obfy.json
+```
+
+### Zero-Touch Crash Telemetry Bridges (`Obfy.Diagnostics`)
+
+Install `Obfy.Diagnostics` (`netstandard2.0` + `net10.0`, zero external dependencies) to protect symbol maps at rest in AES-256-GCM + PBKDF2-SHA256 `OBFYMAP1` vaults (`ObfySymbolMapVault`) and decode obfuscated production stack traces automatically inside your telemetry pipeline:
+
+- `ObfySentryBridge` (Sentry `BeforeSend`)
+- `ObfyAppInsightsBridge` (Azure Application Insights `ITelemetryProcessor`)
+- `ObfyDatadogBridge` (Datadog APM error events)
+- `ObfyOpenTelemetryBridge` (OpenTelemetry `Activity` / exception attributes)
+
+### Compliance Audit Reports (SARIF 2.1.0 & CycloneDX 1.5 SBOM)
+
+```bash
+# GitHub Code Scanning / Security tab (SARIF 2.1.0)
+obfy MyApp.dll -o dist/ --report audit.sarif
+
+# CycloneDX 1.5 JSON SBOM with SHA-256 digests and protection posture
+obfy MyApp.dll -o dist/ --report sbom.cdx.json
+```
+
+Both formats are also available directly from **Results → Export report…** in the Windows desktop app.
+
+### Free Offline RSA-3072 Software Licensing (`Obfy.Licensing`)
+
+Use `obfy license` (`keygen`, `sign`, `verify`, `hwid`), the Desktop **Licensing Studio**, and `[ObfyRequireLicense(Feature = "pro")]` to enforce offline RSA-3072 `.obfylic` licenses with optional UTC expiry, `maxMajorVersion`, feature flags, and salted machine HWID binding — with zero SaaS dependency and zero runtime dependency on `Obfy.Licensing.dll`.
+
 ## Integration with Build Systems
 
 ### MSBuild
+
+Use the **`Obfy.MSBuild`** `PackageReference` (`Src/Obfy.MSBuild`), or add an explicit target:
 
 ```xml
 <Target Name="Obfuscate" AfterTargets="Build" Condition="'$(Configuration)' == 'Release'">
@@ -480,28 +519,19 @@ The obfuscated code gets bundled into the single-file output.
 
 ### GitHub Actions
 
+Use the built-in cross-platform composite GitHub Action ([`action.yml`](../action.yml), see [GitHub-Action.md](GitHub-Action.md)):
+
 ```yaml
 - uses: actions/setup-dotnet@v4
   with:
     dotnet-version: '10.x'
-- name: Build and Obfuscate
-  run: |
-    dotnet build -c Release
-    dotnet tool install --global Obfy
-    mkdir -p dist
-    cp -r bin/Release/net10.0/* dist/
-    obfy dist/MyApp.dll -l standard -o dist/
-```
-
-Obfy writes only the protected assembly (plus a `.runtimeconfig.json` when `packing.enabled` is set), so keep sidecar `.runtimeconfig.json`, `.deps.json`, and dependency files alongside the output (as shown above, or copy them after `-o dist/`). Use `-l standard` on Linux (or disable `methodEncryption` and `antiDump` in `obfy.json`), because `-l aggressive` enables Windows-only `kernel32` protections whose encrypted method bodies stay undecrypted off Windows.
-
-### Azure DevOps
-
-```yaml
-- script: |
-    dotnet tool install --global Obfy
-    obfy $(Build.ArtifactStagingDirectory)/*.dll -o $(Build.ArtifactStagingDirectory)/protected/
-  displayName: 'Obfuscate assemblies'
+- uses: mortenbrudvik/Obfy@v2
+  with:
+    input: bin/Release/net10.0/MyApp.dll
+    output: dist/
+    level: standard
+    reproducible: 'true'
+    report: artifacts/audit.sarif
 ```
 
 ## See Also
@@ -509,3 +539,4 @@ Obfy writes only the protected assembly (plus a `.runtimeconfig.json` when `pack
 - [CLI Reference](CLI.md) - Command-line options
 - [Configuration](Configuration.md) - Full settings reference
 - [Techniques](Techniques.md) - How each technique works
+- [Benchmark Report](Benchmark-Report.html) - Reproducible ILSpy 11.2 decompiler-resistance & performance suite

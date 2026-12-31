@@ -220,11 +220,11 @@ public sealed class BoundedPathProbeTests
             fileExists: _ => true);
 
         var workers = Enumerable.Range(0, 8)
-            .Select(_ => Task.Run(() =>
+            .Select(_ => Task.Factory.StartNew(() =>
             {
                 for (var i = 0; i < 100; i++)
                     probe.FileExists(@"C:\concurrent\probe.dll").ShouldBeTrue();
-            }));
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default));
 
         await Task.WhenAll(workers).WaitAsync(TimeSpan.FromSeconds(30));
     }

@@ -77,7 +77,7 @@ jobs:
 
     - name: Test
       run: >
-        dotnet test Obfy.sln --no-build -c Release
+        dotnet test Obfy.sln --no-build -c Release -m:1
         --filter "Category!=UI&Category!=Platform"
         --verbosity normal
 

@@ -16,7 +16,7 @@ namespace Obfy.App.Tests.Features;
 /// </summary>
 public sealed class OutputHandlersRunBlockedTests : IDisposable
 {
-    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(10);
+    private static readonly TimeSpan Guard = TimeSpan.FromSeconds(30);
 
     private readonly string _root = Path.Combine(Path.GetTempPath(), $"OutputBlocked_{Guid.NewGuid():N}");
     private readonly FakeSettings _settings = new();

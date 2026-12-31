@@ -1159,7 +1159,7 @@
               <tr>
                 <td class="feat-name">Modern .NET 8–11 app, strong VM + JIT hooks, $0 budget</td>
                 <td><span class="pill yes">Obfy</span></td>
-                <td>Native C11 VM, 4-RID JIT hooks, RASP, private PDBs, Reflection Risk Analyzer, MIT license.</td>
+                <td><code>ObfyVM v2</code> Multi-VM + native C11 VM, 4-RID JIT hooks, <code>NativeOffload v2</code>, RASP, private PDBs, Reflection Risk Analyzer, MIT license.</td>
               </tr>
               <tr>
                 <td class="feat-name">Linux / macOS CI with native packing &amp; reproducible builds</td>
@@ -1169,7 +1169,7 @@
               <tr>
                 <td class="feat-name">Windows ISV needing offline RSA-3072 licensing + VS/Rider UI</td>
                 <td><span class="pill yes">Obfy</span> or .NET Reactor</td>
-                <td>Obfy ships free MIT <code>Obfy.Licensing</code> (RSA-3072, HWID, features, obfuscated gates, <code>obfy license</code> CLI) + VS &amp; Rider plugins at $0; pick Reactor if you want commercial vendor SLA.</td>
+                <td>Obfy ships free MIT <code>Obfy.Licensing</code> (RSA-3072, HWID, features, obfuscated gates, <code>obfy license</code> CLI &amp; visual Desktop <strong>Licensing Studio</strong>) + VS &amp; Rider plugins at $0; pick Reactor if you want commercial vendor SLA.</td>
               </tr>
               <tr>
                 <td class="feat-name">Blazor WASM / NativeAOT / WinUI 3 / WPF BAML</td>
@@ -1480,7 +1480,7 @@
 
         // RASP & DIAGNOSTICS
         { cat: 'enterprise', name: 'Application-Aware RASP Callbacks', cells: [
-          ['yes', 'Yes', '[ObfyRaspCallback] + protection.rasp for Debug/Tamper/Expiry'],
+          ['yes', 'Yes', '[ObfyRaspCallback] + protection.rasp for Debug/Tamper/Expiry/LicenseInvalid'],
           ['no', '—'],
           ['no', '—'],
           ['no', '—'],

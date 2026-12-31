@@ -49,6 +49,7 @@ public sealed class ProtectionSession
         new("signing"),
         new("packing", GatedByProfile: true),
         new("incremental"),
+        new("reproducible"),
     ];
 
     private readonly object _gate = new();
@@ -162,18 +163,29 @@ public sealed class ProtectionSession
                 working.Protection.MethodEncryption = true;
             }
 
-            // The stealth anti-debug rule: stealth mode needs anti-debug on, and turning anti-debug off clears stealth mode.
-            // A patch that touches antiDebug.enabled decides; otherwise antiDebugStealth pulls it on.
+            // The stealth/mobile-RASP anti-debug rule: both need anti-debug on, and turning anti-debug off clears both.
             if (patch.ContainsKey("antiDebug.enabled") && !working.Protection.AntiDebug)
+            {
                 working.Protection.AntiDebugStealth = false;
-            else if (working.Protection.AntiDebugStealth)
+                working.Protection.Rasp.EnableMobileRasp = false;
+            }
+            else if (working.Protection.AntiDebugStealth || working.Protection.Rasp.EnableMobileRasp)
+            {
                 working.Protection.AntiDebug = true;
+            }
 
-            // The self-contained packing rule: singleFileBundle requires selfContained, which requires packing.
+            // Native C11 VM requires virtualization to be enabled.
+            if (patch.ContainsKey("virtualization.enabled") && !working.Virtualization.Enabled)
+                working.Virtualization.NativeVm = false;
+            else if (working.Virtualization.NativeVm)
+                working.Virtualization.Enabled = true;
+
+            // The self-contained / polymorphic packing rule: singleFileBundle requires selfContained; all require packing.
             if (patch.ContainsKey("packing.enabled") && !working.Packing.Enabled)
             {
                 working.Packing.SelfContained = false;
                 working.Packing.SingleFileBundle = false;
+                working.Packing.PolymorphicKeySchedule = false;
             }
             else if (patch.ContainsKey("packing.selfContained") && !working.Packing.SelfContained)
             {
@@ -184,9 +196,17 @@ public sealed class ProtectionSession
                 working.Packing.SelfContained = true;
                 working.Packing.Enabled = true;
             }
-            else if (working.Packing.SelfContained)
+            else if (working.Packing.SelfContained || working.Packing.PolymorphicKeySchedule)
             {
                 working.Packing.Enabled = true;
+            }
+
+            // Setting a non-whitespace seed activates reproducible mode unless explicitly disabled in the same patch.
+            if (patch.ContainsKey("reproducible.seed")
+                && !string.IsNullOrWhiteSpace(working.Seed)
+                && !patch.ContainsKey("reproducible.enabled"))
+            {
+                working.Reproducible = true;
             }
 
             // antiDecompiler.antiMetadataAnalysis maps to Protection.AntiMetadataAnalysis, which runs
@@ -514,6 +534,10 @@ public sealed class ProtectionSession
         var restored = snapshot.Clone();
         restored.PostBuildEnabled = current.PostBuildEnabled;
         restored.RuntimeProfile = current.RuntimeProfile;
+        restored.Reproducible = current.Reproducible;
+        restored.Seed = current.Seed;
+        restored.SymbolRenaming.AutoDetectFrameworks = current.SymbolRenaming.AutoDetectFrameworks;
+        restored.SymbolRenaming.PreserveInternalsVisibleTo = current.SymbolRenaming.PreserveInternalsVisibleTo;
         CopyProperties(current.Signing, restored.Signing);
         restored.Packing.Rid = current.Packing.Rid; // packing.enabled is governed and comes back with the snapshot
         CopyProperties(current.AssemblyMerge, restored.AssemblyMerge);

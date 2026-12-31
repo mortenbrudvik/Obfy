@@ -103,12 +103,16 @@
           "help": "Cohesively renames internal virtual, override, and interface method families with no external or unresolved links to one shared name."
         },
         {
-          "key": "rewriteXaml", "type": "check", "label": "Rewrite XAML / BAML",
-          "help": "Rewrites compiled WPF BAML (*.g.resources) and embedded .xaml resources plus matching DependencyProperty, EventManager, and PropertyChanged IL string literals to follow renamed symbols."
+          "key": "rewriteXaml", "type": "check", "label": "Rewrite XAML / BAML / XBF",
+          "help": "Rewrites compiled WPF BAML (*.g.resources), embedded .xaml, and WinUI/UWP .xbf v2 resources plus matching DependencyProperty, EventManager, and PropertyChanged IL string literals to follow renamed symbols."
         },
         {
           "key": "autoDetectFrameworks", "type": "check", "label": "Auto-detect frameworks",
-          "help": "Automatically detects EF Core, ASP.NET Core, SignalR, Serialization/RPC, MediatR, AutoMapper, Orleans, LINQ expression trees, and Avalonia UI and preserves framework-bound names (rename-only) so bodies stay protected."
+          "help": "Automatically detects EF Core, ASP.NET Core, SignalR, Serialization/RPC, MediatR, AutoMapper, Orleans, Dapper, Godot C#, Refit, MassTransit, FluentValidation, LINQ expression trees, and Avalonia UI and preserves framework-bound names (rename-only) so bodies stay protected."
+        },
+        {
+          "key": "preserveInternalsVisibleTo", "type": "check", "label": "Preserve InternalsVisibleTo friends",
+          "help": "Preserves internal members exposed to out-of-set friend assemblies while cohesively renaming internals across friend assemblies included in the same closed-set run."
         }
       ]
     },
@@ -264,9 +268,9 @@
       "summary": "Stores method bodies encrypted in the file",
       "what": "Keeps method bodies encrypted in the file. A start-up routine decrypts them in memory when the assembly loads, before the methods are compiled to run.",
       "good": [
-        "Each method has its own key. Generic methods are left as they are.",
+        "Each method has its own key. Generic types and generic methods are supported across eager, lazy, and JIT-hook modes.",
         "If a body cannot be decrypted, the method stays unreadable. Run your tests against the protected build.",
-        "The protected file works on Windows only."
+        "Managed decryption works on Windows; on-demand JIT hook mode runs across Windows, Linux, and macOS native hosts."
       ],
       "securityNote": {
         "title": "Obfuscation, not confidentiality.",
@@ -292,16 +296,25 @@
       "summary": "Runs selected methods in a small interpreter",
       "what": "Translates eligible methods into instructions for a small interpreter that ships with the output. The instruction set is shuffled and masked differently on every build.",
       "good": [
-        "Supports catch/finally/fault exception handling, closed generics, custom structs, byref/ref/out parameters and switch statements across all runtime profiles via reflection-free static IL dispatch. Skips filter EH clauses, open generics, Nullable<T>, IntPtr/UIntPtr, ref structs, byref returns and constructors.",
-        "Translated methods run slower. Use it on a few sensitive methods, not on hot paths.",
+        "Supports catch/finally/fault/filter exception handling, reference-type constructors, closed and open generics, Nullable<T>, nint/nuint, custom structs, byref/ref/out parameters, and switch statements across all runtime profiles via reflection-free static IL dispatch. Skips ref structs and byref returns.",
+        "Multi-VM (1–4 VM instances) partitions methods across independent interpreter types with separate per-build opcode maps and rolling keystreams.",
+        "Translated methods run slower. Use it on sensitive methods rather than hot inner loops.",
         "It is off at every level. Turning it on moves you to Custom.",
         "A deterrent that raises the effort for a reader. It does not keep anything confidential."
       ],
       "guideTopic": "techniques",
       "options": [
         {
-          "key": "nativeOffload", "type": "check", "label": "Pre-JIT native offloading (experimental)",
-          "help": "Compiles eligible pure static primitive integer and floating-point leaf methods to position-independent Win64, SysV AMD64, and/or ARM64 machine code loaded into strict W^X memory at runtime. Runs independently on the Default runtime profile."
+          "key": "vmInstances", "type": "number", "label": "VM instances (Multi-VM)", "min": 1, "max": 4,
+          "help": "Number of independent polymorphic VM interpreter types (1–4) emitted per assembly, each with its own opcode permutation and rolling keystream."
+        },
+        {
+          "key": "nativeVm", "type": "check", "label": "Native C11 VM interpreter",
+          "help": "Moves the VM dispatch loop and encrypted bytecode tables out of managed IL into the AES-256-GCM native host overlay (vm_core.c across win-x64, win-arm64, linux-x64, osx-arm64). Requires native packing."
+        },
+        {
+          "key": "nativeOffload", "type": "check", "label": "Pre-JIT native offloading (NativeOffload v2)",
+          "help": "Compiles eligible static leaf methods—including integer, float/double, unmanaged pointers (byte*/int*/double*/void*), and GC-pinned ref/out primitive parameters—to encrypted Win64, SysV AMD64, and/or ARM64 machine code loaded into strict W^X memory."
         },
         {
           "key": "nativeOffloadAbi", "type": "select", "label": "Native offloading target ABI", "choiceSet": "nativeOffloadAbi"
@@ -323,6 +336,10 @@
         {
           "key": "antiDebugStealth", "type": "check", "label": "Stealth debugger response",
           "help": "Replaces immediate Environment.Exit/FailFast calls with delayed tainting (throwing InvalidOperationException after repeated checks) and silently corrupts the AntiTamper integrity-bridge key when Integrity check is active. Turning this on turns the debugger check on too."
+        },
+        {
+          "key": "enableMobileRasp", "type": "check", "label": "Mobile RASP (root, jailbreak & Frida)",
+          "help": "Injects zero-P/Invoke, inline-encrypted Android/iOS root and jailbreak path checks plus /proc/self/maps scans for Frida, Magisk, Xposed, and Substrate. Turning this on turns the debugger check on too."
         }
       ]
     },
@@ -403,6 +420,10 @@
         {
           "key": "antiMetadataAnalysis", "type": "check", "label": "Anti-metadata PE hardening",
           "help": "Scrubs DOS stub text and COFF/linker timestamps, randomizes PE section names, and injects a decoy CLI metadata stream. Runs independently on the Default runtime profile."
+        },
+        {
+          "key": "polymorphicConfusion", "type": "check", "label": "Polymorphic anti-deobfuscator traps",
+          "help": "Diversifies live-method filter and switch confusion across 5 mathematically proven MBA/modular opaque-predicate families and randomized switch topologies per method."
         }
       ]
     },
@@ -475,6 +496,10 @@
         {
           "key": "singleFileBundle", "type": "check", "label": "Single-file runtime bundle",
           "help": "Embeds the compressed self-contained .NET runtime directly inside the native executable (authenticated via SHA-256) and extracts it once to a local cache on first launch instead of staging an adjacent runtime/ folder."
+        },
+        {
+          "key": "polymorphicKeySchedule", "type": "check", "label": "Polymorphic key-schedule host",
+          "help": "Generates a unique randomized 64-byte ARX/affine key-derivation bytecode program per build, authenticated in the AES-256-GCM overlay AAD."
         },
         {
           "key": "runtimeRoot", "type": "text", "label": "Self-contained runtime root", "placeholder": "Optional path to self-contained publish or dotnet_root directory",
@@ -569,6 +594,25 @@
       ],
       "guideTopic": "techniques",
       "options": []
+    },
+
+    "reproducible": {
+      "group": "Housekeeping",
+      "name": "Reproducible builds",
+      "summary": "Emits byte-for-byte identical outputs for the same inputs and seed",
+      "what": "Routes all symbol names, encryption keys, VM permutations, IVs, MVIDs, and PE timestamps through a deterministic SHA-256-CTR stream so repeated CI or local runs produce identical binaries and sorted symbol maps.",
+      "good": [
+        "Leave Seed empty to derive a deterministic seed automatically from the SHA-256 fingerprint of your inputs.",
+        "Supplying an explicit Seed (such as a release tag or commit SHA) activates reproducible mode automatically.",
+        "Turning this on does not replace your selected protection level."
+      ],
+      "guideTopic": "techniques",
+      "options": [
+        {
+          "key": "seed", "type": "text", "label": "Deterministic seed (optional)", "placeholder": "for example: release-v2.3.0",
+          "help": "Optional explicit seed string. Leave empty to auto-seed from the SHA-256 digest of the input files."
+        }
+      ]
     }
   },
 

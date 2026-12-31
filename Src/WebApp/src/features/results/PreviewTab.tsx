@@ -118,10 +118,9 @@ export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0,
           ]}
         />
         {hasOriginal && (
-          <div className="preview-mode" role="group" aria-label="Preview view mode">
+          <div className="seg preview-mode" role="group" aria-label="Preview view mode">
             <button
               type="button"
-              className={`btn${viewMode === "sideBySide" ? " btn-primary" : ""}`}
               aria-pressed={viewMode === "sideBySide"}
               onClick={() => setViewMode("sideBySide")}
             >
@@ -129,7 +128,6 @@ export default function PreviewTab({ paths, selectedPath, symbolsGeneration = 0,
             </button>
             <button
               type="button"
-              className={`btn${viewMode === "obfuscated" ? " btn-primary" : ""}`}
               aria-pressed={viewMode === "obfuscated"}
               onClick={() => setViewMode("obfuscated")}
             >

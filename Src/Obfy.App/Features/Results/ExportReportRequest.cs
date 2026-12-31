@@ -22,14 +22,12 @@ public class ExportReportRequestHandler(ResultsStore results, IReportService rep
 
         var path = await dialogs.PickSaveAsync(
             "Export Obfuscation Report",
-            "HTML Report (*.html)|*.html|JSON Report (*.json)|*.json",
+            "HTML Report (*.html)|*.html|JSON Report (*.json)|*.json|SARIF 2.1.0 Report (*.sarif)|*.sarif|CycloneDX 1.5 SBOM (*.cdx.json)|*.cdx.json",
             "obfuscation-report.html").ConfigureAwait(false);
         if (string.IsNullOrEmpty(path))
             return new ExportResult(false, null);
 
-        var format = Path.GetExtension(path).Equals(".json", StringComparison.OrdinalIgnoreCase)
-            ? ReportFormat.Json
-            : ReportFormat.Html;
+        var format = ResolveFormat(path);
 
         try
         {
@@ -41,5 +39,17 @@ public class ExportReportRequestHandler(ResultsStore results, IReportService rep
         }
 
         return new ExportResult(true, path);
+    }
+
+    private static ReportFormat ResolveFormat(string path)
+    {
+        if (path.EndsWith(".cdx.json", StringComparison.OrdinalIgnoreCase))
+            return ReportFormat.CycloneDxSbom;
+        var ext = Path.GetExtension(path);
+        if (ext.Equals(".sarif", StringComparison.OrdinalIgnoreCase))
+            return ReportFormat.Sarif;
+        if (ext.Equals(".json", StringComparison.OrdinalIgnoreCase))
+            return ReportFormat.Json;
+        return ReportFormat.Html;
     }
 }

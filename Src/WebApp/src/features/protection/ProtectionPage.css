@@ -26,7 +26,7 @@
 .rtrow label { font-size: 13px; font-weight: 600; color: var(--strong); }
 
 /* ---- Techniques: the list ---- */
-.split { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 16px; height: 600px; }
+.split { display: grid; grid-template-columns: 320px minmax(0, 1fr); gap: 16px; height: clamp(360px, calc(100vh - 290px), 620px); }
 .mlist { display: flex; flex-direction: column; min-height: 0; background: var(--card); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
 .mlist .find { padding: 10px; border-bottom: 1px solid var(--hair); }
 .mlist .find .field { width: 100%; }
@@ -82,6 +82,16 @@
 .ba span { display: block; margin-bottom: 2px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
 .ba code { display: block; font: 12.5px/1.5 var(--font-mono); color: var(--strong); overflow-x: auto; white-space: pre; }
 .ba div.after code { color: var(--accent); }
+
+@media (max-width: 1060px) {
+  .levels { grid-template-columns: repeat(2, 1fr); }
+  .split { grid-template-columns: 260px minmax(0, 1fr); }
+}
+
+@media (max-width: 780px) {
+  .split { grid-template-columns: 1fr; height: auto; }
+  .mlist { max-height: 260px; }
+}
 
 @media (forced-colors: active) {
   .lvl[aria-checked="true"], .trow.sel { outline: 2px solid Highlight; }

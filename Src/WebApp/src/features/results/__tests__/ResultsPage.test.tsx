@@ -39,6 +39,31 @@ describe("ResultsPage", () => {
 
     expect(await screen.findByText("Nothing to show yet. Results appear here after you obfuscate.")).toBeTruthy();
     expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.getByRole("button", { name: "Scan compatibility risks" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Decode stack trace" })).toBeTruthy();
+  });
+
+  it("opensPreRunCompatibilityAndDecodeTraceTools_beforeAnyRun", async () => {
+    host({
+      "results.summary": () => notRunResults,
+      "results.analyzeRisks": () => ({
+        assemblies: [],
+        totalFrameworks: 0,
+        highCount: 0,
+        mediumCount: 0,
+        infoCount: 0,
+      }),
+    });
+
+    render(<ResultsPage />);
+    fireEvent.click(await screen.findByRole("button", { name: "Scan compatibility risks" }));
+    expect(await screen.findByText("No included assemblies to scan.")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Decode trace" }));
+    expect(screen.getByLabelText("Obfuscated stack trace")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Back" }));
+    expect(await screen.findByText("Nothing to show yet. Results appear here after you obfuscate.")).toBeTruthy();
   });
 
   it("listsEachFileWithItsStatus_andTheLiveLogTail_whileRunning", async () => {

@@ -157,6 +157,8 @@ public class ResultsStoreTests : IDisposable
     [Theory]
     [InlineData("report.html", ReportFormat.Html)]
     [InlineData("report.JSON", ReportFormat.Json)]
+    [InlineData("audit.sarif", ReportFormat.Sarif)]
+    [InlineData("sbom.cdx.json", ReportFormat.CycloneDxSbom)]
     public async Task ExportReport_PicksFormatFromExtension(string name, ReportFormat expected)
     {
         _store.SetReport(new ObfuscationReport());

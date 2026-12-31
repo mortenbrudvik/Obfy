@@ -30,7 +30,15 @@ describe("PreviewTab side-by-side inspector", () => {
     expect(split.textContent).toContain("line6");
     expect(screen.getByTestId("preview-diff-stats").textContent).toContain("2 → 6 lines (3.0x)");
 
-    fireEvent.click(screen.getByRole("button", { name: "Obfuscated Only" }));
+    const sideBySideBtn = screen.getByRole("button", { name: "Side-by-Side" });
+    const obfuscatedBtn = screen.getByRole("button", { name: "Obfuscated Only" });
+    expect(sideBySideBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(obfuscatedBtn.getAttribute("aria-pressed")).toBe("false");
+    expect(sideBySideBtn.closest(".seg")).not.toBeNull();
+
+    fireEvent.click(obfuscatedBtn);
+    expect(obfuscatedBtn.getAttribute("aria-pressed")).toBe("true");
+    expect(sideBySideBtn.getAttribute("aria-pressed")).toBe("false");
     expect(screen.queryByTestId("preview-side-by-side")).toBeNull();
     expect(screen.getByRole("region").textContent).toContain("line6");
   });

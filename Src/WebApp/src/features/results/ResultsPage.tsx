@@ -19,17 +19,19 @@ import "../../components/components.css";
 import "./ResultsPage.css";
 
 type TabKey = "summary" | "symbols" | "compatibility" | "decode" | "preview" | "log";
+type PreRunTool = "compatibility" | "decode";
 
 const tabs = (Object.keys(strings.results.tab) as TabKey[]).map((id) => ({ id, label: strings.results.tab[id] }));
 const TABS_PREFIX = "results";
 
-/** The Results screen: nothing before a run, progress during one, and the tabs once it has finished. */
+/** The Results screen: nothing before a run (with pre-run tools), progress during one, and the tabs once it has finished. */
 export default function ResultsPage() {
   const text = strings.results;
   const { results, failed, symbolsGeneration, error: exportError, exportedTo, querySymbols, getPreview, decodeTrace, pickDecodeMap, analyzeRisks, exportMap, exportReport } = useResults();
   const { input, error: inputError, reveal, openOutput } = useInput();
   const { lines, trimmed, loadError, error: logError, clear } = useLog();
   const [tab, setTab] = useState<TabKey>("summary");
+  const [preRunTool, setPreRunTool] = useState<PreRunTool | null>(null);
   const [logOptions, setLogOptions] = useState<LogOptions>(defaultLogOptions);
 
   if (!results) {
@@ -44,6 +46,54 @@ export default function ResultsPage() {
   const problem = exportError ?? inputError;
 
   if (results.state === "NotRun") {
+    if (preRunTool !== null) {
+      return (
+        <div className="results-page">
+          <div className="rhead prerun-head">
+            <div>
+              <h1 className="title">
+                {preRunTool === "compatibility" ? text.tab.compatibility : text.tab.decode}
+              </h1>
+              <p className="sub">
+                {preRunTool === "compatibility" ? text.preRunCompatibilitySub : text.preRunDecodeSub}
+              </p>
+            </div>
+            <div className="acts">
+              <div className="seg" role="group" aria-label={text.preRunTools}>
+                <button
+                  type="button"
+                  aria-pressed={preRunTool === "compatibility"}
+                  onClick={() => setPreRunTool("compatibility")}
+                >
+                  {text.tab.compatibility}
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={preRunTool === "decode"}
+                  onClick={() => setPreRunTool("decode")}
+                >
+                  {text.tab.decode}
+                </button>
+              </div>
+              <button type="button" className="btn sm" onClick={() => setPreRunTool(null)}>
+                {text.preRunBack}
+              </button>
+            </div>
+          </div>
+
+          {preRunTool === "compatibility" ? (
+            <CompatibilityTab analyzeRisks={analyzeRisks} />
+          ) : (
+            <DecodeTraceTab
+              hasCurrentRunSymbols={false}
+              decodeTrace={decodeTrace}
+              pickDecodeMap={pickDecodeMap}
+            />
+          )}
+        </div>
+      );
+    }
+
     return (
       <div className="nothing">
         <svg viewBox="0 0 24 24" width="36" height="36" aria-hidden="true">
@@ -57,6 +107,14 @@ export default function ResultsPage() {
         </svg>
         <h2>{text.nothingTitle}</h2>
         <p className="sub">{text.nothingText}</p>
+        <div className="nothing-actions">
+          <button type="button" className="btn" onClick={() => setPreRunTool("compatibility")}>
+            {text.preRunScanCompatibility}
+          </button>
+          <button type="button" className="btn" onClick={() => setPreRunTool("decode")}>
+            {text.preRunDecodeTrace}
+          </button>
+        </div>
       </div>
     );
   }

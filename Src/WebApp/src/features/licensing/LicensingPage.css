@@ -1,3 +1,5 @@
+/* Licensing Studio: uses design tokens from index.css so Light, Dark, and Forced Colors stay cohesive. */
+
 .licensing-page {
   display: flex;
   flex-direction: column;
@@ -6,18 +8,19 @@
 
 .licensing-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
   gap: 16px;
 }
 
 .lic-card {
-  background: var(--surface, #161b22);
-  border: 1px solid var(--border, #2d333b);
-  border-radius: 10px;
-  padding: 16px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 16px 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  min-width: 0;
 }
 
 .lic-card-wide {
@@ -35,6 +38,8 @@
 .lic-card-head h2 {
   margin: 0;
   font-size: 15px;
+  font-weight: 600;
+  color: var(--strong);
 }
 
 .lic-inline {
@@ -44,40 +49,49 @@
   gap: 8px;
 }
 
+.lic-inline .field {
+  flex: 1;
+  min-width: 140px;
+}
+
 .lic-form-two {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
+  gap: 10px 12px;
 }
 
 .lic-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
 }
 
-.lic-field label {
+.lic-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lic-field-head label,
+.lic-field > label {
   font-size: 12px;
-  color: var(--muted, #8b949e);
+  font-weight: 600;
+  color: var(--muted);
 }
 
-.lic-field input,
-.lic-field textarea,
-.lic-inline input,
-.lic-inline select {
-  background: var(--bg, #0d1117);
-  color: var(--text, #e6edf3);
-  border: 1px solid var(--border, #2d333b);
-  border-radius: 6px;
-  padding: 7px 9px;
-  font-family: inherit;
-  font-size: 13px;
+.lic-field-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
-.lic-field textarea {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+.lic-field textarea.field {
+  font-family: var(--font-mono);
   font-size: 12px;
   resize: vertical;
+  width: 100%;
 }
 
 .lic-checkbox {
@@ -85,28 +99,51 @@
   align-items: center;
   gap: 6px;
   font-size: 12px;
+  color: var(--text);
 }
 
 .lic-verify-box {
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 12px 14px;
-  border: 1px solid;
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+
+.lic-verify-box strong {
+  color: var(--strong);
 }
 
 .lic-verify-box.valid {
-  background: rgba(16, 185, 129, 0.12);
-  border-color: rgba(16, 185, 129, 0.45);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 45%, transparent);
 }
 
 .lic-verify-box.invalid {
-  background: rgba(239, 68, 68, 0.12);
-  border-color: rgba(239, 68, 68, 0.45);
+  background: color-mix(in srgb, var(--err) 12%, transparent);
+  border-color: color-mix(in srgb, var(--err) 45%, transparent);
 }
 
 .lic-claims {
   display: flex;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 8px 16px;
   margin-top: 8px;
   font-size: 13px;
+}
+
+.lic-file-input {
+  display: none;
+}
+
+@media (max-width: 820px) {
+  .lic-form-two {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (forced-colors: active) {
+  .lic-verify-box.valid,
+  .lic-verify-box.invalid {
+    border: 2px solid CanvasText;
+  }
 }

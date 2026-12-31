@@ -1715,5 +1715,57 @@ public class ProtectionSessionTests
         session.ToObfySettings().Packing.RuntimeRoot.ShouldBeNull();
     }
 
+    [Fact]
+    public void V23Options_MultiVmNativeVmMobileRaspPolymorphicAndReproducible_RoundTripAndCoupleCleanly()
+    {
+        var session = new ProtectionSession();
+        session.ApplyLevel(ObfuscationLevel.Standard);
+
+        // Level-independent v2.3 options keep Standard level intact.
+        session.UpdateSetting("symbolRenaming.preserveInternalsVisibleTo", false);
+        session.UpdateSetting("reproducible.seed", "  release-2.3  ");
+        session.Level.ShouldBe(ObfuscationLevel.Standard);
+        session.ToObfySettings().Reproducible.ShouldBeTrue();
+        session.ToObfySettings().Seed.ShouldBe("release-2.3");
+        session.ToObfySettings().SymbolRenaming.PreserveInternalsVisibleTo.ShouldBeFalse();
+
+        // Governed v2.3 options flip to Custom and honor coupling rules.
+        session.Update(Patch(
+            ("virtualization.vmInstances", 4),
+            ("virtualization.nativeVm", true),
+            ("antiDecompiler.polymorphicConfusion", false),
+            ("antiDebug.enableMobileRasp", true),
+            ("packing.polymorphicKeySchedule", true)));
+
+        session.Level.ShouldBe(ObfuscationLevel.Custom);
+        var settings = session.ToObfySettings();
+        settings.Virtualization.Enabled.ShouldBeTrue();
+        settings.Virtualization.VmInstances.ShouldBe(4);
+        settings.Virtualization.NativeVm.ShouldBeTrue();
+        settings.Protection.AntiDecompiler.PolymorphicConfusion.ShouldBeFalse();
+        settings.Protection.AntiDebug.ShouldBeTrue();
+        settings.Protection.Rasp.EnableMobileRasp.ShouldBeTrue();
+        settings.Packing.Enabled.ShouldBeTrue();
+        settings.Packing.PolymorphicKeySchedule.ShouldBeTrue();
+
+        // Disabling parent switches clears coupled child switches.
+        session.Update(Patch(
+            ("virtualization.enabled", false),
+            ("antiDebug.enabled", false),
+            ("packing.enabled", false)));
+
+        var cleared = session.ToObfySettings();
+        cleared.Virtualization.NativeVm.ShouldBeFalse();
+        cleared.Protection.Rasp.EnableMobileRasp.ShouldBeFalse();
+        cleared.Packing.PolymorphicKeySchedule.ShouldBeFalse();
+
+        // Reproducible and IVT settings survive switching presets and restoring Custom.
+        session.ApplyLevel(ObfuscationLevel.Minimal);
+        session.ApplyLevel(ObfuscationLevel.Custom);
+        session.ToObfySettings().Reproducible.ShouldBeTrue();
+        session.ToObfySettings().Seed.ShouldBe("release-2.3");
+        session.ToObfySettings().SymbolRenaming.PreserveInternalsVisibleTo.ShouldBeFalse();
+    }
+
     #endregion
 }

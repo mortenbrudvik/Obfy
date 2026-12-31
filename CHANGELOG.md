@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Fixed Desktop UI light-mode theming, button styling, responsive layout, and `v2.3.0` feature parity:
+  - Replaced invalid `--surface`/`--bg` dark fallbacks in `LicensingPage.css` with Obfy design tokens (`--card`, `--input`, `--ok`, `--err`, `@media (forced-colors: active)`), fixed `.btn-primary` → `.btn.primary` and `.title`/`.sub` typography in `LicensingPage.tsx`, and added one-click **Copy**, **Load…**, and **Save** actions for PEM keys, HWID, and `.obfylic` tokens
+  - Switched the `Results → Preview` **Side-by-Side / Obfuscated Only** toggle to the design system's `.seg` segmented control so the active view mode highlights cleanly, and stacked side-by-side panes vertically below `1050px`
+  - Unlocked pre-run **Compatibility** risk scanning and **Decode stack trace** directly from the `Results` empty state so users can inspect assemblies or decode saved symbol maps before running an obfuscation pass
+  - Added responsive breakpoints for `900×600` windows on `Protection` (`.levels` 2-column wrap, dynamic `.split` height)
+  - Extended `ExportReportRequest` (`results.exportReport`) with **SARIF 2.1.0 (`.sarif`)** and **CycloneDX 1.5 SBOM (`.cdx.json`)** save filters and format resolution
+  - Exposed `virtualization.vmInstances` (Multi-VM `1–4`), `virtualization.nativeVm` (Native C11 VM), `antiDecompiler.polymorphicConfusion`, `antiDebug.enableMobileRasp` (Mobile RASP), `packing.polymorphicKeySchedule`, `symbolRenaming.preserveInternalsVisibleTo`, and `reproducible` (`enabled`/`seed`) on the Protection screen (`SettingFields`, `ProtectionSession`, `techniques.json`) and updated `techniques.json` + `guide.json` copy to match `v2.3.0`
+
 ## [2.3.0] - 2026-12-30
 
 ### Added

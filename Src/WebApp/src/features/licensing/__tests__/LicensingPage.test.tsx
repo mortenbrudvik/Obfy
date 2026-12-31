@@ -37,7 +37,12 @@ describe("LicensingPage", () => {
 
     render(<LicensingPage />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Generate Keypair" }));
+    const generateBtn = screen.getByRole("button", { name: "Generate Keypair" });
+    expect(generateBtn.className).toContain("btn primary");
+    expect(generateBtn.className).not.toContain("btn-primary");
+    expect((screen.getByRole("button", { name: "Copy license token" }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(generateBtn);
     await screen.findByText(/Generated fresh RSA-3072 keypair/i);
 
     fireEvent.click(screen.getByRole("button", { name: "This Machine HWID" }));
@@ -45,6 +50,7 @@ describe("LicensingPage", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Sign License" }));
     await screen.findByDisplayValue("OBFYLIC1.abc.def");
+    expect((screen.getByRole("button", { name: "Copy license token" }) as HTMLButtonElement).disabled).toBe(false);
 
     fireEvent.click(screen.getByRole("button", { name: "Verify Token" }));
     const result = await screen.findByTestId("verify-result");

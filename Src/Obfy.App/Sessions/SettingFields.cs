@@ -184,9 +184,11 @@ internal static class SettingFields
         Bool("symbolRenaming", "renameInternalVirtuals", false, s => s.SymbolRenaming.RenameInternalVirtuals, (s, v) => s.SymbolRenaming.RenameInternalVirtuals = v),
         Bool("symbolRenaming", "rewriteXaml", false, s => s.SymbolRenaming.RewriteXaml, (s, v) => s.SymbolRenaming.RewriteXaml = v),
         Bool("symbolRenaming", "autoDetectFrameworks", true, s => s.SymbolRenaming.AutoDetectFrameworks, (s, v) => s.SymbolRenaming.AutoDetectFrameworks = v),
+        Bool("symbolRenaming", "preserveInternalsVisibleTo", true, s => s.SymbolRenaming.PreserveInternalsVisibleTo, (s, v) => s.SymbolRenaming.PreserveInternalsVisibleTo = v),
 
         Bool("antiDebug", "enabled", false, s => s.Protection.AntiDebug, (s, v) => s.Protection.AntiDebug = v),
         Bool("antiDebug", "antiDebugStealth", false, s => s.Protection.AntiDebugStealth, (s, v) => s.Protection.AntiDebugStealth = v),
+        Bool("antiDebug", "enableMobileRasp", false, s => s.Protection.Rasp.EnableMobileRasp, (s, v) => s.Protection.Rasp.EnableMobileRasp = v),
 
         Bool("antiTamper", "enabled", false, s => s.Protection.AntiTamper.Enabled, (s, v) => s.Protection.AntiTamper.Enabled = v),
         Bool("antiTamper", "checkEntryPoint", false, s => s.Protection.AntiTamper.CheckEntryPoint, (s, v) => s.Protection.AntiTamper.CheckEntryPoint = v),
@@ -202,6 +204,7 @@ internal static class SettingFields
         Int("antiDecompiler", "junkTypeCount", false, 1, 50, s => s.Protection.AntiDecompiler.JunkTypeCount, (s, v) => s.Protection.AntiDecompiler.JunkTypeCount = v),
         Int("antiDecompiler", "junkMethodsPerType", false, 1, 20, s => s.Protection.AntiDecompiler.JunkMethodsPerType, (s, v) => s.Protection.AntiDecompiler.JunkMethodsPerType = v),
         Bool("antiDecompiler", "antiMetadataAnalysis", false, s => s.Protection.AntiMetadataAnalysis, (s, v) => s.Protection.AntiMetadataAnalysis = v),
+        Bool("antiDecompiler", "polymorphicConfusion", false, s => s.Protection.AntiDecompiler.PolymorphicConfusion, (s, v) => s.Protection.AntiDecompiler.PolymorphicConfusion = v),
 
         Bool("referenceProxy", "enabled", false, s => s.Protection.ReferenceProxy, (s, v) => s.Protection.ReferenceProxy = v),
         Bool("referenceProxy", "proxyExternalCalls", false, s => s.Protection.ProxyExternalCalls, (s, v) => s.Protection.ProxyExternalCalls = v),
@@ -211,6 +214,8 @@ internal static class SettingFields
         Bool("methodEncryption", "jitHookMethodEncryption", false, s => s.Protection.JitHookMethodEncryption, (s, v) => s.Protection.JitHookMethodEncryption = v),
 
         Bool("virtualization", "enabled", false, s => s.Virtualization.Enabled, (s, v) => s.Virtualization.Enabled = v),
+        Int("virtualization", "vmInstances", false, 1, 4, s => s.Virtualization.VmInstances, (s, v) => s.Virtualization.VmInstances = v),
+        Bool("virtualization", "nativeVm", false, s => s.Virtualization.NativeVm, (s, v) => s.Virtualization.NativeVm = v),
         Bool("virtualization", "nativeOffload", false, s => s.Protection.NativeOffload, (s, v) => s.Protection.NativeOffload = v),
         Choice("virtualization", "nativeOffloadAbi", false, s => s.Protection.NativeOffloadAbi, (s, v) => s.Protection.NativeOffloadAbi = v),
 
@@ -248,10 +253,14 @@ internal static class SettingFields
             (s, v) => s.Packing.HostPath = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
         Bool("packing", "selfContained", false, s => s.Packing.SelfContained, (s, v) => s.Packing.SelfContained = v),
         Bool("packing", "singleFileBundle", false, s => s.Packing.SingleFileBundle, (s, v) => s.Packing.SingleFileBundle = v),
+        Bool("packing", "polymorphicKeySchedule", false, s => s.Packing.PolymorphicKeySchedule, (s, v) => s.Packing.PolymorphicKeySchedule = v),
         Text("packing", "runtimeRoot", false, s => s.Packing.RuntimeRoot ?? "",
             (s, v) => s.Packing.RuntimeRoot = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
 
         Bool("incremental", "enabled", false, s => s.Incremental.Enabled, (s, v) => s.Incremental.Enabled = v),
+
+        Bool("reproducible", "enabled", true, s => s.Reproducible, (s, v) => s.Reproducible = v),
+        Text("reproducible", "seed", true, s => s.Seed ?? "", (s, v) => s.Seed = string.IsNullOrWhiteSpace(v) ? null : v.Trim()),
 
         Choice("", "runtimeProfile", true, s => s.RuntimeProfile, (s, v) => s.RuntimeProfile = v),
 

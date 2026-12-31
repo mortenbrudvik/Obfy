@@ -4,7 +4,7 @@ import type { ProtectionLevel, RuntimeProfileName, SettingsSnapshot, TechniqueSt
 export const hostTechniqueIds = [
   "dependencyEmbedding", "stringEncryption", "constantEncryption", "resourceEncryption", "antiDebug", "antiDump",
   "antiDecompiler", "watermark", "antiTamper", "virtualization", "methodEncryption", "controlFlow", "referenceProxy",
-  "symbolRenaming", "metadataRemoval", "assemblyMerge", "signing", "packing", "incremental",
+  "symbolRenaming", "metadataRemoval", "assemblyMerge", "signing", "packing", "incremental", "reproducible",
 ];
 
 /** The techniques that the runtime profile rules out (GatedByProfile in ProtectionSession). */
@@ -29,11 +29,11 @@ const options: Record<string, Record<string, unknown>> = {
     integerThreshold: 2, skipCommonFloats: true, skipCommonDoubles: true, enableMbaExpressions: false,
   },
   resourceEncryption: { algorithm: "Aes256" },
-  antiDebug: { antiDebugStealth: false },
-  antiDecompiler: { injectJunkTypes: true, addSuppressIldasmAttribute: true, addDecoyAttributes: true, junkTypeCount: 5, junkMethodsPerType: 3, antiMetadataAnalysis: false },
+  antiDebug: { antiDebugStealth: false, enableMobileRasp: false },
+  antiDecompiler: { injectJunkTypes: true, addSuppressIldasmAttribute: true, addDecoyAttributes: true, junkTypeCount: 5, junkMethodsPerType: 3, antiMetadataAnalysis: false, polymorphicConfusion: true },
   watermark: { id: "", steganographic: false },
   antiTamper: { checkEntryPoint: true, checkModuleInitializer: true, verifyInMemoryIl: false },
-  virtualization: { nativeOffload: false, nativeOffloadAbi: "All" },
+  virtualization: { vmInstances: 1, nativeVm: false, nativeOffload: false, nativeOffloadAbi: "All" },
   methodEncryption: { lazyMethodEncryption: false, jitHookMethodEncryption: false },
   controlFlow: { mode: "Switch", intensity: 50, outlineMethods: false },
   referenceProxy: { proxyExternalCalls: false },
@@ -41,7 +41,7 @@ const options: Record<string, Record<string, unknown>> = {
     mode: "Unreadable", renameTypes: true, renameMethods: true, renameFields: true, renameProperties: true,
     renameParameters: true, renameEvents: true, renameNamespaces: true, preservePublicApi: false, preserveXaml: false,
     overloadInduction: false, renameEntryPoint: false, renameInternalVirtuals: false, rewriteXaml: false,
-    autoDetectFrameworks: true,
+    autoDetectFrameworks: true, preserveInternalsVisibleTo: true,
   },
   metadataRemoval: {
     removeDebugInfo: true, removeAttributes: true, stripDocumentation: true, stripAssemblyMetadata: false,
@@ -49,7 +49,8 @@ const options: Record<string, Record<string, unknown>> = {
   },
   assemblyMerge: { internalize: true },
   signing: { keyFile: "", passwordEnvironmentVariable: "" },
-  packing: { rid: "win-x64", hostPath: "", selfContained: false, singleFileBundle: false, runtimeRoot: "" },
+  packing: { rid: "win-x64", hostPath: "", selfContained: false, singleFileBundle: false, polymorphicKeySchedule: false, runtimeRoot: "" },
+  reproducible: { seed: "" },
 };
 
 export interface SnapshotOptions {
